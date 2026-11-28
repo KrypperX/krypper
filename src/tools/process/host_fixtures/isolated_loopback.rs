@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -169,6 +169,52 @@ impl UnixCanary {
     }
 }
 
+struct UnixDatagramCanary {
+    path: std::path::PathBuf,
+    socket: UnixDatagram,
+}
+
+impl UnixDatagramCanary {
+    fn bind(path: std::path::PathBuf) -> Self {
+        let socket = UnixDatagram::bind(&path).expect("host pathname Unix datagram canary");
+        socket.set_nonblocking(true).unwrap();
+        Self { path, socket }
+    }
+
+    /// Both host routes must deliver, so a later silence is meaningful.
+    fn prove_host_reachable(&self) {
+        let unbound = UnixDatagram::unbound().unwrap();
+        unbound
+            .send_to(b"host-sendto", &self.path)
+            .expect("host sendto reaches the datagram canary");
+        self.expect_message(b"host-sendto");
+        let (connected, _peer) = UnixDatagram::pair().unwrap();
+        connected
+            .connect(&self.path)
+            .expect("host datagram pair end can be redirected to the canary");
+        connected.send(b"host-connect").unwrap();
+        self.expect_message(b"host-connect");
+    }
+
+    fn expect_message(&self, expected: &[u8]) {
+        let mut buffer = [0; 64];
+        let length = self
+            .socket
+            .recv(&mut buffer)
+            .expect("datagram canary message");
+        assert_eq!(&buffer[..length], expected);
+    }
+
+    fn assert_silent(&self) {
+        let mut buffer = [0; 64];
+        let error = self
+            .socket
+            .recv(&mut buffer)
+            .expect_err("the sandboxed payload must not reach the datagram canary");
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
 fn fixture_workspace(source: &str) -> TempDir {
     let path = TempDir::with_prefix("krypper-real-isolated-loopback-");
     fs::create_dir_all(path.join("src")).unwrap();
@@ -242,6 +288,9 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
     let path = fixture_workspace(&source);
     let unix_canary = UnixCanary::bind(path.path().join(".krypper-host-uds.sock"));
     unix_canary.prove_host_reachable();
+    let datagram_canary =
+        UnixDatagramCanary::bind(path.path().join(".krypper-host-uds-datagram.sock"));
+    datagram_canary.prove_host_reachable();
     let request = OfflineReadOnlyExecRequest::new_isolated_loopback(
         SandboxExecutable::Cargo,
         vec![
@@ -262,6 +311,8 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
     assert_eq!(result.outcome, ProcessOutcome::Exited(0), "{result:?}");
     assert!(result.cleanup_confirmed, "{result:?}");
     assert!(!result.recovery_hold, "{result:?}");
+    datagram_canary.assert_silent();
+    datagram_canary.prove_host_reachable();
     unix_canary.prove_host_reachable();
     v4_tcp.prove_host_reachable();
     v6_tcp.prove_host_reachable();

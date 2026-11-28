@@ -52,7 +52,7 @@ fn assert_host_tcp_unreachable(address: &str) {
 }
 
 fn assert_host_udp_unreachable(address: &str) {
-    let address = address.parse().unwrap();
+    let address: std::net::SocketAddr = address.parse().unwrap();
     let bind = if address.is_ipv6() {
         "[::1]:0"
     } else {
@@ -80,6 +80,60 @@ fn assert_host_udp_unreachable(address: &str) {
     }
 }
 
+fn unix_socketpair(kind: libc::c_int) -> std::io::Result<[libc::c_int; 2]> {
+    let mut pair = [-1; 2];
+    // SAFETY: the output pointer addresses two writable descriptors and the scalars are plain values.
+    let result = unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, pair.as_mut_ptr()) };
+    if result == 0 {
+        Ok(pair)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn close_pair(pair: [libc::c_int; 2]) {
+    for fd in pair {
+        // SAFETY: each descriptor came from a successful socketpair call and is closed once.
+        unsafe { libc::close(fd) };
+    }
+}
+
+fn probe_pathname_datagram(fd: libc::c_int, path: &Path) {
+    // SAFETY: an all-zero sockaddr_un is a valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_os_str().as_encoded_bytes();
+    assert!(
+        bytes.len() < address.sun_path.len(),
+        "canary path must fit in sockaddr_un"
+    );
+    for (target, byte) in address.sun_path.iter_mut().zip(bytes) {
+        *target = *byte as libc::c_char;
+    }
+    let address_pointer = (&address as *const libc::sockaddr_un).cast::<libc::sockaddr>();
+    let address_length = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    let message = b"sandbox-probe";
+    // The return values are not asserted: the security property is that the host receives nothing.
+    // SAFETY: the message and address pointers refer to live values with the declared lengths.
+    unsafe {
+        libc::sendto(
+            fd,
+            message.as_ptr().cast(),
+            message.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            address_pointer,
+            address_length,
+        );
+        libc::connect(fd, address_pointer, address_length);
+        libc::send(
+            fd,
+            message.as_ptr().cast(),
+            message.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        );
+    }
+}
+
 fn assert_workspace_unix_socket_unreachable() {
     let socket_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-host-uds.sock");
     let metadata = fs::symlink_metadata(&socket_path)
@@ -97,22 +151,33 @@ fn assert_workspace_unix_socket_unreachable() {
         "the host pathname Unix socket must be denied inside the sandbox"
     );
 
-    let mut pair = [-1; 2];
-    // SAFETY: the output pointer addresses two writable descriptors and the scalar arguments are fixed.
-    let result = unsafe {
-        libc::socketpair(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
-            0,
-            pair.as_mut_ptr(),
-        )
-    };
-    assert_eq!(result, 0, "anonymous AF_UNIX socketpair remains available");
-    // SAFETY: both descriptors were returned by the successful socketpair call above.
-    unsafe {
-        libc::close(pair[0]);
-        libc::close(pair[1]);
+    // A datagram pair end could be redirected to a pathname socket, so creation must fail.
+    // SOCK_RAW is treated as datagram by AF_UNIX.
+    for kind in [libc::SOCK_DGRAM, libc::SOCK_RAW] {
+        for flags in [0, libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK] {
+            let error = unix_socketpair(kind | flags)
+                .expect_err("redirectable AF_UNIX socket pairs must be denied");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "AF_UNIX socketpair type {kind} must be denied by the sandbox"
+            );
+        }
     }
+
+    let stream = unix_socketpair(libc::SOCK_STREAM | libc::SOCK_CLOEXEC)
+        .expect("anonymous AF_UNIX stream pairs remain available");
+    close_pair(stream);
+
+    // An allowed seqpacket pair must not deliver to the host datagram canary by either route.
+    // The host side of the fixture verifies that nothing arrives.
+    let seqpacket = unix_socketpair(libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC)
+        .expect("anonymous AF_UNIX seqpacket pairs remain available");
+    probe_pathname_datagram(
+        seqpacket[0],
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-host-uds-datagram.sock"),
+    );
+    close_pair(seqpacket);
 
     for entry in fs::read_dir("/proc/self/fd").expect("payload file descriptors") {
         let entry = entry.expect("payload file descriptor entry");

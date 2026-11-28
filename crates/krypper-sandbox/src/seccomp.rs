@@ -15,6 +15,77 @@ use seccompiler::{
     SeccompFilter, SeccompRule, TargetArch,
 };
 
+/// The kernel reads the socket type from the low four bits; the remaining bits are creation flags.
+#[cfg(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+const SOCKET_BASE_TYPE_MASK: u64 = 0xf;
+
+#[cfg(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+fn unix_domain_condition() -> io::Result<seccompiler::SeccompCondition> {
+    seccompiler::SeccompCondition::new(
+        0,
+        seccompiler::SeccompCmpArgLen::Dword,
+        seccompiler::SeccompCmpOp::Eq,
+        libc::AF_UNIX as u64,
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+}
+
+#[cfg(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+fn unix_socket_rule() -> io::Result<seccompiler::SeccompRule> {
+    seccompiler::SeccompRule::new(vec![unix_domain_condition()?])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+}
+
+/// Deny every `AF_UNIX` socket pair except connection-oriented stream and seqpacket pairs. An end
+/// of a datagram pair (`SOCK_RAW` is treated as datagram) can be redirected with `connect` or
+/// `sendto` to a pathname socket. seccompiler has no masked not-equal comparison, so each other
+/// base type has its own deny rule.
+#[cfg(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+fn unix_socketpair_deny_rules() -> io::Result<Vec<seccompiler::SeccompRule>> {
+    (0..=SOCKET_BASE_TYPE_MASK)
+        .filter(|base| *base != libc::SOCK_STREAM as u64 && *base != libc::SOCK_SEQPACKET as u64)
+        .map(|base| {
+            let type_condition = seccompiler::SeccompCondition::new(
+                1,
+                seccompiler::SeccompCmpArgLen::Dword,
+                seccompiler::SeccompCmpOp::MaskedEq(SOCKET_BASE_TYPE_MASK),
+                base,
+            )
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+            seccompiler::SeccompRule::new(vec![unix_domain_condition()?, type_condition])
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+        })
+        .collect()
+}
+
 #[cfg(all(
     target_endian = "little",
     any(
@@ -51,32 +122,14 @@ fn compile_program(requirement: crate::SyscallRequirement) -> io::Result<BpfProg
     let vsock_rule = SeccompRule::new(vec![vsock_condition])
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
-    let unix_socket_rule = if requirement
-        == crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1
-    {
-        let condition = SeccompCondition::new(
-            0,
-            SeccompCmpArgLen::Dword,
-            SeccompCmpOp::Eq,
-            libc::AF_UNIX as u64,
-        )
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-        Some(
-            SeccompRule::new(vec![condition])
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?,
-        )
-    } else {
-        None
-    };
-    for syscall in [libc::SYS_socket, libc::SYS_socketpair] {
-        let mut socket_rules = vec![vsock_rule.clone()];
-        if syscall == libc::SYS_socket {
-            if let Some(rule) = &unix_socket_rule {
-                socket_rules.push(rule.clone());
-            }
-        }
-        rules.insert(syscall, socket_rules);
+    let mut socket_rules = vec![vsock_rule.clone()];
+    let mut socketpair_rules = vec![vsock_rule];
+    if requirement == crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 {
+        socket_rules.push(unix_socket_rule()?);
+        socketpair_rules.extend(unix_socketpair_deny_rules()?);
     }
+    rules.insert(libc::SYS_socket, socket_rules);
+    rules.insert(libc::SYS_socketpair, socketpair_rules);
 
     #[cfg(target_arch = "x86_64")]
     let target_arch = TargetArch::x86_64;
@@ -144,7 +197,8 @@ pub(crate) fn compile_filter() -> io::Result<Vec<u8>> {
 }
 
 /// Compile the immutable syscall policy selected by one validated process profile.
-/// Every profile shares the baseline deny set; isolated loopback also denies AF_UNIX sockets.
+/// Every profile shares the baseline deny set; isolated loopback also denies `socket(AF_UNIX)` and
+/// every `AF_UNIX` socket pair that is not stream or seqpacket.
 pub(crate) fn compile_filter_for(requirement: crate::SyscallRequirement) -> io::Result<Vec<u8>> {
     match requirement {
         crate::SyscallRequirement::OfflineCargoTestV1
@@ -447,14 +501,53 @@ mod tests {
                 "isolated loopback must deny AF_UNIX socket creation"
             );
         }
+        let flag_sets = [
+            0,
+            libc::SOCK_CLOEXEC,
+            libc::SOCK_NONBLOCK,
+            libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+        ];
+        for base in 0..=0xf_u64 {
+            let expected =
+                if base == libc::SOCK_STREAM as u64 || base == libc::SOCK_SEQPACKET as u64 {
+                    libc::SECCOMP_RET_ALLOW
+                } else {
+                    denied()
+                };
+            for flags in flag_sets {
+                let socket_type = base | flags as u64;
+                for domain in [libc::AF_UNIX as u64, libc::AF_UNIX as u64 | (1u64 << 32)] {
+                    for kind in [socket_type, socket_type | (1u64 << 32)] {
+                        assert_eq!(
+                            action(
+                                &isolated,
+                                libc::SYS_socketpair as u32,
+                                [domain, kind, 0, 0, 0, 0]
+                            ),
+                            expected,
+                            "unexpected AF_UNIX socketpair decision for type {kind:#x}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    action(
+                        &offline,
+                        libc::SYS_socketpair as u32,
+                        [libc::AF_UNIX as u64, socket_type, 0, 0, 0, 0]
+                    ),
+                    libc::SECCOMP_RET_ALLOW,
+                    "the offline read-only profile keeps every AF_UNIX socket pair type"
+                );
+            }
+        }
         assert_eq!(
             action(
                 &isolated,
                 libc::SYS_socketpair as u32,
-                [libc::AF_UNIX as u64, 0, 0, 0, 0, 0]
+                [libc::AF_VSOCK as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0]
             ),
-            libc::SECCOMP_RET_ALLOW,
-            "isolated loopback keeps anonymous AF_UNIX socket pairs available"
+            denied(),
+            "AF_VSOCK stays denied for otherwise allowed socket pair types"
         );
         for syscall in [libc::SYS_socket, libc::SYS_socketpair] {
             assert_eq!(

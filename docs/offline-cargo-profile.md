@@ -63,9 +63,10 @@ not shared. The remaining categories are not runnable profiles: the common sandb
 rejects them before backend setup or payload launch. Their names do not weaken filesystem or
 syscall containment.
 
-The isolated-loopback seccomp variant denies creating `AF_UNIX` sockets, which prevents a process
-from connecting to pathname or abstract Unix services. It allows anonymous `AF_UNIX` socket pairs
-for local IPC. Network namespaces do not isolate pathname sockets exposed through a filesystem
+The isolated-loopback seccomp variant denies `socket(AF_UNIX, ...)` and allows `AF_UNIX` socket
+pairs only when the base type is stream or seqpacket, for local IPC. Other pair types, including
+datagram and raw, are denied because a datagram pair end can be redirected with `connect` or
+`sendto` to a pathname Unix socket. Network namespaces do not isolate pathname sockets exposed through a filesystem
 mount, so the profile prevents a workspace socket path from being used to reach a host service.
 Other profiles keep their existing `AF_UNIX` behavior.
 
