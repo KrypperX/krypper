@@ -291,7 +291,9 @@ impl OfflineCargoPolicy {
         environment: Vec<(String, String)>,
     ) -> Result<ProcessPolicyFacts, &'static str> {
         let profile_limits = self.profile.limits();
-        let profile_limits = if requirements.profile_id() == "offline_read_only_exec_v1" {
+        let profile_limits = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
+            requirements.profile_id(),
+        ) {
             requirements.profile_limits()
         } else {
             profile_limits

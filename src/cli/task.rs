@@ -1631,7 +1631,18 @@ fn confirm_offline_profile_action_with_terminal(
                 SandboxExecutable::Cargo => "cargo",
                 SandboxExecutable::Rustc => "rustc",
             };
-            writeln!(terminal, "Approve one sandboxed offline process action?")?;
+            if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback {
+                writeln!(
+                    terminal,
+                    "Approve one sandboxed process action with isolated IPv4/IPv6 loopback only?"
+                )?;
+                writeln!(
+                    terminal,
+                    "External network access is unavailable; the host loopback is isolated."
+                )?;
+            } else {
+                writeln!(terminal, "Approve one sandboxed offline process action?")?;
+            }
             writeln!(terminal, "Executable: {executable}")?;
             writeln!(terminal, "Arguments (passed directly, one item per line):")?;
             for (index, argument) in request.arguments().iter().enumerate() {
@@ -1791,6 +1802,29 @@ mod offline_profile_prompt_tests {
         assert!(prompt.contains(r#"line\"quote\\slash"#));
         assert!(prompt.contains("Workspace-relative working directory: \"crates/example\""));
         assert!(!prompt.contains(r#"line"quote\slash"#));
+    }
+
+    #[test]
+    fn isolated_loopback_prompt_names_scope_and_denies_external_network() {
+        let request = OfflineReadOnlyExecRequest::new_isolated_loopback(
+            SandboxExecutable::Cargo,
+            vec!["check".to_owned()],
+            ".",
+        )
+        .expect("valid isolated-loopback request");
+        let action = WorkspaceAction::OfflineReadOnlyExec { request };
+        let mut terminal = ScriptedTerminal {
+            input: Cursor::new(b"yes\n".to_vec()),
+            output: Vec::new(),
+        };
+
+        assert!(
+            confirm_offline_profile_action_with_terminal(Some(&mut terminal), &action).unwrap()
+        );
+        let prompt = String::from_utf8(terminal.output).unwrap();
+        assert!(prompt.contains("isolated IPv4/IPv6 loopback only"));
+        assert!(prompt.contains("External network access is unavailable"));
+        assert!(prompt.contains("host loopback is isolated"));
     }
 
     #[test]

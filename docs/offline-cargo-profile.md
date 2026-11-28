@@ -2,21 +2,23 @@
 
 ## Registered operation effects
 
-The current workspace registry exposes nine filesystem Tools and two process
-Tools: `offline_cargo_test` and `offline_read_only_exec`. The five read-only filesystem Tools are
+The current workspace registry exposes nine filesystem Tools and three process
+Tools: `offline_cargo_test`, `offline_read_only_exec`, and
+`isolated_loopback_read_only_exec`. The five read-only filesystem Tools are
 `read_file`, `read_range`, `list_directory`, `search_text`, and
 `search_tree_text`; each has the `read-only workspace access` effect. The four
 filesystem Tools that mutate the workspace are `create_directory`,
 `create_file`, `replace_text`, and `apply_patch`; each has the
 `workspace mutation` effect. `offline_cargo_test` has the
 `fixed sandboxed offline Cargo test` effect. `offline_read_only_exec` has the
-`sandboxed offline read-only execution` effect.
+`sandboxed offline read-only execution` effect. `isolated_loopback_read_only_exec`
+has the `sandboxed isolated-loopback read-only execution` effect.
 
 These provider-facing descriptions are informational. Every workspace
 operation still requires its existing task authorization. Each process operation
-also requires host-owned authorization and verified Linux confinement.
-`offline_read_only_exec` additionally requires a host approval for its exact
-request and a one-shot TaskSession grant. Runtime authorization checks remain
+also requires host-owned authorization and verified Linux confinement. Both
+direct-argv operations additionally require host approval for the exact request
+and a one-shot TaskSession grant. Runtime authorization checks remain
 authoritative and fail closed; descriptive metadata and model output do not
 grant access.
 
@@ -54,11 +56,18 @@ syscall profile. It defines `DenyAll`, `IsolatedLoopback`, `ScopedLan`, `Restric
 runtime guarantee. In particular, `BroadEgress` is only a policy request category; the value alone
 grants no access and does not authorize a process.
 
-Only `DenyAll` is supported by the launchable offline Cargo and offline read-only profiles. The
-other categories are not currently exposed as runnable profiles: the common sandbox boundary
+`DenyAll` remains the network policy for the offline Cargo and offline read-only profiles. The
+distinct `isolated_loopback_read_only_exec` profile supports `IsolatedLoopback` with a namespace
+local IPv4 and IPv6 loopback interface, no default route, and no external egress. Host loopback is
+not shared. The remaining categories are not runnable profiles: the common sandbox boundary
 rejects them before backend setup or payload launch. Their names do not weaken filesystem or
-syscall containment. Any later network implementation must add OS-enforced controls and an explicit
-authorization path before a non-`DenyAll` request can run.
+syscall containment.
+
+The isolated-loopback seccomp variant denies creating `AF_UNIX` sockets, which prevents a process
+from connecting to pathname or abstract Unix services. It allows anonymous `AF_UNIX` socket pairs
+for local IPC. Network namespaces do not isolate pathname sockets exposed through a filesystem
+mount, so the profile prevents a workspace socket path from being used to reach a host service.
+Other profiles keep their existing `AF_UNIX` behavior.
 
 ## Bounded direct-argv profile
 
@@ -67,14 +76,15 @@ accepts only a closed executable identity (`cargo` or `rustc`), a direct `argv`
 array of 1 to 32 nonempty strings (at most 1,024 bytes per item and 4,096 bytes
 total), and a normalized workspace-relative working directory. The request
 rejects unknown fields. It contains no shell string, executable path, environment
-values, sandbox options, network input, or caller-selected limits. Argument
-contents are passed as individual argv entries and are never parsed as shell
-syntax.
+values, caller-selected network settings, sandbox options, or caller-selected limits. The selected
+operation name chooses between the fixed deny-all and isolated-loopback contracts; no network
+destination is accepted. Argument contents are passed as individual argv entries and are never
+parsed as shell syntax.
 
 The host resolves the selected binary from its pinned toolchain and supplies the
 profile's fixed environment, limits, read-only workspace/toolchain/registry
-mounts, deny-all network namespace, syscall policy, ephemeral process tree, and
-private temporary filesystems. The workspace cwd is resolved and pinned beneath
+mounts, the selected profile's fixed network policy, syscall policy, ephemeral
+process tree, and private temporary filesystems. The workspace cwd is resolved and pinned beneath
 the captured workspace before it is mounted into the sandbox. This profile has
 90 seconds wall time, 60 CPU seconds, 1.5 GiB memory, 128 KiB combined output,
 and 64 processes as hard ceilings. Its Linux launch also requires the profile's
@@ -85,7 +95,9 @@ the hard limit allows one extra second for supervisor cleanup when the inherited
 host limit permits it. Stricter inherited CPU limits remain in force.
 
 The permission gate asks the trusted host for approval for each exact
-`offline_read_only_exec` action in both Ask and Risk-based modes. Only after a
+direct-argv action in both Ask and Risk-based modes. For the loopback profile,
+the prompt names the IPv4/IPv6 loopback-only scope and states that external
+network access is unavailable and host loopback is isolated. Only after a
 positive host answer does it ask TaskSession to derive a one-shot exact-intent
 grant from that task's current active, unexpired, unconsumed host-installed
 process policy. The approval grant is bound to the request and workspace
@@ -149,8 +161,9 @@ it records per-run setup status, while behavioral enforcement still requires
 fixtures on a provisioned host.
 
 The Product adapter requests optional Landlock filesystem-write confinement for
-this fixed Linux profile. The pinned in-sandbox runner applies the policy after
-Bubblewrap creates its filesystem view and before Cargo starts. Filesystem writes
+the fixed Cargo test profile and mandatory Landlock confinement for either
+direct-argv profile. The pinned in-sandbox runner applies the policy after
+Bubblewrap creates its filesystem view and before the selected payload starts. Filesystem writes
 are allowed under `/tmp/home`, `/tmp/target`, and `/tmp/tmp`. The only other
 write permission is `WRITE_FILE` on Bubblewrap's private `/dev/null`, so
 subprocesses can redirect stdout or stderr there. This does not grant the device-ioctl
@@ -159,9 +172,11 @@ right; kernels with Landlock ABI 5 or later keep that right restricted.
 to the separate read-only `/cargo/registry` mount, which is outside Landlock's
 write allowlist.
 The fixed `TMPDIR` is `/tmp/tmp`. If the kernel does not provide a supported Landlock ABI, the
-result reports `unavailable` and Cargo may continue only after the existing
-required controls pass. A setup error after ABI support is detected fails the
-run before Cargo starts. `applied` means the runner completed setup; only the
+result reports `unavailable`; only the fixed Cargo test profile may continue
+without Landlock, and only after the existing required controls pass. Both
+direct-argv profiles fail closed when Landlock is unavailable. A setup error
+after ABI support is detected fails the run before the payload starts. `applied`
+means the runner completed setup; only the
 gated host fixture can report behavioral evidence. That fixture first runs a
 Bubblewrap-only control that creates a file in an unlisted `/tmp` path, then
 requires Landlock to deny a write to that same path and confirms the denial
@@ -228,6 +243,18 @@ can distinguish unavailable toolchain and registry roots, unreadable toolchain
 binaries, non-ELF binaries, and invalid fixed-profile configuration. Binary I/O
 errors preserve their `std::io::Error` source. Existing error display messages
 remain stable for callers that present them to an operator.
+
+For the isolated-loopback profile, a pinned trusted runner first creates the
+user and network namespaces together, installs a one-entry user/group mapping,
+configures and checks namespace-local `lo` with `127.0.0.1` and `::1`, and checks
+that no default route exists. It then sets `no_new_privs`, clears and verifies
+effective, permitted, and inheritable capabilities, and execs the fixed
+Bubblewrap argv. Bubblewrap keeps its remaining private namespaces,
+`--disable-userns`, capability drop, seccomp, read-only mounts, and process
+controls; only its own network-unshare option is omitted because the trusted
+bootstrap already created and configured the isolated network namespace. A
+bootstrap failure exits before Bubblewrap or payload execution. Runtime claims
+still require the gated real-host fixture.
 
 The public Tools and `ProcessResult` imports remain in the Product crate. Its
 adapter passes the profile's validated requirements, captured directory

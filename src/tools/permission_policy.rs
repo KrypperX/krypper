@@ -80,7 +80,10 @@ pub(crate) fn classify_registered_operation(name: &str) -> EffectClass {
             EffectClass::Workspace
         }
         Some(RegisteredEffect::FixedSandboxedOfflineCargoTest) => EffectClass::FixedOfflineProcess,
-        Some(RegisteredEffect::SandboxedOfflineReadOnlyExec) => EffectClass::ExternalOrUnclassified,
+        Some(
+            RegisteredEffect::SandboxedOfflineReadOnlyExec
+            | RegisteredEffect::SandboxedIsolatedLoopbackReadOnlyExec,
+        ) => EffectClass::ExternalOrUnclassified,
         Some(RegisteredEffect::FullAccessHostProcess) => EffectClass::FullAccessHostProcess,
         None => EffectClass::ExternalOrUnclassified,
     }

@@ -126,7 +126,9 @@ pub(crate) fn workspace_plan_tool_definitions() -> Vec<Value> {
         .filter(|operation| {
             !matches!(
                 operation.name(),
-                "offline_read_only_exec" | "full_access_host_process"
+                "offline_read_only_exec"
+                    | "isolated_loopback_read_only_exec"
+                    | "full_access_host_process"
             )
         })
         .map(operation_tool_definition)

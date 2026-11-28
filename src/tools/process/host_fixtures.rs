@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 mod cargo;
 mod environment;
+mod isolated_loopback;
 mod landlock;
 mod limits;
 mod read_only_exec;

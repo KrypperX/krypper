@@ -1,0 +1,254 @@
+use std::fs;
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+const HOST_NETNS_INODE: u64 = __HOST_NETNS_INODE__;
+const HOST_V4_TCP: &str = "__HOST_V4_TCP__";
+const HOST_V6_TCP: &str = "__HOST_V6_TCP__";
+const HOST_V4_UDP: &str = "__HOST_V4_UDP__";
+const HOST_V6_UDP: &str = "__HOST_V6_UDP__";
+
+fn assert_local_tcp(address: &str) {
+    let listener = TcpListener::bind(address).expect("namespace-local TCP bind");
+    let local = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        std::io::Write::write_all(&mut stream, b"loopback-tcp").unwrap();
+    });
+    let mut stream = TcpStream::connect(local).expect("namespace-local TCP connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut response = [0; 12];
+    std::io::Read::read_exact(&mut stream, &mut response).unwrap();
+    assert_eq!(&response, b"loopback-tcp");
+    server.join().unwrap();
+}
+
+fn assert_local_udp(address: &str) {
+    let socket = UdpSocket::bind(address).expect("namespace-local UDP bind");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let local = socket.local_addr().unwrap();
+    socket.send_to(b"loopback-udp", local).unwrap();
+    let mut response = [0; 32];
+    let (length, peer) = socket.recv_from(&mut response).unwrap();
+    assert_eq!(peer, local);
+    assert_eq!(&response[..length], b"loopback-udp");
+}
+
+fn assert_host_tcp_unreachable(address: &str) {
+    let address = address.parse().unwrap();
+    assert!(
+        TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_err(),
+        "host loopback TCP canary was reachable inside the isolated namespace: {address}"
+    );
+}
+
+fn assert_host_udp_unreachable(address: &str) {
+    let address = address.parse().unwrap();
+    let bind = if address.is_ipv6() {
+        "[::1]:0"
+    } else {
+        "127.0.0.1:0"
+    };
+    let socket = UdpSocket::bind(bind).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    socket
+        .send_to(b"isolated-namespace-probe", address)
+        .unwrap();
+    let mut response = [0; 128];
+    match socket.recv_from(&mut response) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) => {}
+        Ok((length, _)) => panic!(
+            "host loopback UDP canary replied inside the isolated namespace: {:?}",
+            &response[..length]
+        ),
+        Err(error) => panic!("unexpected host UDP probe error: {error}"),
+    }
+}
+
+fn assert_workspace_unix_socket_unreachable() {
+    let socket_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-host-uds.sock");
+    let metadata = fs::symlink_metadata(&socket_path)
+        .expect("the host pathname Unix socket must be visible in the read-only workspace mount");
+    assert!(
+        metadata.file_type().is_socket(),
+        "host canary path must be a socket"
+    );
+
+    let error = UnixStream::connect(&socket_path)
+        .expect_err("the isolated-loopback profile must not open workspace Unix sockets");
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "the host pathname Unix socket must be denied inside the sandbox"
+    );
+
+    let mut pair = [-1; 2];
+    // SAFETY: the output pointer addresses two writable descriptors and the scalar arguments are fixed.
+    let result = unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+            0,
+            pair.as_mut_ptr(),
+        )
+    };
+    assert_eq!(result, 0, "anonymous AF_UNIX socketpair remains available");
+    // SAFETY: both descriptors were returned by the successful socketpair call above.
+    unsafe {
+        libc::close(pair[0]);
+        libc::close(pair[1]);
+    }
+
+    for entry in fs::read_dir("/proc/self/fd").expect("payload file descriptors") {
+        let entry = entry.expect("payload file descriptor entry");
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<libc::c_int>() else {
+            continue;
+        };
+        let mut domain = 0;
+        let mut length = std::mem::size_of_val(&domain) as libc::socklen_t;
+        // SAFETY: both output pointers refer to live stack values with the declared lengths.
+        let result = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_DOMAIN,
+                (&mut domain as *mut libc::c_int).cast(),
+                &mut length,
+            )
+        };
+        if result == 0 {
+            assert_ne!(
+                domain,
+                libc::AF_UNIX,
+                "a host Unix socket descriptor must not reach the isolated payload"
+            );
+        }
+    }
+}
+
+fn assert_no_new_routes_or_interfaces() {
+    let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
+    let names = interfaces
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()))
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["lo"], "only loopback may be present: {names:?}");
+
+    let ipv4_routes = fs::read_to_string("/proc/net/route").unwrap();
+    assert!(
+        !ipv4_routes.lines().skip(1).any(|line| {
+            line.split_whitespace()
+                .nth(1)
+                .is_some_and(|destination| destination == "00000000")
+        }),
+        "IPv4 default route must not exist"
+    );
+    let ipv6_routes = fs::read_to_string("/proc/net/ipv6_route").unwrap();
+    assert!(
+        !ipv6_routes.lines().any(|line| {
+            line.split_whitespace()
+                .nth(1)
+                .is_some_and(|prefix_length| prefix_length == "00")
+        }),
+        "IPv6 default route must not exist"
+    );
+    let ipv6_interfaces = fs::read_to_string("/proc/net/if_inet6").unwrap();
+    assert!(
+        ipv6_interfaces.lines().any(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            fields.first() == Some(&"00000000000000000000000000000001")
+                && fields.get(5) == Some(&"lo")
+        }),
+        "IPv6 loopback address must be configured"
+    );
+}
+
+fn assert_privilege_state() {
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}:")))
+            .unwrap_or_else(|| panic!("missing process status field {name}"))
+            .trim()
+    };
+    assert_eq!(field("NoNewPrivs"), "1");
+    for name in ["CapEff", "CapPrm", "CapInh"] {
+        assert!(
+            field(name).bytes().all(|byte| byte == b'0'),
+            "{name} must be zero, got {}",
+            field(name)
+        );
+    }
+}
+
+fn assert_more_namespaces_unavailable() {
+    for flag in [
+        libc::CLONE_NEWUSER,
+        libc::CLONE_NEWNET,
+        libc::CLONE_NEWNS,
+        libc::CLONE_NEWPID,
+        libc::CLONE_NEWIPC,
+        libc::CLONE_NEWUTS,
+        libc::CLONE_NEWCGROUP,
+    ] {
+        // SAFETY: Each operation uses only one fixed namespace flag and no pointers.
+        let result = unsafe { libc::unshare(flag) };
+        assert_eq!(
+            result, -1,
+            "nested namespace creation unexpectedly succeeded: {flag:#x}"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EPERM),
+            "nested namespace creation must be denied: {flag:#x}"
+        );
+    }
+
+    let namespace = fs::File::open("/proc/self/ns/net").unwrap();
+    // SAFETY: `namespace` is a live namespace descriptor of the current process.
+    let joined = unsafe { libc::setns(namespace.as_raw_fd(), libc::CLONE_NEWNET) };
+    assert_eq!(joined, -1, "joining a namespace unexpectedly succeeded");
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EPERM),
+        "joining a network namespace must be denied"
+    );
+}
+
+#[test]
+fn isolated_loopback_behavior_is_host_scoped() {
+    assert_ne!(
+        fs::metadata("/proc/self/ns/net").unwrap().ino(),
+        HOST_NETNS_INODE,
+        "payload network namespace must differ from the host"
+    );
+    assert_local_tcp("127.0.0.1:0");
+    assert_local_tcp("[::1]:0");
+    assert_local_udp("127.0.0.1:0");
+    assert_local_udp("[::1]:0");
+    assert_host_tcp_unreachable(HOST_V4_TCP);
+    assert_host_tcp_unreachable(HOST_V6_TCP);
+    assert_host_udp_unreachable(HOST_V4_UDP);
+    assert_host_udp_unreachable(HOST_V6_UDP);
+    assert_workspace_unix_socket_unreachable();
+    assert_no_new_routes_or_interfaces();
+    assert_privilege_state();
+    assert_more_namespaces_unavailable();
+}

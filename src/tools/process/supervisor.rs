@@ -53,16 +53,22 @@ pub(crate) fn run_read_only_exec(
     #[cfg(target_os = "linux")]
     {
         if super::effective_uid() == 0 {
-            return ProcessResult::empty_read_only_exec(ProcessOutcome::SandboxUnavailable);
+            return ProcessResult::empty_read_only_exec_for_network(
+                ProcessOutcome::SandboxUnavailable,
+                request.network(),
+            );
         }
         if policy.cancellation().load(Ordering::SeqCst) {
-            return ProcessResult::empty_read_only_exec(ProcessOutcome::Cancelled);
+            return ProcessResult::empty_read_only_exec_for_network(
+                ProcessOutcome::Cancelled,
+                request.network(),
+            );
         }
         if [&policy.toolchain, &policy.registry]
             .iter()
             .any(|runtime| paths_overlap(root.path(), runtime.path()))
         {
-            return ProcessResult::denied_read_only_exec();
+            return ProcessResult::denied_read_only_exec_for_network(request.network());
         }
         let directories = match directory_descriptors_for_read_only_exec(
             root,
@@ -71,8 +77,10 @@ pub(crate) fn run_read_only_exec(
         ) {
             Ok(directories) => directories,
             Err(error) => {
-                let mut result =
-                    ProcessResult::empty_read_only_exec(ProcessOutcome::SandboxSetupFailed);
+                let mut result = ProcessResult::empty_read_only_exec_for_network(
+                    ProcessOutcome::SandboxSetupFailed,
+                    request.network(),
+                );
                 result.diagnostic = Some(error.to_string());
                 return result;
             }
@@ -80,7 +88,7 @@ pub(crate) fn run_read_only_exec(
         let requirements = request.requirements();
         let limits = match requirements.profile_limits().to_run_limits() {
             Ok(limits) => limits,
-            Err(_) => return ProcessResult::denied_read_only_exec(),
+            Err(_) => return ProcessResult::denied_read_only_exec_for_network(request.network()),
         };
         execute_read_only_exec(
             policy,
@@ -94,7 +102,10 @@ pub(crate) fn run_read_only_exec(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (root, policy, request, spawn_gate);
-        ProcessResult::empty_read_only_exec(ProcessOutcome::SandboxUnavailable)
+        ProcessResult::empty_read_only_exec_for_network(
+            ProcessOutcome::SandboxUnavailable,
+            request.network(),
+        )
     }
 }
 
@@ -340,12 +351,14 @@ fn execute(
 #[cfg(target_os = "linux")]
 fn execute_read_only_exec(
     policy: &OfflineCargoPolicy,
-    _request: &OfflineReadOnlyExecRequest,
+    request: &OfflineReadOnlyExecRequest,
     requirements: krypper_sandbox::ValidatedExecutionRequirements,
     limits: RunLimits,
     directories: DirectoryDescriptors,
     spawn_gate: SpawnAuthorizationGate,
 ) -> ProcessResult {
+    let process_profile =
+        crate::contracts::process_execution::read_only_profile_for_network(request.network());
     let request = SandboxRunRequest::new_with_requirements(
         Uuid::new_v4(),
         Some(directories),
@@ -356,11 +369,7 @@ fn execute_read_only_exec(
     )
     .with_landlock_requirement(LandlockRequirement::Required)
     .with_spawn_gate(spawn_gate);
-    from_runner(
-        run_process(request),
-        None,
-        ProcessExecutionProfile::OfflineReadOnlyExecV1,
-    )
+    from_runner(run_process(request), None, process_profile)
 }
 
 #[cfg(target_os = "linux")]

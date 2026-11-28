@@ -194,6 +194,11 @@ impl WorkspaceAction {
 pub(crate) fn workspace_action_name(action: &WorkspaceAction) -> &'static str {
     match action {
         WorkspaceAction::OfflineCargoTest { .. } => "offline_cargo_test",
+        WorkspaceAction::OfflineReadOnlyExec { request }
+            if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback =>
+        {
+            "isolated_loopback_read_only_exec"
+        }
         WorkspaceAction::OfflineReadOnlyExec { .. } => "offline_read_only_exec",
         WorkspaceAction::FullAccessHostProcess { .. } => "full_access_host_process",
         WorkspaceAction::ReadFile { .. } => "read_file",
@@ -551,7 +556,9 @@ pub(crate) fn summarize_observation(observation: &WorkspaceObservation) -> TurnA
         }
         WorkspaceObservation::ProcessFinished { result }
             if result.profile
-                == crate::contracts::process_execution::ProcessExecutionProfile::OfflineReadOnlyExecV1 =>
+                == crate::contracts::process_execution::ProcessExecutionProfile::OfflineReadOnlyExecV1
+                || result.profile
+                    == crate::contracts::process_execution::ProcessExecutionProfile::IsolatedLoopbackReadOnlyExecV1 =>
         {
             TurnActivitySummary::OfflineReadOnlyExecFinished {
                 succeeded: result.succeeded(),

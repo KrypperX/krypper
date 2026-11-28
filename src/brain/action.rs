@@ -54,7 +54,7 @@ pub(crate) fn action_from_call(
                 test_filter: test_filter.map(str::to_owned),
             })
         }
-        "offline_read_only_exec" => {
+        "offline_read_only_exec" | "isolated_loopback_read_only_exec" => {
             let arguments = checked_arguments(
                 arguments,
                 &["executable", "argv", "working_directory"],
@@ -106,14 +106,22 @@ pub(crate) fn action_from_call(
                 checked_argv.push(argument.to_owned());
             }
             let working_directory = string_argument(arguments, "working_directory")?;
-            let request = crate::tools::process::OfflineReadOnlyExecRequest::new(
-                executable,
-                checked_argv,
-                working_directory,
-            )
+            let request = if name == "isolated_loopback_read_only_exec" {
+                crate::tools::process::OfflineReadOnlyExecRequest::new_isolated_loopback(
+                    executable,
+                    checked_argv,
+                    working_directory,
+                )
+            } else {
+                crate::tools::process::OfflineReadOnlyExecRequest::new(
+                    executable,
+                    checked_argv,
+                    working_directory,
+                )
+            }
             .map_err(|_| {
                 ModelError::InvalidArguments(
-                    "working_directory or direct argv is outside the offline read-only profile",
+                    "working_directory or direct argv is outside the fixed read-only profile",
                 )
             })?;
             Ok(WorkspaceAction::OfflineReadOnlyExec { request })

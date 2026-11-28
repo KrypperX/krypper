@@ -48,6 +48,7 @@ impl SandboxExecutionBackend for Backend {
     fn supports_control(&self, control: crate::SandboxControl) -> bool {
         match control {
             crate::SandboxControl::LandlockFilesystemWrites => true,
+            crate::SandboxControl::IsolatedLoopbackNetwork => true,
             crate::SandboxControl::SeccompFilter => {
                 cfg!(all(
                     target_endian = "little",
@@ -450,7 +451,7 @@ fn landlock_runner_command_args(
             LandlockRequirement::Required => "--required".into(),
         },
     ];
-    if requirements.profile_id() == crate::runner_contract::READ_ONLY_EXEC_PROFILE_ID {
+    if crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id()) {
         args.extend([
             "--profile".into(),
             requirements.profile_id().into(),

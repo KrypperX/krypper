@@ -1,11 +1,15 @@
 //! Applies the fixed optional filesystem-write policy before the fixed Cargo payload.
 
 #[cfg(target_os = "linux")]
+#[path = "krypper-sandbox-runner/loopback_bootstrap.rs"]
+mod loopback_bootstrap;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use krypper_sandbox::runner_contract::{
         is_valid_read_only_exec_arguments, is_valid_test_filter, is_valid_workspace_relative_path,
-        workspace_cwd_path, FIXED_CARGO_ARGUMENTS, READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH,
-        WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
+        workspace_cwd_path, FIXED_CARGO_ARGUMENTS, ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID,
+        READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH, WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
     };
     use krypper_sandbox::runner_protocol::{
         encode_status, RunnerStatus, ACK_FD, ACK_FRAME, STATUS_FD,
@@ -38,6 +42,9 @@ mod linux {
         else {
             return 126;
         };
+        if super::loopback_bootstrap::is_bootstrap_invocation(&arguments) {
+            return super::loopback_bootstrap::run(&arguments);
+        }
         let Some(invocation) = parse_invocation(&arguments) else {
             return 126;
         };
@@ -118,9 +125,15 @@ mod linux {
             .get(7)
             .is_some_and(|argument| argument == "--profile")
         {
+            let profile_id = match arguments[8].as_str() {
+                READ_ONLY_EXEC_PROFILE_ID => READ_ONLY_EXEC_PROFILE_ID,
+                ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID => {
+                    ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                }
+                _ => return None,
+            };
             if requirement != Requirement::Required
                 || arguments.len() < 14
-                || arguments[8] != READ_ONLY_EXEC_PROFILE_ID
                 || arguments[9] != "--cwd"
                 || !is_valid_workspace_relative_path(&arguments[10])
                 || arguments[11] != "--"
@@ -138,7 +151,7 @@ mod linux {
             }
             return Some(Invocation {
                 requirement,
-                profile_id: READ_ONLY_EXEC_PROFILE_ID,
+                profile_id,
                 executable,
                 working_directory: arguments[10].clone(),
                 payload_arguments,
@@ -179,7 +192,9 @@ mod linux {
     }
 
     fn valid_execution_context(invocation: &Invocation) -> bool {
-        let expected_cwd = if invocation.profile_id == READ_ONLY_EXEC_PROFILE_ID {
+        let expected_cwd = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
+            invocation.profile_id,
+        ) {
             workspace_cwd_path(&invocation.working_directory).unwrap_or_default()
         } else if invocation.working_directory == "." {
             WORKSPACE_MOUNT.1.to_owned()

@@ -23,7 +23,7 @@ use seccompiler::{
         target_arch = "riscv64"
     )
 ))]
-fn compile_program() -> io::Result<BpfProgram> {
+fn compile_program(requirement: crate::SyscallRequirement) -> io::Result<BpfProgram> {
     use std::collections::BTreeMap;
 
     let mut rules = BTreeMap::new();
@@ -50,8 +50,32 @@ fn compile_program() -> io::Result<BpfProgram> {
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     let vsock_rule = SeccompRule::new(vec![vsock_condition])
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+
+    let unix_socket_rule = if requirement
+        == crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1
+    {
+        let condition = SeccompCondition::new(
+            0,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Eq,
+            libc::AF_UNIX as u64,
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        Some(
+            SeccompRule::new(vec![condition])
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?,
+        )
+    } else {
+        None
+    };
     for syscall in [libc::SYS_socket, libc::SYS_socketpair] {
-        rules.insert(syscall, vec![vsock_rule.clone()]);
+        let mut socket_rules = vec![vsock_rule.clone()];
+        if syscall == libc::SYS_socket {
+            if let Some(rule) = &unix_socket_rule {
+                socket_rules.push(rule.clone());
+            }
+        }
+        rules.insert(syscall, socket_rules);
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -114,17 +138,20 @@ fn serialize_program(program: &[sock_filter]) -> io::Result<Vec<u8>> {
     )
 ))]
 pub(crate) fn compile_filter() -> io::Result<Vec<u8>> {
-    serialize_program(&compile_program()?)
+    serialize_program(&compile_program(
+        crate::SyscallRequirement::OfflineCargoTestV1,
+    )?)
 }
 
-/// Compile the immutable deny policy selected by one validated process profile.
-/// The two versioned requirements currently share the same syscall deny set; the distinct tags
-/// force every request to negotiate a profile-specific requirement before this common policy is
-/// applied to the payload and its descendants.
+/// Compile the immutable syscall policy selected by one validated process profile.
+/// Every profile shares the baseline deny set; isolated loopback also denies AF_UNIX sockets.
 pub(crate) fn compile_filter_for(requirement: crate::SyscallRequirement) -> io::Result<Vec<u8>> {
     match requirement {
         crate::SyscallRequirement::OfflineCargoTestV1
-        | crate::SyscallRequirement::OfflineReadOnlyExecV1 => compile_filter(),
+        | crate::SyscallRequirement::OfflineReadOnlyExecV1
+        | crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 => {
+            serialize_program(&compile_program(requirement)?)
+        }
     }
 }
 
@@ -243,6 +270,7 @@ fn prepend_x86_64_abi_guard(program: &mut BpfProgram) -> io::Result<()> {
 ))]
 mod tests {
     use super::{compile_program, serialize_program};
+    use crate::SyscallRequirement;
     use seccompiler::sock_filter;
 
     const SECCOMP_DATA_ARCH_OFFSET: usize = 4;
@@ -333,7 +361,7 @@ mod tests {
 
     #[test]
     fn fixed_policy_denies_sensitive_syscalls_and_preserves_unix_sockets() {
-        let program = compile_program().unwrap();
+        let program = compile_program(SyscallRequirement::OfflineCargoTestV1).unwrap();
         for syscall in [
             libc::SYS_ptrace,
             libc::SYS_process_vm_readv,
@@ -380,7 +408,7 @@ mod tests {
 
     #[test]
     fn architecture_and_abi_guards_fail_closed() {
-        let program = compile_program().unwrap();
+        let program = compile_program(SyscallRequirement::OfflineCargoTestV1).unwrap();
         let wrong_arch = program[1].k ^ 1;
         assert_eq!(
             evaluate(&program, libc::SYS_getpid as u32, wrong_arch, [0; 6]),
@@ -405,6 +433,52 @@ mod tests {
 
         let bytes = serialize_program(&program).unwrap();
         assert_eq!(bytes.len(), program.len() * 8);
+    }
+
+    #[test]
+    fn isolated_loopback_denies_unix_sockets_while_other_profiles_preserve_them() {
+        let isolated = compile_program(SyscallRequirement::IsolatedLoopbackReadOnlyExecV1).unwrap();
+        let offline = compile_program(SyscallRequirement::OfflineReadOnlyExecV1).unwrap();
+
+        for domain in [libc::AF_UNIX as u64, libc::AF_UNIX as u64 | (1u64 << 32)] {
+            assert_eq!(
+                action(&isolated, libc::SYS_socket as u32, [domain, 0, 0, 0, 0, 0]),
+                denied(),
+                "isolated loopback must deny AF_UNIX socket creation"
+            );
+        }
+        assert_eq!(
+            action(
+                &isolated,
+                libc::SYS_socketpair as u32,
+                [libc::AF_UNIX as u64, 0, 0, 0, 0, 0]
+            ),
+            libc::SECCOMP_RET_ALLOW,
+            "isolated loopback keeps anonymous AF_UNIX socket pairs available"
+        );
+        for syscall in [libc::SYS_socket, libc::SYS_socketpair] {
+            assert_eq!(
+                action(
+                    &offline,
+                    syscall as u32,
+                    [libc::AF_UNIX as u64, 0, 0, 0, 0, 0]
+                ),
+                libc::SECCOMP_RET_ALLOW,
+                "the offline read-only profile keeps its existing AF_UNIX behavior"
+            );
+        }
+
+        for domain in [libc::AF_INET, libc::AF_INET6] {
+            assert_eq!(
+                action(
+                    &isolated,
+                    libc::SYS_socket as u32,
+                    [domain as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0]
+                ),
+                libc::SECCOMP_RET_ALLOW,
+                "isolated loopback must keep IP sockets available"
+            );
+        }
     }
 }
 
