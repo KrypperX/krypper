@@ -46,6 +46,20 @@ descriptors. No host path or environment value is accepted in the request.
 The optional test filter remains a separate, validated literal argument after
 Cargo's fixed `--` separator.
 
+## Network policy categories
+
+The execution contract keeps its network policy separate from filesystem resource access and the
+syscall profile. It defines `DenyAll`, `IsolatedLoopback`, `ScopedLan`, `RestrictedEgress`, and
+`BroadEgress` as closed policy categories. These names establish no destination-selector syntax or
+runtime guarantee. In particular, `BroadEgress` is only a policy request category; the value alone
+grants no access and does not authorize a process.
+
+Only `DenyAll` is supported by the launchable offline Cargo and offline read-only profiles. The
+other categories are not currently exposed as runnable profiles: the common sandbox boundary
+rejects them before backend setup or payload launch. Their names do not weaken filesystem or
+syscall containment. Any later network implementation must add OS-enforced controls and an explicit
+authorization path before a non-`DenyAll` request can run.
+
 ## Bounded direct-argv profile
 
 `offline_read_only_exec` is separate from the fixed Cargo test operation. It

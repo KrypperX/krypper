@@ -508,6 +508,10 @@ fn executable_tag(executable: SandboxExecutable) -> u8 {
 fn network_tag(network: NetworkRequirement) -> u8 {
     match network {
         NetworkRequirement::DenyAll => 1,
+        NetworkRequirement::IsolatedLoopback => 2,
+        NetworkRequirement::ScopedLan => 3,
+        NetworkRequirement::RestrictedEgress => 4,
+        NetworkRequirement::BroadEgress => 5,
     }
 }
 
@@ -700,13 +704,14 @@ impl CanonicalEncoder {
 #[cfg(test)]
 mod tests {
     use super::{
-        start_if_authorized, GrantExpiry, GrantMode, GrantScope, ProcessGrant, ProcessGrantState,
-        ProcessIntent, ProcessStartError, MAX_SCOPED_GRANT_LIFETIME, PROCESS_INTENT_VERSION,
+        network_tag, start_if_authorized, GrantExpiry, GrantMode, GrantScope, ProcessGrant,
+        ProcessGrantState, ProcessIntent, ProcessStartError, MAX_SCOPED_GRANT_LIFETIME,
+        PROCESS_INTENT_VERSION,
     };
     use crate::test_support::TempDir;
     use crate::tools::process::{OfflineCargoPolicy, ProcessPolicyFacts};
     use crate::tools::FileIdentity;
-    use krypper_sandbox::ValidatedExecutionRequirements;
+    use krypper_sandbox::{NetworkRequirement, ValidatedExecutionRequirements};
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier, Mutex};
@@ -817,6 +822,15 @@ mod tests {
         let mut unknown = original;
         unknown.version += 1;
         assert_eq!(unknown.digest(), Err("unsupported process intent version"));
+    }
+
+    #[test]
+    fn canonical_network_tags_preserve_deny_all_and_distinguish_future_categories() {
+        assert_eq!(network_tag(NetworkRequirement::DenyAll), 1);
+        assert_eq!(network_tag(NetworkRequirement::IsolatedLoopback), 2);
+        assert_eq!(network_tag(NetworkRequirement::ScopedLan), 3);
+        assert_eq!(network_tag(NetworkRequirement::RestrictedEgress), 4);
+        assert_eq!(network_tag(NetworkRequirement::BroadEgress), 5);
     }
 
     #[test]

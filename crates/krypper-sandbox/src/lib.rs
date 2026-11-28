@@ -269,10 +269,27 @@ pub struct PinnedResourceRequirement {
     pub access: PinnedResourceAccess,
 }
 
-/// Network policy supported by the execution contract.
+/// Network policy category requested by an execution contract.
+///
+/// These categories are independent of the filesystem and syscall requirements. Only
+/// [`NetworkRequirement::DenyAll`] is currently supported by launchable profiles. The other
+/// variants describe requests for future policies; they do not configure networking, grant
+/// authorization, or establish runtime enforcement. The sandbox rejects them before backend
+/// setup or payload launch until an OS-enforced implementation and authorization contract exist.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetworkRequirement {
+    /// Deny sandbox network access.
     DenyAll,
+    /// Confine networking to loopback inside the sandbox, isolated from host loopback.
+    IsolatedLoopback,
+    /// Permit only explicitly scoped LAN access.
+    ScopedLan,
+    /// Permit only explicitly restricted outbound connections.
+    RestrictedEgress,
+    /// Request broadly enabled network access, subject to explicit authorization.
+    ///
+    /// This category alone grants nothing and does not bypass filesystem or syscall controls.
+    BroadEgress,
 }
 
 /// Fixed syscall policy supported by the execution contract.
@@ -1420,6 +1437,26 @@ mod execution_contract_tests {
         }))
     }
 
+    fn requirements_with_network(
+        requirements: &ValidatedExecutionRequirements,
+        network: NetworkRequirement,
+    ) -> ValidatedExecutionRequirements {
+        ValidatedExecutionRequirements::new(
+            requirements.version(),
+            requirements.profile_id(),
+            requirements.executable(),
+            requirements.arguments().to_vec(),
+            requirements.working_directory(),
+            requirements.resources().to_vec(),
+            requirements.environment_names().to_vec(),
+            requirements.profile_limits(),
+            network,
+            requirements.syscall(),
+            requirements.process_tree(),
+        )
+        .unwrap()
+    }
+
     #[derive(Clone, Copy)]
     enum TestBackendBehavior {
         LaunchPayload,
@@ -1644,6 +1681,103 @@ mod execution_contract_tests {
             requirements.process_tree(),
             ProcessTreeRequirement::EphemeralTree
         );
+    }
+
+    #[test]
+    fn network_categories_are_closed_and_distinct() {
+        let categories = [
+            NetworkRequirement::DenyAll,
+            NetworkRequirement::IsolatedLoopback,
+            NetworkRequirement::ScopedLan,
+            NetworkRequirement::RestrictedEgress,
+            NetworkRequirement::BroadEgress,
+        ];
+
+        for (index, category) in categories.iter().enumerate() {
+            assert!(!categories[..index].contains(category));
+        }
+        assert_eq!(categories.len(), 5);
+    }
+
+    #[test]
+    fn unsupported_network_categories_deny_before_backend_or_payload_launch() {
+        let read_only =
+            OfflineReadOnlyExecRequest::new(SandboxExecutable::Cargo, vec!["check".into()], ".")
+                .unwrap()
+                .requirements();
+        let profiles = [
+            (
+                ValidatedExecutionRequirements::offline_cargo_test(),
+                RunLimits::offline_cargo_test(),
+                LandlockRequirement::Disabled,
+            ),
+            (
+                read_only,
+                READ_ONLY_EXEC_PROFILE_LIMITS.to_run_limits().unwrap(),
+                LandlockRequirement::Required,
+            ),
+        ];
+        let unsupported = [
+            NetworkRequirement::IsolatedLoopback,
+            NetworkRequirement::ScopedLan,
+            NetworkRequirement::RestrictedEgress,
+            NetworkRequirement::BroadEgress,
+        ];
+
+        for network in unsupported {
+            for (profile, limits, landlock) in &profiles {
+                let backend = TestBackend::new(
+                    Some(SandboxBackend::Bubblewrap),
+                    OFFLINE_CARGO_REQUIRED_CONTROLS
+                        .iter()
+                        .copied()
+                        .chain([SandboxControl::LandlockFilesystemWrites])
+                        .collect(),
+                    TestBackendBehavior::LaunchPayload,
+                );
+                let request = request_with(requirements_with_network(profile, network), *limits)
+                    .with_landlock_requirement(*landlock);
+
+                let result = run_offline_cargo_with_backend(request, &backend);
+
+                assert_eq!(result.outcome, SandboxOutcome::Denied, "{network:?}");
+                assert_eq!(
+                    result.diagnostic.as_deref(),
+                    Some("execution requirements do not match a supported profile"),
+                    "{network:?}"
+                );
+                assert_eq!(backend.setup_attempts.load(Ordering::SeqCst), 0);
+                assert_eq!(backend.payload_launches.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_offline_profiles_keep_deny_all_and_containment_requirements() {
+        let cargo = ValidatedExecutionRequirements::offline_cargo_test();
+        let read_only =
+            OfflineReadOnlyExecRequest::new(SandboxExecutable::Cargo, vec!["check".into()], ".")
+                .unwrap()
+                .requirements();
+
+        assert_eq!(cargo.network(), NetworkRequirement::DenyAll);
+        assert_eq!(cargo.syscall(), SyscallRequirement::OfflineCargoTestV1);
+        assert!(cargo
+            .resources()
+            .iter()
+            .all(|resource| { resource.access == PinnedResourceAccess::ReadOnly }));
+        assert!(cargo.has_supported_shape());
+
+        assert_eq!(read_only.network(), NetworkRequirement::DenyAll);
+        assert_eq!(
+            read_only.syscall(),
+            SyscallRequirement::OfflineReadOnlyExecV1
+        );
+        assert!(read_only
+            .resources()
+            .iter()
+            .all(|resource| { resource.access == PinnedResourceAccess::ReadOnly }));
+        assert!(read_only.has_supported_shape());
     }
 
     #[test]
