@@ -24,17 +24,29 @@ const BPF_INSTRUCTION_BYTES: usize = 8;
 const MFD_CLOEXEC: libc::c_uint = 0x0001;
 const MFD_ALLOW_SEALING: libc::c_uint = 0x0002;
 
+pub(super) struct SandboxLaunch<'a> {
+    pub(super) group: &'a Path,
+    pub(super) cpu_budget_usec: u64,
+    pub(super) filter: &'a [u8],
+    pub(super) runner: Option<&'a SandboxRunnerPin>,
+    pub(super) handshake: Option<&'a RunnerHandshakePipes>,
+}
+
 // Reap on every error path too. A stuck kernel wait is never allowed to block the caller.
 
 pub(super) fn sandbox(
     directories: &DirectoryDescriptors,
     requirements: &ValidatedExecutionRequirements,
-    group: &Path,
-    filter: &[u8],
-    runner: Option<&SandboxRunnerPin>,
-    handshake: Option<&RunnerHandshakePipes>,
+    launch: SandboxLaunch<'_>,
     evidence: &mut SandboxIsolationEvidence,
 ) -> io::Result<Command> {
+    let SandboxLaunch {
+        group,
+        cpu_budget_usec,
+        filter,
+        runner,
+        handshake,
+    } = launch;
     if handshake.is_some() && runner.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -42,6 +54,8 @@ pub(super) fn sandbox(
         ));
     }
     let filter_file = sealed_filter_fd(filter)?;
+    let inherited_cpu_limit = current_cpu_rlimit()?;
+    let cpu_limit = cpu_rlimit(cpu_budget_usec, inherited_cpu_limit)?;
     let pinned_filter = duplicate_fd_at_or_above(filter_file.as_raw_fd(), FIRST_PINNED_FD)?;
     drop(filter_file);
     let roots = requirements
@@ -376,7 +390,6 @@ pub(super) fn sandbox(
                 (libc::RLIMIT_NOFILE, 256),
                 (libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
                 (libc::RLIMIT_CORE, 0),
-                (libc::RLIMIT_CPU, 30),
             ] {
                 let limit = libc::rlimit {
                     rlim_cur: value,
@@ -386,6 +399,9 @@ pub(super) fn sandbox(
                     return Err(io::Error::last_os_error());
                 }
             }
+            if libc::setrlimit(libc::RLIMIT_CPU, &cpu_limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -393,6 +409,43 @@ pub(super) fn sandbox(
         });
     }
     Ok(command)
+}
+
+fn current_cpu_rlimit() -> io::Result<libc::rlimit> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(limit)
+}
+
+fn cpu_rlimit(cpu_budget_usec: u64, inherited: libc::rlimit) -> io::Result<libc::rlimit> {
+    let soft_seconds = cpu_budget_usec.div_ceil(1_000_000);
+    let requested_soft = libc::rlim_t::try_from(soft_seconds).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "effective CPU budget exceeds the platform rlimit range",
+        )
+    })?;
+    // Let the cgroup's aggregate CPU budget remain authoritative and give its supervisor time
+    // to stop the process after SIGXCPU instead of imposing a lower per-process hard limit.
+    let requested_hard = requested_soft.checked_add(1).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "effective CPU budget leaves no room for rlimit grace",
+        )
+    })?;
+    // Never raise either inherited limit. A host hard limit below our target is already enforced
+    // on the child; clamp to it so setup succeeds without weakening the host's CPU policy.
+    let hard = requested_hard.min(inherited.rlim_max);
+    let soft = requested_soft.min(inherited.rlim_cur).min(hard);
+    Ok(libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: hard,
+    })
 }
 
 fn push_control_args(
@@ -478,8 +531,9 @@ fn duplicate_fd_at_or_above(fd: RawFd, minimum: RawFd) -> io::Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use super::{
-        duplicate_fd_at_or_above, sandbox, sealed_filter_fd, FIRST_PINNED_FD, REGISTRY_MOUNT,
-        RUNNER_MOUNT_FD, SECCOMP_FD, TOOLCHAIN_MOUNT, WORKSPACE_MOUNT,
+        cpu_rlimit, duplicate_fd_at_or_above, sandbox, sealed_filter_fd, SandboxLaunch,
+        FIRST_PINNED_FD, REGISTRY_MOUNT, RUNNER_MOUNT_FD, SECCOMP_FD, TOOLCHAIN_MOUNT,
+        WORKSPACE_MOUNT,
     };
     use crate::{
         DirectoryDescriptors, SandboxBackend, SandboxControl, SandboxEvidenceStatus,
@@ -518,6 +572,45 @@ mod tests {
     }
 
     #[test]
+    fn per_process_cpu_limit_tracks_the_effective_budget_with_one_second_grace() {
+        for (budget_usec, expected_soft, expected_hard) in
+            [(120_000_000, 120, 121), (60_000_000, 60, 61)]
+        {
+            let inherited = libc::rlimit {
+                rlim_cur: libc::RLIM_INFINITY,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            let limit = cpu_rlimit(budget_usec, inherited).unwrap();
+            assert_eq!(limit.rlim_cur, expected_soft);
+            assert_eq!(limit.rlim_max, expected_hard);
+        }
+    }
+
+    #[test]
+    fn per_process_cpu_limit_respects_stricter_inherited_limits() {
+        let inherited = libc::rlimit {
+            rlim_cur: 30,
+            rlim_max: 60,
+        };
+        let limit = cpu_rlimit(120_000_000, inherited).unwrap();
+
+        assert_eq!(limit.rlim_cur, 30);
+        assert_eq!(limit.rlim_max, 60);
+    }
+
+    #[test]
+    fn hard_cap_below_target_is_preserved_without_rejecting_launch_limits() {
+        let inherited = libc::rlimit {
+            rlim_cur: 60,
+            rlim_max: 60,
+        };
+        let limit = cpu_rlimit(120_000_000, inherited).unwrap();
+
+        assert_eq!(limit.rlim_cur, 60);
+        assert_eq!(limit.rlim_max, 60);
+    }
+
+    #[test]
     fn bubblewrap_receives_the_filter_on_its_fixed_descriptor() {
         let root = std::env::temp_dir().join(format!("krypper-sandbox-command-{}", Uuid::new_v4()));
         fs::create_dir_all(root.join("workspace")).unwrap();
@@ -536,10 +629,13 @@ mod tests {
         let command = sandbox(
             &directories,
             &ValidatedExecutionRequirements::offline_cargo_test(),
-            &group,
-            &filter,
-            None,
-            None,
+            SandboxLaunch {
+                group: &group,
+                cpu_budget_usec: crate::RunLimits::offline_cargo_test().cpu_budget_usec,
+                filter: &filter,
+                runner: None,
+                handshake: None,
+            },
             &mut evidence,
         )
         .unwrap();

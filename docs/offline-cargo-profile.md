@@ -66,6 +66,9 @@ the captured workspace before it is mounted into the sandbox. This profile has
 and 64 processes as hard ceilings. Its Linux launch also requires the profile's
 Landlock write restriction in addition to the common sandbox controls. Missing
 required controls fail closed without a less restricted fallback.
+The per-process CPU soft limit follows the profile's 60-second CPU ceiling;
+the hard limit allows one extra second for supervisor cleanup when the inherited
+host limit permits it. Stricter inherited CPU limits remain in force.
 
 The permission gate asks the trusted host for approval for each exact
 `offline_read_only_exec` action in both Ask and Risk-based modes. Only after a
@@ -349,11 +352,14 @@ There is no optional namespace flag or direct-spawn fallback.
 - No network namespace sharing; no capabilities, no privilege elevation, no
   nested user namespaces. Build scripts and tests are untrusted sandbox code.
 - Per job: 3 GiB hard memory, zero swap, 128 processes/threads, CPU quota of
-  one core, 30 CPU seconds per process, 256 descriptors, 64 MiB per file,
+  one core, a per-process CPU soft limit of 120 seconds with a one-second hard
+  limit grace where inherited host limits permit, 256 descriptors, 64 MiB per
+  file,
   zero core dumps, 180-second payload wall timeout, and 256 KiB combined raw
   stdout/stderr. Aggregate CPU accounting stops the job at 120 CPU seconds
   (poll-based accounting can overshoot slightly; the kernel quota, per-process
   CPU limit and finite supervisor lifetime remain enforced independently).
+  Stricter inherited host CPU limits remain in force.
 - The transient unit independently expires 15 seconds after the payload wall
   timeout, including setup, and uses control-group termination with a one-second
   stop grace and SIGKILL.
@@ -377,8 +383,14 @@ Every exit path terminates the cgroup and reaps the direct child. A result is
 successful only for Cargo exit zero, complete output and confirmed tree
 cleanup. Nonzero exit, signal, setup failure, timeout, cancellation, output or
 resource limit, and unknown outcomes remain distinct non-success states.
-Memory and process-limit counters prevent an apparently successful exit from
-hiding a quota event. When cleanup cannot be confirmed, the result is unknown,
+Process-limit counters prevent an apparently successful exit from hiding a
+process quota event. A local memory `oom` counter alone can describe an
+allocation failure the workload handled; OOM kill counters do not identify
+whether the sandbox memory limit caused the kill. An OOM kill is retained as a
+diagnostic. If it is the only possible explanation for the stop, the result is
+unknown instead of claiming a memory-limit failure; a separately confirmed
+stop or resource event remains the outcome. When cleanup cannot be confirmed,
+the result is unknown,
 the process retains a recovery hold, and the host lease is preserved. A host
 maintainer must establish termination before resuming; deleting the lease
 without checking the recorded unit/cgroup is unsafe.
