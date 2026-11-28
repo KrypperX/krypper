@@ -144,8 +144,9 @@ fn verify_loopback_only() -> io::Result<()> {
     let mut found_v6 = false;
     let mut found_loopback = false;
     let mut cursor = interfaces;
-    while !cursor.is_null() {
-        let item = unsafe { &*cursor };
+    // SAFETY: each node is either null or part of the getifaddrs list, which `_interfaces` keeps
+    // allocated until after this loop.
+    while let Some(item) = unsafe { cursor.as_ref() } {
         if item.ifa_name.is_null() {
             return Err(io::Error::other("interface has no name"));
         }
