@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) {
-    // `oom_kill` and `oom_group_kill` alone do not identify the cause of a kill. The local
-    // `oom` counter is evidence that this cgroup itself reached its memory limit.
+    // A local `oom` may be handled by the workload, while kill counters alone may include
+    // host-wide OOM kills. Require both local limit pressure and a kill in this fresh run cgroup.
     let memory_events = fs::read_to_string(group.join("memory.events.local"))
         .or_else(|_| fs::read_to_string(group.join("memory.events")));
-    if memory_events.is_ok_and(|contents| event_count(&contents, "oom").is_some_and(|n| n > 0)) {
+    if memory_events.is_ok_and(|contents| memory_limit_killed(&contents)) {
         record_event(events, SandboxResource::Memory);
     }
 
@@ -25,6 +25,12 @@ pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxR
     {
         record_event(events, SandboxResource::Processes);
     }
+}
+
+fn memory_limit_killed(contents: &str) -> bool {
+    event_count(contents, "oom").is_some_and(|n| n > 0)
+        && (event_count(contents, "oom_kill").is_some_and(|n| n > 0)
+            || event_count(contents, "oom_group_kill").is_some_and(|n| n > 0))
 }
 
 fn event_count(contents: &str, field: &str) -> Option<u64> {
@@ -390,11 +396,45 @@ mod resource_event_tests {
     }
 
     #[test]
-    fn local_memory_oom_is_reported_even_without_a_kill() {
+    fn handled_local_memory_oom_without_a_kill_is_not_reported_as_a_limit() {
         let group = fixture();
         fs::write(
             group.join("memory.events.local"),
             "max 2\noom 1\noom_kill 0\noom_group_kill 0\n",
+        )
+        .unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert!(events.is_empty());
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn local_memory_oom_with_a_process_kill_is_reported_as_a_limit() {
+        let group = fixture();
+        fs::write(
+            group.join("memory.events.local"),
+            "max 2\noom 1\noom_kill 1\noom_group_kill 0\n",
+        )
+        .unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert_eq!(events, [SandboxResource::Memory]);
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn local_memory_oom_with_a_group_kill_is_reported_as_a_limit() {
+        let group = fixture();
+        fs::write(
+            group.join("memory.events.local"),
+            "max 2\noom 1\noom_kill 0\noom_group_kill 1\n",
         )
         .unwrap();
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
@@ -431,7 +471,7 @@ mod resource_event_tests {
     #[test]
     fn older_cgroup_layout_uses_hierarchical_memory_events_as_fallback() {
         let group = fixture();
-        fs::write(group.join("memory.events"), "max 2\noom 1\n").unwrap();
+        fs::write(group.join("memory.events"), "max 2\noom 1\noom_kill 1\n").unwrap();
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
