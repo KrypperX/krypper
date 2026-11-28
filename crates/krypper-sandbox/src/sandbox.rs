@@ -54,7 +54,8 @@ pub(super) fn sandbox(
         ));
     }
     let filter_file = sealed_filter_fd(filter)?;
-    let cpu_limit = cpu_rlimit(cpu_budget_usec)?;
+    let inherited_cpu_limit = current_cpu_rlimit()?;
+    let cpu_limit = cpu_rlimit(cpu_budget_usec, inherited_cpu_limit)?;
     let pinned_filter = duplicate_fd_at_or_above(filter_file.as_raw_fd(), FIRST_PINNED_FD)?;
     drop(filter_file);
     let roots = requirements
@@ -410,9 +411,20 @@ pub(super) fn sandbox(
     Ok(command)
 }
 
-fn cpu_rlimit(cpu_budget_usec: u64) -> io::Result<libc::rlimit> {
+fn current_cpu_rlimit() -> io::Result<libc::rlimit> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(limit)
+}
+
+fn cpu_rlimit(cpu_budget_usec: u64, inherited: libc::rlimit) -> io::Result<libc::rlimit> {
     let soft_seconds = cpu_budget_usec.div_ceil(1_000_000);
-    let soft = libc::rlim_t::try_from(soft_seconds).map_err(|_| {
+    let requested_soft = libc::rlim_t::try_from(soft_seconds).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "effective CPU budget exceeds the platform rlimit range",
@@ -420,12 +432,16 @@ fn cpu_rlimit(cpu_budget_usec: u64) -> io::Result<libc::rlimit> {
     })?;
     // Let the cgroup's aggregate CPU budget remain authoritative and give its supervisor time
     // to stop the process after SIGXCPU instead of imposing a lower per-process hard limit.
-    let hard = soft.checked_add(1).ok_or_else(|| {
+    let requested_hard = requested_soft.checked_add(1).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "effective CPU budget leaves no room for rlimit grace",
         )
     })?;
+    // Never raise either inherited limit. A host hard limit below our target is already enforced
+    // on the child; clamp to it so setup succeeds without weakening the host's CPU policy.
+    let hard = requested_hard.min(inherited.rlim_max);
+    let soft = requested_soft.min(inherited.rlim_cur).min(hard);
     Ok(libc::rlimit {
         rlim_cur: soft,
         rlim_max: hard,
@@ -560,10 +576,38 @@ mod tests {
         for (budget_usec, expected_soft, expected_hard) in
             [(120_000_000, 120, 121), (60_000_000, 60, 61)]
         {
-            let limit = cpu_rlimit(budget_usec).unwrap();
+            let inherited = libc::rlimit {
+                rlim_cur: libc::RLIM_INFINITY,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            let limit = cpu_rlimit(budget_usec, inherited).unwrap();
             assert_eq!(limit.rlim_cur, expected_soft);
             assert_eq!(limit.rlim_max, expected_hard);
         }
+    }
+
+    #[test]
+    fn per_process_cpu_limit_respects_stricter_inherited_limits() {
+        let inherited = libc::rlimit {
+            rlim_cur: 30,
+            rlim_max: 60,
+        };
+        let limit = cpu_rlimit(120_000_000, inherited).unwrap();
+
+        assert_eq!(limit.rlim_cur, 30);
+        assert_eq!(limit.rlim_max, 60);
+    }
+
+    #[test]
+    fn hard_cap_below_target_is_preserved_without_rejecting_launch_limits() {
+        let inherited = libc::rlimit {
+            rlim_cur: 60,
+            rlim_max: 60,
+        };
+        let limit = cpu_rlimit(120_000_000, inherited).unwrap();
+
+        assert_eq!(limit.rlim_cur, 60);
+        assert_eq!(limit.rlim_max, 60);
     }
 
     #[test]

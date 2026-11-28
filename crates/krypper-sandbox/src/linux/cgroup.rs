@@ -12,21 +12,27 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) {
-    for (name, field, resource) in [
-        ("memory.events", "oom_kill", SandboxResource::Memory),
-        ("memory.events", "oom_group_kill", SandboxResource::Memory),
-        ("pids.events", "max", SandboxResource::Processes),
-    ] {
-        if fs::read_to_string(group.join(name)).is_ok_and(|contents| {
-            contents.lines().any(|line| {
-                line.split_once(' ').is_some_and(|(key, value)| {
-                    key == field && value.parse::<u64>().is_ok_and(|count| count > 0)
-                })
-            })
-        }) {
-            record_event(events, resource);
-        }
+    // `oom_kill` and `oom_group_kill` alone do not identify the cause of a kill. The local
+    // `oom` counter is evidence that this cgroup itself reached its memory limit.
+    let memory_events = fs::read_to_string(group.join("memory.events.local"))
+        .or_else(|_| fs::read_to_string(group.join("memory.events")));
+    if memory_events.is_ok_and(|contents| event_count(&contents, "oom").is_some_and(|n| n > 0)) {
+        record_event(events, SandboxResource::Memory);
     }
+
+    if fs::read_to_string(group.join("pids.events"))
+        .is_ok_and(|contents| event_count(&contents, "max").is_some_and(|n| n > 0))
+    {
+        record_event(events, SandboxResource::Processes);
+    }
+}
+
+fn event_count(contents: &str, field: &str) -> Option<u64> {
+    contents.lines().find_map(|line| {
+        line.split_once(' ')
+            .filter(|(key, _)| *key == field)
+            .and_then(|(_, value)| value.parse::<u64>().ok())
+    })
 }
 
 pub(super) fn cpu_usage_usec(group: &Path) -> io::Result<u64> {
@@ -355,7 +361,7 @@ mod readback_tests {
 
 #[cfg(test)]
 mod resource_event_tests {
-    use super::record_cgroup_limit_events;
+    use super::{event_count, record_cgroup_limit_events};
     use crate::SandboxResource;
     use std::fs;
     use uuid::Uuid;
@@ -367,11 +373,11 @@ mod resource_event_tests {
     }
 
     #[test]
-    fn successful_memory_reclaim_does_not_report_an_oom_kill() {
+    fn memory_max_pressure_without_a_local_oom_does_not_report_a_limit() {
         let group = fixture();
         fs::write(
-            group.join("memory.events"),
-            "low 0\nhigh 0\nmax 2\noom 1\noom_kill 0\noom_group_kill 0\n",
+            group.join("memory.events.local"),
+            "low 0\nhigh 0\nmax 2\noom 0\noom_kill 0\noom_group_kill 0\n",
         )
         .unwrap();
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
@@ -384,34 +390,86 @@ mod resource_event_tests {
     }
 
     #[test]
-    fn memory_oom_kills_are_reported_once_as_a_memory_limit() {
+    fn local_memory_oom_is_reported_even_without_a_kill() {
         let group = fixture();
+        fs::write(
+            group.join("memory.events.local"),
+            "max 2\noom 1\noom_kill 0\noom_group_kill 0\n",
+        )
+        .unwrap();
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        for contents in [
-            "max 2\noom 1\noom_kill 1\noom_group_kill 0\n",
-            "max 2\noom 1\noom_kill 0\noom_group_kill 1\n",
-        ] {
-            fs::write(group.join("memory.events"), contents).unwrap();
-            record_cgroup_limit_events(&group, &mut events);
+        record_cgroup_limit_events(&group, &mut events);
 
-            assert_eq!(events, [SandboxResource::Memory]);
-            events.clear();
-        }
+        assert_eq!(events, [SandboxResource::Memory]);
         fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn host_oom_kill_without_a_local_limit_oom_is_not_a_memory_limit_event() {
+        let group = fixture();
+        fs::write(
+            group.join("memory.events.local"),
+            "max 0\noom 0\noom_kill 1\noom_group_kill 0\n",
+        )
+        .unwrap();
+        fs::write(
+            group.join("memory.events"),
+            "max 0\noom 0\noom_kill 1\noom_group_kill 0\n",
+        )
+        .unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert!(events.is_empty());
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn older_cgroup_layout_uses_hierarchical_memory_events_as_fallback() {
+        let group = fixture();
+        fs::write(group.join("memory.events"), "max 2\noom 1\n").unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert_eq!(events, [SandboxResource::Memory]);
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn event_count_reads_named_fields_without_relying_on_line_order() {
+        assert_eq!(event_count("max 2\nlow 0\noom 3\n", "oom"), Some(3));
+        assert_eq!(event_count("oom_kill 1\n", "oom"), None);
     }
 
     #[test]
     fn process_limit_events_keep_their_existing_meaning() {
         let group = fixture();
-        fs::write(group.join("memory.events"), "max 0\noom_kill 0\n").unwrap();
+        fs::write(group.join("memory.events.local"), "max 0\noom 0\n").unwrap();
         fs::write(group.join("pids.events"), "max 1\n").unwrap();
 
         let mut events = Vec::new();
         record_cgroup_limit_events(&group, &mut events);
 
         assert_eq!(events, [SandboxResource::Processes]);
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn partial_memory_event_files_are_ignored_without_inventing_a_limit() {
+        let group = fixture();
+        fs::write(group.join("memory.events.local"), "max 2\noom_kill 1\n").unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert!(events.is_empty());
         fs::remove_dir_all(group).unwrap();
     }
 }
