@@ -386,9 +386,11 @@ resource limit, and unknown outcomes remain distinct non-success states.
 Process-limit counters prevent an apparently successful exit from hiding a
 process quota event. A local memory `oom` counter alone can describe an
 allocation failure the workload handled; OOM kill counters do not identify
-whether the sandbox memory limit caused the kill. If an OOM kill is observed
-without an attributable cause, the result is unknown instead of claiming a
-memory-limit failure. When cleanup cannot be confirmed, the result is unknown,
+whether the sandbox memory limit caused the kill. An OOM kill is retained as a
+diagnostic. If it is the only possible explanation for the stop, the result is
+unknown instead of claiming a memory-limit failure; a separately confirmed
+stop or resource event remains the outcome. When cleanup cannot be confirmed,
+the result is unknown,
 the process retains a recovery hold, and the host lease is preserved. A host
 maintainer must establish termination before resuming; deleting the lease
 without checking the recorded unit/cgroup is unsafe.

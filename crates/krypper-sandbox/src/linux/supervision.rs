@@ -78,7 +78,7 @@ pub(super) fn supervise(
     let mut memory_oom_unattributed = false;
     let mut output_drain_confirmed = true;
     let mut truncated = false;
-    let mut diagnostic = None;
+    let mut diagnostic: Option<String> = None;
     let wall = Duration::from_millis(limits.wall_millis);
     let cpu_budget = limits.cpu_budget_usec;
 
@@ -155,10 +155,21 @@ pub(super) fn supervise(
         record_event(&mut events, SandboxResource::FileSize);
     }
 
-    let outcome_stop = if memory_oom_unattributed && events.is_empty() {
-        diagnostic.get_or_insert_with(|| {
-            "an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit".into()
-        });
+    if memory_oom_unattributed {
+        const OOM_DIAGNOSTIC: &str =
+            "an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit";
+        if let Some(diagnostic) = &mut diagnostic {
+            diagnostic.push_str("; ");
+            diagnostic.push_str(OOM_DIAGNOSTIC);
+        } else {
+            diagnostic = Some(OOM_DIAGNOSTIC.into());
+        }
+    }
+    let oom_obscures_stop = matches!(
+        stop,
+        StopReason::Exited(_) | StopReason::Signaled(libc::SIGKILL) | StopReason::Unknown
+    );
+    let outcome_stop = if memory_oom_unattributed && events.is_empty() && oom_obscures_stop {
         StopReason::Unknown
     } else {
         stop
@@ -201,10 +212,23 @@ mod tests {
         cancelled: bool,
         with_process_limit_event: bool,
         with_memory_oom_kill: bool,
+        with_cpu_budget_exceeded: bool,
     ) -> SandboxRunResult {
         let group = std::env::temp_dir().join(format!("krypper-supervision-{}", Uuid::new_v4()));
         fs::create_dir(&group).unwrap();
-        fs::write(group.join("cpu.stat"), "usage_usec 0\n").unwrap();
+        let limits = RunLimits::offline_cargo_test();
+        fs::write(
+            group.join("cpu.stat"),
+            format!(
+                "usage_usec {}\n",
+                if with_cpu_budget_exceeded {
+                    limits.cpu_budget_usec
+                } else {
+                    0
+                }
+            ),
+        )
+        .unwrap();
         if with_memory_oom_kill {
             fs::write(
                 group.join("memory.events"),
@@ -222,7 +246,6 @@ mod tests {
         )
         .unwrap();
 
-        let limits = RunLimits::offline_cargo_test();
         let mut supervisor = Supervisor::test_fixture(group.clone(), limits);
         let mut command = Command::new("/bin/sh");
         command
@@ -261,7 +284,7 @@ mod tests {
 
     #[test]
     fn output_limit_keeps_separate_streams_under_one_combined_cap() {
-        let result = run_shell("printf out; printf err >&2", 5, false, false, false);
+        let result = run_shell("printf out; printf err >&2", 5, false, false, false, false);
 
         assert_eq!(result.outcome, SandboxOutcome::OutputLimitExceeded);
         assert!(result.truncated);
@@ -274,7 +297,7 @@ mod tests {
 
     #[test]
     fn known_cgroup_limit_event_outranks_an_unattributed_memory_oom() {
-        let result = run_shell("exit 0", 1024, false, true, true);
+        let result = run_shell("exit 0", 1024, false, true, true, false);
 
         assert_eq!(result.resource_events, [SandboxResource::Processes]);
         assert_eq!(
@@ -283,11 +306,15 @@ mod tests {
                 resource: SandboxResource::Processes
             }
         );
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+        );
     }
 
     #[test]
     fn unattributed_oom_kill_does_not_claim_a_memory_limit_failure() {
-        let result = run_shell("exit 0", 1024, false, false, true);
+        let result = run_shell("exit 0", 1024, false, false, true, false);
 
         assert_eq!(result.outcome, SandboxOutcome::OutcomeUnknown);
         assert!(result.resource_events.is_empty());
@@ -298,8 +325,25 @@ mod tests {
     }
 
     #[test]
+    fn cpu_budget_outcome_is_preserved_and_oom_ambiguity_is_diagnostic() {
+        let result = run_shell("exit 0", 1024, false, false, true, true);
+
+        assert_eq!(result.resource_events, []);
+        assert_eq!(
+            result.outcome,
+            SandboxOutcome::ResourceLimitExceeded {
+                resource: SandboxResource::Cpu
+            }
+        );
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+        );
+    }
+
+    #[test]
     fn cancellation_after_payload_launch_is_reported_after_cleanup() {
-        let result = run_shell("sleep 0.01", 1024, true, false, false);
+        let result = run_shell("sleep 0.01", 1024, true, false, false, false);
 
         assert_eq!(result.outcome, SandboxOutcome::Cancelled);
         assert!(result.cleanup_confirmed);
