@@ -392,7 +392,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
             krypper_sandbox::runner_contract::RUNNER_MOUNT_FD
         );
         if command.get_program() != OsStr::new(&bootstrap_program)
-            || raw_args.get(0) != Some(&OsStr::new("--krypper-isolated-loopback-bootstrap-v1"))
+            || raw_args.first() != Some(&OsStr::new("--krypper-isolated-loopback-bootstrap-v1"))
             || raw_args.get(1) != Some(&OsStr::new("--"))
             || raw_args.get(2) != Some(&OsStr::new("/usr/bin/bwrap"))
         {

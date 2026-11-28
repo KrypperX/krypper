@@ -140,6 +140,7 @@ impl ProcessResult {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn denied_read_only_exec() -> Self {
         Self::denied_read_only_exec_for_network(krypper_sandbox::NetworkRequirement::DenyAll)
     }
@@ -177,13 +178,6 @@ impl ProcessResult {
             "direct host execution has no Krypper sandbox, workspace fence, or egress restriction; process-group cleanup covers only the original group and captured pipes, so escaped descendants may remain undetected; outer OS policy still applies".into(),
         );
         result
-    }
-
-    pub(crate) fn empty_read_only_exec(outcome: ProcessOutcome) -> Self {
-        Self::empty_read_only_exec_for_network(
-            outcome,
-            krypper_sandbox::NetworkRequirement::DenyAll,
-        )
     }
 
     pub(crate) fn empty_read_only_exec_for_network(

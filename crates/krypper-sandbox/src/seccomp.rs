@@ -182,6 +182,9 @@ fn serialize_program(program: &[sock_filter]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Compile the immutable syscall policy selected by one validated process profile.
+/// Every profile shares the baseline deny set; isolated loopback also denies `socket(AF_UNIX)` and
+/// every `AF_UNIX` socket pair that is not stream or seqpacket.
 #[cfg(all(
     target_endian = "little",
     any(
@@ -190,15 +193,6 @@ fn serialize_program(program: &[sock_filter]) -> io::Result<Vec<u8>> {
         target_arch = "riscv64"
     )
 ))]
-pub(crate) fn compile_filter() -> io::Result<Vec<u8>> {
-    serialize_program(&compile_program(
-        crate::SyscallRequirement::OfflineCargoTestV1,
-    )?)
-}
-
-/// Compile the immutable syscall policy selected by one validated process profile.
-/// Every profile shares the baseline deny set; isolated loopback also denies `socket(AF_UNIX)` and
-/// every `AF_UNIX` socket pair that is not stream or seqpacket.
 pub(crate) fn compile_filter_for(requirement: crate::SyscallRequirement) -> io::Result<Vec<u8>> {
     match requirement {
         crate::SyscallRequirement::OfflineCargoTestV1
