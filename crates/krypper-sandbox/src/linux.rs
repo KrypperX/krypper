@@ -1,7 +1,7 @@
 //! Process supervision: leases, bounded pipes, reaping and the two run entry points.
 
 use crate::host::effective_uid;
-use crate::sandbox::sandbox;
+use crate::sandbox::{sandbox, SandboxLaunch};
 use crate::seccomp::compile_filter_for;
 use crate::{
     runner_contract::RUNNER_MOUNT_PATH,
@@ -209,10 +209,13 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
         let mut probe = sandbox(
             &directories,
             &requirements,
-            supervisor.group(),
-            &filter,
-            runner.as_ref(),
-            None,
+            SandboxLaunch {
+                group: supervisor.group(),
+                cpu_budget_usec: limits.cpu_budget_usec,
+                filter: &filter,
+                runner: runner.as_ref(),
+                handshake: None,
+            },
             &mut evidence,
         )?;
         probe.args(["--", "/usr/bin/true"]);
@@ -230,10 +233,13 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
         let mut command = sandbox(
             &directories,
             &requirements,
-            supervisor.group(),
-            &filter,
-            runner.as_ref(),
-            handshake.as_ref(),
+            SandboxLaunch {
+                group: supervisor.group(),
+                cpu_budget_usec: limits.cpu_budget_usec,
+                filter: &filter,
+                runner: runner.as_ref(),
+                handshake: handshake.as_ref(),
+            },
             &mut evidence,
         )?;
         if runner.is_some() {

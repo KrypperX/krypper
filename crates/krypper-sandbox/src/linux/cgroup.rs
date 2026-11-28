@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) {
     for (name, field, resource) in [
-        ("memory.events", "max", SandboxResource::Memory),
+        ("memory.events", "oom_kill", SandboxResource::Memory),
+        ("memory.events", "oom_group_kill", SandboxResource::Memory),
         ("pids.events", "max", SandboxResource::Processes),
     ] {
         if fs::read_to_string(group.join(name)).is_ok_and(|contents| {
@@ -349,6 +350,69 @@ mod readback_tests {
             std::fs::write(path.join(name), original).unwrap();
         }
         std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod resource_event_tests {
+    use super::record_cgroup_limit_events;
+    use crate::SandboxResource;
+    use std::fs;
+    use uuid::Uuid;
+
+    fn fixture() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("krypper-cgroup-events-{}", Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn successful_memory_reclaim_does_not_report_an_oom_kill() {
+        let group = fixture();
+        fs::write(
+            group.join("memory.events"),
+            "low 0\nhigh 0\nmax 2\noom 1\noom_kill 0\noom_group_kill 0\n",
+        )
+        .unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert!(events.is_empty());
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn memory_oom_kills_are_reported_once_as_a_memory_limit() {
+        let group = fixture();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut events = Vec::new();
+        for contents in [
+            "max 2\noom 1\noom_kill 1\noom_group_kill 0\n",
+            "max 2\noom 1\noom_kill 0\noom_group_kill 1\n",
+        ] {
+            fs::write(group.join("memory.events"), contents).unwrap();
+            record_cgroup_limit_events(&group, &mut events);
+
+            assert_eq!(events, [SandboxResource::Memory]);
+            events.clear();
+        }
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn process_limit_events_keep_their_existing_meaning() {
+        let group = fixture();
+        fs::write(group.join("memory.events"), "max 0\noom_kill 0\n").unwrap();
+        fs::write(group.join("pids.events"), "max 1\n").unwrap();
+
+        let mut events = Vec::new();
+        record_cgroup_limit_events(&group, &mut events);
+
+        assert_eq!(events, [SandboxResource::Processes]);
+        fs::remove_dir_all(group).unwrap();
     }
 }
 

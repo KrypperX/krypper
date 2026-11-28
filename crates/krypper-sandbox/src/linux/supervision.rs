@@ -195,7 +195,11 @@ mod tests {
         fs::create_dir(&group).unwrap();
         fs::write(group.join("cpu.stat"), "usage_usec 0\n").unwrap();
         if with_resource_events {
-            fs::write(group.join("memory.events"), "low 0\nmax 2\n").unwrap();
+            fs::write(
+                group.join("memory.events"),
+                "low 0\nmax 2\noom 1\noom_kill 1\n",
+            )
+            .unwrap();
             fs::write(group.join("pids.events"), "max 1\n").unwrap();
         }
 
