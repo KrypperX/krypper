@@ -11,26 +11,27 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) {
-    // A local `oom` may be handled by the workload, while kill counters alone may include
-    // host-wide OOM kills. Require both local limit pressure and a kill in this fresh run cgroup.
+pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) -> bool {
+    // `oom` is pressure evidence and can be handled; kill counters include host-wide OOM kills.
+    // The counters cannot establish that the sandbox's memory.max caused a kill, so report the
+    // outcome as unknown instead of claiming a memory resource-limit failure.
     let memory_events = fs::read_to_string(group.join("memory.events.local"))
         .or_else(|_| fs::read_to_string(group.join("memory.events")));
-    if memory_events.is_ok_and(|contents| memory_limit_killed(&contents)) {
-        record_event(events, SandboxResource::Memory);
-    }
+    let memory_oom_unattributed =
+        memory_events.is_ok_and(|contents| memory_kill_needs_attribution(&contents));
 
     if fs::read_to_string(group.join("pids.events"))
         .is_ok_and(|contents| event_count(&contents, "max").is_some_and(|n| n > 0))
     {
         record_event(events, SandboxResource::Processes);
     }
+
+    memory_oom_unattributed
 }
 
-fn memory_limit_killed(contents: &str) -> bool {
-    event_count(contents, "oom").is_some_and(|n| n > 0)
-        && (event_count(contents, "oom_kill").is_some_and(|n| n > 0)
-            || event_count(contents, "oom_group_kill").is_some_and(|n| n > 0))
+fn memory_kill_needs_attribution(contents: &str) -> bool {
+    event_count(contents, "oom_kill").is_some_and(|n| n > 0)
+        || event_count(contents, "oom_group_kill").is_some_and(|n| n > 0)
 }
 
 fn event_count(contents: &str, field: &str) -> Option<u64> {
@@ -389,14 +390,15 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
         assert!(events.is_empty());
+        assert!(!memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
     #[test]
-    fn handled_local_memory_oom_without_a_kill_is_not_reported_as_a_limit() {
+    fn handled_local_memory_oom_without_a_kill_is_not_reported_as_an_outcome() {
         let group = fixture();
         fs::write(
             group.join("memory.events.local"),
@@ -406,14 +408,15 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
         assert!(events.is_empty());
+        assert!(!memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
     #[test]
-    fn local_memory_oom_with_a_process_kill_is_reported_as_a_limit() {
+    fn local_memory_oom_and_process_kill_are_not_misreported_as_a_limit() {
         let group = fixture();
         fs::write(
             group.join("memory.events.local"),
@@ -423,14 +426,15 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
-        assert_eq!(events, [SandboxResource::Memory]);
+        assert!(events.is_empty());
+        assert!(memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
     #[test]
-    fn local_memory_oom_with_a_group_kill_is_reported_as_a_limit() {
+    fn local_memory_oom_and_group_kill_are_not_misreported_as_a_limit() {
         let group = fixture();
         fs::write(
             group.join("memory.events.local"),
@@ -440,9 +444,10 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
-        assert_eq!(events, [SandboxResource::Memory]);
+        assert!(events.is_empty());
+        assert!(memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
@@ -462,9 +467,10 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
         assert!(events.is_empty());
+        assert!(memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
@@ -475,9 +481,10 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
-        assert_eq!(events, [SandboxResource::Memory]);
+        assert!(events.is_empty());
+        assert!(memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
@@ -494,9 +501,10 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 1\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
         assert_eq!(events, [SandboxResource::Processes]);
+        assert!(!memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
@@ -507,9 +515,10 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
         let mut events = Vec::new();
-        record_cgroup_limit_events(&group, &mut events);
+        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
 
         assert!(events.is_empty());
+        assert!(memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 }
