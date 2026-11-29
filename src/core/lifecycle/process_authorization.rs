@@ -745,10 +745,12 @@ impl CanonicalEncoder {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::{launch_command_matches_intent, ACK_FD, RUNNER_MOUNT_PATH, STATUS_FD};
     use super::{
-        launch_command_matches_intent, network_tag, start_if_authorized, GrantExpiry, GrantMode,
-        GrantScope, ProcessGrant, ProcessGrantState, ProcessIntent, ProcessStartError, ACK_FD,
-        MAX_SCOPED_GRANT_LIFETIME, PROCESS_INTENT_VERSION, RUNNER_MOUNT_PATH, STATUS_FD,
+        network_tag, start_if_authorized, GrantExpiry, GrantMode, GrantScope, ProcessGrant,
+        ProcessGrantState, ProcessIntent, ProcessStartError, MAX_SCOPED_GRANT_LIFETIME,
+        PROCESS_INTENT_VERSION,
     };
     use crate::test_support::TempDir;
     use crate::tools::process::{OfflineCargoPolicy, ProcessPolicyFacts};
@@ -760,6 +762,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
     use std::fs;
+    #[cfg(target_os = "linux")]
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier, Mutex};
