@@ -1091,7 +1091,9 @@ impl TaskSession {
             .ok()
             .and_then(|grants| grants.get(&task_id).cloned());
         let Some(state) = state else {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         };
         let grant = state.lock().ok().and_then(|state| {
             state
@@ -1101,7 +1103,9 @@ impl TaskSession {
                 .cloned()
         });
         let Some(grant) = grant else {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         };
         if grant.task_id != task_id
             || grant.scope != GrantScope::ExactIntent
@@ -1111,7 +1115,9 @@ impl TaskSession {
             || grant.consumed
             || grant.epoch == 0
         {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         }
         let root = task
             .workspace_root
@@ -1120,7 +1126,9 @@ impl TaskSession {
                 message: error.message().to_owned(),
             })?;
         if !workspace_revision_fence_is_registered_for_root(&task.workspace_revision, root) {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         }
         let (revision_guard, revision) =
             task.workspace_revision
@@ -1131,13 +1139,19 @@ impl TaskSession {
         let _revision_guard = revision_guard;
         let intent = process_intent(&grant, self.id, None, root, revision);
         let Ok(intent) = intent else {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         };
         let Ok(expected_digest) = intent.digest() else {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         };
         if grant.approved_digest != Some(expected_digest) {
-            return Ok(crate::ProcessResult::denied_read_only_exec());
+            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                request.network(),
+            ));
         }
         #[cfg(test)]
         if self.test_process_results.borrow().contains_key(&task_id) {
@@ -1154,21 +1168,27 @@ impl TaskSession {
                 )
             });
             if !authorized {
-                return Ok(crate::ProcessResult::denied_read_only_exec());
+                return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                    request.network(),
+                ));
             }
             let mut process_results = self.test_process_results.borrow_mut();
             let Some(results) = process_results.get_mut(&task_id) else {
-                return Ok(crate::ProcessResult::denied_read_only_exec());
+                return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
+                    request.network(),
+                ));
             };
             self.test_process_filters
                 .borrow_mut()
                 .entry(task_id)
                 .or_default()
                 .push(None);
-            let mut result = results
-                .pop_front()
-                .unwrap_or_else(crate::ProcessResult::denied_read_only_exec);
-            result.profile = crate::ProcessExecutionProfile::OfflineReadOnlyExecV1;
+            let mut result = results.pop_front().unwrap_or_else(|| {
+                crate::ProcessResult::denied_read_only_exec_for_network(request.network())
+            });
+            result.profile = crate::contracts::process_execution::read_only_profile_for_network(
+                request.network(),
+            );
             return Ok(result);
         }
         let spawn_gate = process_spawn_gate(ProcessSpawnGateContext {
@@ -1997,6 +2017,7 @@ mod process_grant_tests {
 
     fn command_for_intent(intent: &ProcessIntent) -> Command {
         let mut command = Command::new("/usr/bin/bwrap");
+        command.arg("--unshare-net");
         for (fd, path) in krypper_sandbox::runner_contract::FIXED_FD_MOUNTS {
             command.arg("--ro-bind-fd").arg(fd.to_string()).arg(path);
         }

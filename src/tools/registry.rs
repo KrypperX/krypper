@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 enum WorkspaceOperation {
     OfflineCargoTest,
     OfflineReadOnlyExec,
+    IsolatedLoopbackReadOnlyExec,
     FullAccessHostProcess,
     ReadFile,
     ReadRange,
@@ -22,6 +23,7 @@ impl WorkspaceOperation {
         match self {
             Self::OfflineCargoTest => "offline_cargo_test",
             Self::OfflineReadOnlyExec => "offline_read_only_exec",
+            Self::IsolatedLoopbackReadOnlyExec => "isolated_loopback_read_only_exec",
             Self::FullAccessHostProcess => "full_access_host_process",
             Self::ReadFile => "read_file",
             Self::ReadRange => "read_range",
@@ -42,6 +44,7 @@ pub(crate) enum EffectClass {
     WorkspaceMutation,
     FixedSandboxedOfflineCargoTest,
     SandboxedOfflineReadOnlyExec,
+    SandboxedIsolatedLoopbackReadOnlyExec,
     FullAccessHostProcess,
 }
 
@@ -53,6 +56,9 @@ impl EffectClass {
             Self::FixedSandboxedOfflineCargoTest => "fixed sandboxed offline Cargo test",
             Self::SandboxedOfflineReadOnlyExec => {
                 "bounded sandboxed offline read-only direct-argv execution"
+            }
+            Self::SandboxedIsolatedLoopbackReadOnlyExec => {
+                "bounded sandboxed direct-argv execution with isolated IPv4 and IPv6 loopback only and no external network"
             }
             Self::FullAccessHostProcess => {
                 "direct-argv host process with current-user filesystem and network access"
@@ -292,7 +298,7 @@ const fn bounded_positive_integer(name: &'static str, maximum: usize) -> Argumen
     }
 }
 
-const WORKSPACE_OPERATIONS: [OperationDefinition; 12] = [
+const WORKSPACE_OPERATIONS: [OperationDefinition; 13] = [
     OperationDefinition {
         operation: WorkspaceOperation::ReadFile,
         description: "Read one safe UTF-8 workspace file.",
@@ -382,6 +388,22 @@ const WORKSPACE_OPERATIONS: [OperationDefinition; 12] = [
         operation: WorkspaceOperation::OfflineReadOnlyExec,
         description: "Run bounded direct argv through the host-pinned Cargo or Rustc executable in the offline read-only workspace profile.",
         effect_class: EffectClass::SandboxedOfflineReadOnlyExec,
+        authorization_prerequisite: AuthorizationPrerequisite::ExistingTaskAuthorizationHostAuthorizationAndVerifiedConfinement,
+        arguments: &[
+            string_enum("executable", &["cargo", "rustc"]),
+            bounded_string_array(
+                "argv",
+                1,
+                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
+                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
+            ),
+            bounded_string("working_directory", 4_096),
+        ],
+    },
+    OperationDefinition {
+        operation: WorkspaceOperation::IsolatedLoopbackReadOnlyExec,
+        description: "Run bounded direct argv through the host-pinned Cargo or Rustc executable in a read-only workspace with namespace-local IPv4 and IPv6 loopback only. External network access is unavailable.",
+        effect_class: EffectClass::SandboxedIsolatedLoopbackReadOnlyExec,
         authorization_prerequisite: AuthorizationPrerequisite::ExistingTaskAuthorizationHostAuthorizationAndVerifiedConfinement,
         arguments: &[
             string_enum("executable", &["cargo", "rustc"]),
@@ -496,6 +518,11 @@ mod tests {
                 (
                     "offline_read_only_exec",
                     EffectClass::SandboxedOfflineReadOnlyExec,
+                    AuthorizationPrerequisite::ExistingTaskAuthorizationHostAuthorizationAndVerifiedConfinement,
+                ),
+                (
+                    "isolated_loopback_read_only_exec",
+                    EffectClass::SandboxedIsolatedLoopbackReadOnlyExec,
                     AuthorizationPrerequisite::ExistingTaskAuthorizationHostAuthorizationAndVerifiedConfinement,
                 ),
                 (

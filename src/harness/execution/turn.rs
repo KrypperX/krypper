@@ -28,6 +28,9 @@ fn process_result_summary(result: &crate::ProcessResult) -> String {
         crate::contracts::process_execution::ProcessExecutionProfile::OfflineReadOnlyExecV1 => {
             format!("offline read-only process {:?}", result.outcome)
         }
+        crate::contracts::process_execution::ProcessExecutionProfile::IsolatedLoopbackReadOnlyExecV1 => {
+            format!("isolated-loopback read-only process {:?}", result.outcome)
+        }
         crate::contracts::process_execution::ProcessExecutionProfile::FullAccessHostProcessV1 => {
             format!("Full Access host process {:?}", result.outcome)
         }
@@ -129,18 +132,15 @@ impl<'a> ActionPermissionGate<'a> {
         }
         match action {
             super::WorkspaceAction::OfflineReadOnlyExec { request } => {
+                let operation = super::workspace_action_name(action);
                 let host_approved = self.authorize_decision(task_id, turn_id, action)?;
                 if !host_approved {
-                    return Err(GoalTurnError::PermissionUnavailable {
-                        action: "offline_read_only_exec",
-                    });
+                    return Err(GoalTurnError::PermissionUnavailable { action: operation });
                 }
                 let authorization = if let Some(policy) = self.offline_policy {
-                    let policy = policy.fork_for_new_grant().map_err(|_| {
-                        GoalTurnError::PermissionUnavailable {
-                            action: "offline_read_only_exec",
-                        }
-                    })?;
+                    let policy = policy
+                        .fork_for_new_grant()
+                        .map_err(|_| GoalTurnError::PermissionUnavailable { action: operation })?;
                     session.authorize_offline_read_only_exec_once(
                         task_id,
                         policy,
@@ -154,10 +154,9 @@ impl<'a> ActionPermissionGate<'a> {
                         OFFLINE_PROCESS_APPROVAL_LIFETIME,
                     )
                 };
-                authorization.map_err(|_| GoalTurnError::PermissionUnavailable {
-                    action: "offline_read_only_exec",
-                })?;
-                self.register_interrupt_for_grant(session, task_id, "offline_read_only_exec")
+                authorization
+                    .map_err(|_| GoalTurnError::PermissionUnavailable { action: operation })?;
+                self.register_interrupt_for_grant(session, task_id, operation)
             }
             super::WorkspaceAction::OfflineCargoTest { test_filter } => {
                 self.authorize_decision(task_id, turn_id, action)?;

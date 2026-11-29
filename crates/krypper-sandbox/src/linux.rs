@@ -48,6 +48,7 @@ impl SandboxExecutionBackend for Backend {
     fn supports_control(&self, control: crate::SandboxControl) -> bool {
         match control {
             crate::SandboxControl::LandlockFilesystemWrites => true,
+            crate::SandboxControl::IsolatedLoopbackNetwork => true,
             crate::SandboxControl::SeccompFilter => {
                 cfg!(all(
                     target_endian = "little",
@@ -247,7 +248,7 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                 landlock_requirement,
                 &requirements,
                 test_filter.as_deref(),
-            ));
+            )?);
         } else {
             command.args(cargo_command_args(&requirements, test_filter.as_deref()));
             // The direct command begins payload execution at spawn; sample first.
@@ -275,6 +276,8 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
             match status {
                 Ok(RunnerStatus::Applied { .. }) => {
                     evidence.landlock_applied();
+                    // The isolated runner checks network state before reporting Landlock success.
+                    evidence.loopback_applied();
                 }
                 Ok(RunnerStatus::Unavailable { abi }) => {
                     evidence.landlock_unavailable();
@@ -292,10 +295,10 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                     }
                 }
                 Ok(RunnerStatus::Failed { errno }) => {
-                    evidence.landlock_failed();
+                    evidence.runner_failed();
                     result.outcome = SandboxOutcome::SandboxSetupFailed;
                     result.diagnostic = Some(format!(
-                        "Landlock setup failed before Cargo execution (errno {errno})"
+                        "sandbox runner setup failed before payload execution (errno {errno})"
                     ));
                     stop_after_runner_handshake_failure(&mut child, &mut supervisor, &mut result)?;
                     return Ok(());
@@ -304,7 +307,7 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                     if cancelled.load(Ordering::SeqCst) {
                         result.outcome = SandboxOutcome::Cancelled;
                     } else {
-                        evidence.landlock_failed();
+                        evidence.runner_failed();
                         result.outcome = SandboxOutcome::SandboxSetupFailed;
                     }
                     result.diagnostic = Some(format!("fixed runner handshake failed: {error}"));
@@ -440,7 +443,7 @@ fn landlock_runner_command_args(
     requirement: LandlockRequirement,
     requirements: &ValidatedExecutionRequirements,
     test_filter: Option<&str>,
-) -> Vec<std::ffi::OsString> {
+) -> io::Result<Vec<std::ffi::OsString>> {
     let mut args = vec![
         "--".into(),
         RUNNER_MOUNT_PATH.into(),
@@ -455,16 +458,20 @@ fn landlock_runner_command_args(
             LandlockRequirement::Required => "--required".into(),
         },
     ];
-    if requirements.profile_id() == crate::runner_contract::READ_ONLY_EXEC_PROFILE_ID {
-        args.extend([
-            "--profile".into(),
-            requirements.profile_id().into(),
-            "--cwd".into(),
-            requirements.working_directory().into(),
-        ]);
+    if crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id()) {
+        args.extend(["--profile".into(), requirements.profile_id().into()]);
+        if requirements.uses_isolated_loopback() {
+            use std::os::unix::fs::MetadataExt;
+            let namespace = std::fs::metadata("/proc/self/ns/net")?;
+            args.extend([
+                "--parent-netns-v1".into(),
+                format!("{}:{}", namespace.dev(), namespace.ino()).into(),
+            ]);
+        }
+        args.extend(["--cwd".into(), requirements.working_directory().into()]);
     }
     args.extend(cargo_command_args(requirements, test_filter));
-    args
+    Ok(args)
 }
 
 #[cfg(test)]
@@ -648,6 +655,42 @@ mod isolation_evidence_tests {
             .controls()
             .iter()
             .any(|record| record.status == SandboxEvidenceStatus::Observed));
+    }
+
+    #[test]
+    fn loopback_evidence_waits_for_runner_and_does_not_misattribute_failure() {
+        let mut evidence = requested_evidence();
+        evidence.request(SandboxControl::IsolatedLoopbackNetwork);
+        evidence.request(SandboxControl::LandlockFilesystemWrites);
+        confirm_setup(&mut evidence, Ok(String::new()), || Ok(())).unwrap();
+        for control in [
+            SandboxControl::IsolatedLoopbackNetwork,
+            SandboxControl::LandlockFilesystemWrites,
+        ] {
+            assert!(evidence
+                .controls()
+                .iter()
+                .any(|record| record.control == control
+                    && record.status == SandboxEvidenceStatus::Requested));
+        }
+        let mut failed = evidence.clone();
+        failed.runner_failed();
+        for control in [
+            SandboxControl::IsolatedLoopbackNetwork,
+            SandboxControl::LandlockFilesystemWrites,
+        ] {
+            assert!(failed
+                .controls()
+                .iter()
+                .any(|record| record.control == control
+                    && record.status == SandboxEvidenceStatus::Unknown));
+        }
+        evidence.landlock_applied();
+        evidence.loopback_applied();
+        assert!(evidence
+            .controls()
+            .iter()
+            .all(|record| record.status == SandboxEvidenceStatus::Applied));
     }
 
     #[test]

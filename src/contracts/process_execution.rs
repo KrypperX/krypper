@@ -49,6 +49,8 @@ pub enum ProcessExecutionProfile {
     OfflineCargoTest,
     /// The bounded direct-argv offline/read-only profile.
     OfflineReadOnlyExecV1,
+    /// Direct argv with namespace-local IPv4 and IPv6 loopback only.
+    IsolatedLoopbackReadOnlyExecV1,
     /// Direct host process execution after task-level Full Access confirmation.
     FullAccessHostProcessV1,
 }
@@ -142,9 +144,16 @@ impl ProcessResult {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn denied_read_only_exec() -> Self {
+        Self::denied_read_only_exec_for_network(krypper_sandbox::NetworkRequirement::DenyAll)
+    }
+
+    pub(crate) fn denied_read_only_exec_for_network(
+        network: krypper_sandbox::NetworkRequirement,
+    ) -> Self {
         let mut result = Self::empty(ProcessOutcome::Denied);
-        result.profile = ProcessExecutionProfile::OfflineReadOnlyExecV1;
+        result.profile = read_only_profile_for_network(network);
         result
     }
 
@@ -175,9 +184,12 @@ impl ProcessResult {
         result
     }
 
-    pub(crate) fn empty_read_only_exec(outcome: ProcessOutcome) -> Self {
+    pub(crate) fn empty_read_only_exec_for_network(
+        outcome: ProcessOutcome,
+        network: krypper_sandbox::NetworkRequirement,
+    ) -> Self {
         let mut result = Self::empty(outcome);
-        result.profile = ProcessExecutionProfile::OfflineReadOnlyExecV1;
+        result.profile = read_only_profile_for_network(network);
         result
     }
 
@@ -188,5 +200,16 @@ impl ProcessResult {
             && !self.truncated
             && self.cleanup_confirmed
             && !self.recovery_hold
+    }
+}
+
+pub(crate) fn read_only_profile_for_network(
+    network: krypper_sandbox::NetworkRequirement,
+) -> ProcessExecutionProfile {
+    match network {
+        krypper_sandbox::NetworkRequirement::IsolatedLoopback => {
+            ProcessExecutionProfile::IsolatedLoopbackReadOnlyExecV1
+        }
+        _ => ProcessExecutionProfile::OfflineReadOnlyExecV1,
     }
 }

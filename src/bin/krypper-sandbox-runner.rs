@@ -1,11 +1,15 @@
 //! Applies the fixed optional filesystem-write policy before the fixed Cargo payload.
 
 #[cfg(target_os = "linux")]
+#[path = "krypper-sandbox-runner/loopback_verify.rs"]
+mod loopback_verify;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use krypper_sandbox::runner_contract::{
         is_valid_read_only_exec_arguments, is_valid_test_filter, is_valid_workspace_relative_path,
-        workspace_cwd_path, FIXED_CARGO_ARGUMENTS, READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH,
-        WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
+        workspace_cwd_path, FIXED_CARGO_ARGUMENTS, ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID,
+        READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH, WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
     };
     use krypper_sandbox::runner_protocol::{
         encode_status, RunnerStatus, ACK_FD, ACK_FRAME, STATUS_FD,
@@ -29,6 +33,7 @@ mod linux {
         executable: &'static str,
         working_directory: String,
         payload_arguments: Vec<String>,
+        parent_netns: Option<super::loopback_verify::Namespace>,
     }
 
     pub(super) fn run() -> i32 {
@@ -39,10 +44,22 @@ mod linux {
             return 126;
         };
         let Some(invocation) = parse_invocation(&arguments) else {
-            return 126;
+            eprintln!("sandbox runner invocation validation failed before payload");
+            return report_failure(libc::EINVAL);
         };
         if !valid_execution_context(&invocation) {
             return report_failure(libc::EPERM);
+        }
+        if let Some(parent) = invocation.parent_netns {
+            if let Err(error) = super::loopback_verify::verify(parent) {
+                eprintln!("isolated-loopback verification failed before payload: {error}");
+                return report_failure(
+                    error
+                        .raw_os_error()
+                        .filter(|errno| *errno > 0)
+                        .unwrap_or(libc::EIO),
+                );
+            }
         }
         if let Err(error) = close_if_open(WORKSPACE_CWD_MOUNT_FD) {
             return report_failure(error.raw_os_error().unwrap_or(libc::EIO));
@@ -118,29 +135,47 @@ mod linux {
             .get(7)
             .is_some_and(|argument| argument == "--profile")
         {
+            let profile_id = match arguments[8].as_str() {
+                READ_ONLY_EXEC_PROFILE_ID => READ_ONLY_EXEC_PROFILE_ID,
+                ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID => {
+                    ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                }
+                _ => return None,
+            };
+            let isolated = profile_id == ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID;
+            let (parent_netns, cwd_index) = if isolated {
+                if arguments.get(9)?.as_str() != "--parent-netns-v1" {
+                    return None;
+                }
+                (
+                    Some(super::loopback_verify::parse_namespace(arguments.get(10)?)?),
+                    11,
+                )
+            } else {
+                (None, 9)
+            };
             if requirement != Requirement::Required
-                || arguments.len() < 14
-                || arguments[8] != READ_ONLY_EXEC_PROFILE_ID
-                || arguments[9] != "--cwd"
-                || !is_valid_workspace_relative_path(&arguments[10])
-                || arguments[11] != "--"
+                || arguments.get(cwd_index)?.as_str() != "--cwd"
+                || !is_valid_workspace_relative_path(arguments.get(cwd_index + 1)?)
+                || arguments.get(cwd_index + 2)?.as_str() != "--"
             {
                 return None;
             }
-            let executable = match arguments[12].as_str() {
+            let executable = match arguments.get(cwd_index + 3)?.as_str() {
                 CARGO_EXECUTABLE => CARGO_EXECUTABLE,
                 RUSTC_EXECUTABLE => RUSTC_EXECUTABLE,
                 _ => return None,
             };
-            let payload_arguments = arguments[13..].to_vec();
+            let payload_arguments = arguments.get(cwd_index + 4..)?.to_vec();
             if !is_valid_read_only_exec_arguments(&payload_arguments) {
                 return None;
             }
             return Some(Invocation {
                 requirement,
-                profile_id: READ_ONLY_EXEC_PROFILE_ID,
+                profile_id,
                 executable,
-                working_directory: arguments[10].clone(),
+                working_directory: arguments[cwd_index + 1].clone(),
+                parent_netns,
                 payload_arguments,
             });
         }
@@ -163,6 +198,7 @@ mod linux {
                 profile_id: "offline_cargo_test",
                 executable: CARGO_EXECUTABLE,
                 working_directory: ".".to_owned(),
+                parent_netns: None,
                 payload_arguments: cargo_arguments.to_vec(),
             }),
             [separator, filter] if separator.as_str() == "--" && is_valid_test_filter(filter) => {
@@ -171,6 +207,7 @@ mod linux {
                     profile_id: "offline_cargo_test",
                     executable: CARGO_EXECUTABLE,
                     working_directory: ".".to_owned(),
+                    parent_netns: None,
                     payload_arguments: cargo_arguments.to_vec(),
                 })
             }
@@ -179,7 +216,9 @@ mod linux {
     }
 
     fn valid_execution_context(invocation: &Invocation) -> bool {
-        let expected_cwd = if invocation.profile_id == READ_ONLY_EXEC_PROFILE_ID {
+        let expected_cwd = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
+            invocation.profile_id,
+        ) {
             workspace_cwd_path(&invocation.working_directory).unwrap_or_default()
         } else if invocation.working_directory == "." {
             WORKSPACE_MOUNT.1.to_owned()
@@ -340,6 +379,44 @@ mod linux {
             assert!(parse_invocation(&args).is_none());
             args[12] = "/toolchain/bin/rustc".to_owned();
             args[10] = "../outside".to_owned();
+            assert!(parse_invocation(&args).is_none());
+        }
+
+        #[test]
+        fn isolated_profile_requires_exact_parent_namespace_argument() {
+            let mut args: Vec<String> = [
+                RUNNER_MOUNT_PATH,
+                "--krypper-landlock-runner-v1",
+                "--status-fd",
+                "204",
+                "--ack-fd",
+                "205",
+                "--required",
+                "--profile",
+                "offline_read_only_exec_isolated_loopback_v1",
+                "--parent-netns-v1",
+                "4:5",
+                "--cwd",
+                ".",
+                "--",
+                "/toolchain/bin/rustc",
+                "--version",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            // Use the exported profile spelling rather than duplicating its version contract.
+            args[8] = krypper_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                .to_owned();
+            assert!(parse_invocation(&args).is_some());
+            args[10] = "4:5:6".to_owned();
+            assert!(parse_invocation(&args).is_none());
+            args[10] = "4:5".to_owned();
+            args[8] = krypper_sandbox::runner_contract::READ_ONLY_EXEC_PROFILE_ID.to_owned();
+            assert!(parse_invocation(&args).is_none());
+            args[8] = krypper_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                .to_owned();
+            args.drain(9..11);
             assert!(parse_invocation(&args).is_none());
         }
 

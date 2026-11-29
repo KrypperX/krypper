@@ -217,10 +217,17 @@ impl ProcessIntent {
     ) -> Self {
         Self {
             version: PROCESS_INTENT_VERSION,
-            operation: if grant.read_only_exec.is_some() {
-                "offline_read_only_exec_v1".to_owned()
-            } else {
-                "offline_cargo_test".to_owned()
+            operation: match grant
+                .read_only_exec
+                .as_ref()
+                .map(OfflineReadOnlyExecRequest::network)
+            {
+                Some(NetworkRequirement::IsolatedLoopback) => {
+                    "isolated_loopback_read_only_exec_v1".to_owned()
+                }
+                Some(NetworkRequirement::DenyAll) => "offline_read_only_exec_v1".to_owned(),
+                Some(_) => "unsupported_read_only_exec_network".to_owned(),
+                None => "offline_cargo_test".to_owned(),
             },
             task_id: grant.task_id,
             session_id,
@@ -263,10 +270,18 @@ impl ProcessIntent {
             && self.facts.profile_limits == requirements.profile_limits()
             && requirements
                 == &krypper_sandbox::ValidatedExecutionRequirements::offline_cargo_test();
-        let is_read_only_exec = self.operation == "offline_read_only_exec_v1"
+        let is_read_only_exec = (self.operation == "offline_read_only_exec_v1"
+            && self.facts.profile_id == "offline_read_only_exec_v1"
+            && requirements.network() == NetworkRequirement::DenyAll
+            && requirements.syscall() == SyscallRequirement::OfflineReadOnlyExecV1)
+            || (self.operation == "isolated_loopback_read_only_exec_v1"
+                && self.facts.profile_id
+                    == krypper_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                && requirements.network() == NetworkRequirement::IsolatedLoopback
+                && requirements.syscall() == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1);
+        let is_read_only_exec = is_read_only_exec
             && self.scope == GrantScope::ExactIntent
             && self.filter.is_none()
-            && self.facts.profile_id == "offline_read_only_exec_v1"
             && self.facts.profile_version == requirements.version()
             && self.facts.arguments == requirements.arguments()
             && self.facts.working_directory == requirements.working_directory()
@@ -277,8 +292,6 @@ impl ProcessIntent {
                 (SandboxExecutable::Cargo, "/toolchain/bin/cargo")
                     | (SandboxExecutable::Rustc, "/toolchain/bin/rustc")
             )
-            && requirements.network() == NetworkRequirement::DenyAll
-            && requirements.syscall() == SyscallRequirement::OfflineReadOnlyExecV1
             && requirements.process_tree() == ProcessTreeRequirement::EphemeralTree
             && requirements.resources().len() == 3
             && requirements
@@ -363,16 +376,35 @@ impl ProcessIntent {
     }
 }
 
+/// Capture the caller's namespace, independently of the model's process arguments.
+fn current_network_namespace_identity() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let namespace = std::fs::metadata("/proc/self/ns/net").ok()?;
+        Some(format!("{}:{}", namespace.dev(), namespace.ino()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Confirm the fixed payload tail and the payload cwd/environment encoded in the Sandbox command.
 /// The helper's other arguments remain owned by the closed Sandbox implementation.
 pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessIntent) -> bool {
-    if command.get_program() != OsStr::new("/usr/bin/bwrap") || command.get_current_dir().is_some()
-    {
+    let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
+    let read_only_exec =
+        krypper_sandbox::runner_contract::is_read_only_exec_profile_id(&intent.facts.profile_id);
+    if command.get_current_dir().is_some() {
+        return false;
+    }
+    if command.get_program() != OsStr::new("/usr/bin/bwrap") {
         return false;
     }
     let args = command.get_args().collect::<Vec<_>>();
     let count_arg = |value: &OsStr| args.iter().filter(|arg| *arg == &value).count();
-    let expected_mounts = if intent.facts.profile_id == "offline_read_only_exec_v1" {
+    let expected_mounts = if read_only_exec {
         let Some(mounts) = krypper_sandbox::runner_contract::read_only_exec_fd_mounts(
             &intent.facts.working_directory,
         ) else {
@@ -385,7 +417,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
             .map(|(fd, path)| (*fd, (*path).to_owned()))
             .collect()
     };
-    let expected_working_directory = if intent.facts.profile_id == "offline_read_only_exec_v1" {
+    let expected_working_directory = if read_only_exec {
         let Some(path) =
             krypper_sandbox::runner_contract::workspace_cwd_path(&intent.facts.working_directory)
         else {
@@ -408,6 +440,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
         .filter(|mount| mount[0] == OsStr::new("--ro-bind-fd"))
         .collect::<Vec<_>>();
     if count_arg(OsStr::new("--clearenv")) != 1
+        || count_arg(OsStr::new("--unshare-net")) != 1
         || count_arg(OsStr::new("--")) != expected_separator_count
         || count_arg(OsStr::new("--ro-bind-fd")) != expected_mounts.len()
         || fd_mounts.len() != expected_mounts.len()
@@ -455,11 +488,19 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
         "--ack-fd".to_owned(),
         ACK_FD.to_string(),
     ];
-    if intent.facts.profile_id == "offline_read_only_exec_v1" {
+    if read_only_exec {
         expected_tail.extend([
             "--required".to_owned(),
             "--profile".to_owned(),
-            "offline_read_only_exec_v1".to_owned(),
+            intent.facts.profile_id.clone(),
+        ]);
+        if isolated_loopback {
+            let Some(namespace) = current_network_namespace_identity() else {
+                return false;
+            };
+            expected_tail.extend(["--parent-netns-v1".to_owned(), namespace]);
+        }
+        expected_tail.extend([
             "--cwd".to_owned(),
             intent.facts.working_directory.clone(),
             "--".to_owned(),
@@ -519,6 +560,7 @@ fn syscall_tag(syscall: SyscallRequirement) -> u8 {
     match syscall {
         SyscallRequirement::OfflineCargoTestV1 => 1,
         SyscallRequirement::OfflineReadOnlyExecV1 => 2,
+        SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 => 3,
     }
 }
 
@@ -703,6 +745,8 @@ impl CanonicalEncoder {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::{launch_command_matches_intent, ACK_FD, RUNNER_MOUNT_PATH, STATUS_FD};
     use super::{
         network_tag, start_if_authorized, GrantExpiry, GrantMode, GrantScope, ProcessGrant,
         ProcessGrantState, ProcessIntent, ProcessStartError, MAX_SCOPED_GRANT_LIFETIME,
@@ -711,8 +755,15 @@ mod tests {
     use crate::test_support::TempDir;
     use crate::tools::process::{OfflineCargoPolicy, ProcessPolicyFacts};
     use crate::tools::FileIdentity;
-    use krypper_sandbox::{NetworkRequirement, ValidatedExecutionRequirements};
+    use krypper_sandbox::{
+        NetworkRequirement, OfflineReadOnlyExecRequest, SandboxExecutable,
+        ValidatedExecutionRequirements,
+    };
+    #[cfg(target_os = "linux")]
+    use std::ffi::OsStr;
     use std::fs;
+    #[cfg(target_os = "linux")]
+    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier, Mutex};
     use std::thread;
@@ -762,6 +813,110 @@ mod tests {
                 }),
             },
         }
+    }
+
+    fn read_only_intent(network: NetworkRequirement) -> (ProcessGrant, ProcessIntent) {
+        let policy = policy();
+        let request = match network {
+            NetworkRequirement::DenyAll => {
+                OfflineReadOnlyExecRequest::new(SandboxExecutable::Cargo, vec!["check".into()], ".")
+            }
+            NetworkRequirement::IsolatedLoopback => {
+                OfflineReadOnlyExecRequest::new_isolated_loopback(
+                    SandboxExecutable::Cargo,
+                    vec!["check".into()],
+                    ".",
+                )
+            }
+            _ => panic!("unsupported network test fixture"),
+        }
+        .unwrap();
+        let facts = policy
+            .authorization_facts_for_read_only_exec(&request)
+            .unwrap();
+        let grant = ProcessGrant {
+            task_id: Uuid::from_u128(1),
+            grant_id: Uuid::from_u128(3),
+            epoch: 4,
+            mode: GrantMode::OneShot,
+            scope: GrantScope::ExactIntent,
+            exact_filter: None,
+            expiry: Some(GrantExpiry::from_lifetime(Duration::from_secs(60)).unwrap()),
+            policy,
+            read_only_exec: Some(request),
+            consumed: false,
+            approved_digest: None,
+        };
+        let intent = ProcessIntent::for_grant(
+            &grant,
+            Uuid::from_u128(2),
+            None,
+            FileIdentity {
+                volume: 10,
+                file: 11,
+            },
+            12,
+            facts,
+        );
+        (grant, intent)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn synthetic_read_only_command(intent: &ProcessIntent) -> Command {
+        let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
+        let mut command = Command::new("/usr/bin/bwrap");
+        command.args(["--unshare-user", "--unshare-pid", "--unshare-net"]);
+        command.args([
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup",
+            "--disable-userns",
+            "--assert-userns-disabled",
+            "--clearenv",
+            "--cap-drop",
+            "ALL",
+        ]);
+        for (fd, path) in krypper_sandbox::runner_contract::read_only_exec_fd_mounts(
+            &intent.facts.working_directory,
+        )
+        .unwrap()
+        {
+            command.args(["--ro-bind-fd", &fd.to_string(), &path]);
+        }
+        command.args([
+            "--chdir",
+            &krypper_sandbox::runner_contract::workspace_cwd_path(&intent.facts.working_directory)
+                .unwrap(),
+        ]);
+        for (name, value) in &intent.facts.environment {
+            command.args(["--setenv", name, value]);
+        }
+        command.args([
+            "--",
+            RUNNER_MOUNT_PATH,
+            "--krypper-landlock-runner-v1",
+            "--status-fd",
+            &STATUS_FD.to_string(),
+            "--ack-fd",
+            &ACK_FD.to_string(),
+            "--required",
+            "--profile",
+            &intent.facts.profile_id,
+        ]);
+        if isolated_loopback {
+            command.args([
+                "--parent-netns-v1",
+                &super::current_network_namespace_identity().expect("Linux network namespace"),
+            ]);
+        }
+        command.args([
+            "--cwd",
+            &intent.facts.working_directory,
+            "--",
+            &intent.facts.executable,
+        ]);
+        command.args(&intent.facts.arguments);
+        command
     }
 
     fn policy() -> Arc<OfflineCargoPolicy> {
@@ -831,6 +986,93 @@ mod tests {
         assert_eq!(network_tag(NetworkRequirement::ScopedLan), 3);
         assert_eq!(network_tag(NetworkRequirement::RestrictedEgress), 4);
         assert_eq!(network_tag(NetworkRequirement::BroadEgress), 5);
+    }
+
+    #[test]
+    fn isolated_loopback_intent_is_not_replayable_from_deny_all_approval() {
+        let (mut offline_grant, offline_intent) = read_only_intent(NetworkRequirement::DenyAll);
+        let (_, loopback_intent) = read_only_intent(NetworkRequirement::IsolatedLoopback);
+        let offline_digest = offline_intent.digest().unwrap();
+        let loopback_digest = loopback_intent.digest().unwrap();
+        assert_ne!(offline_digest, loopback_digest);
+        offline_grant.approved_digest = Some(offline_digest);
+
+        let mut state = ProcessGrantState {
+            epoch: offline_grant.epoch,
+            current: Some(offline_grant.clone()),
+        };
+        let spawned = AtomicUsize::new(0);
+        let result = start_if_authorized(
+            &mut state,
+            &offline_grant,
+            offline_digest,
+            Some(loopback_digest),
+            || {
+                spawned.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ()>(())
+            },
+        );
+
+        assert!(matches!(result, Err(ProcessStartError::Denied)));
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        assert!(!state.current.as_ref().unwrap().consumed);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn launch_verification_binds_network_namespace_to_profile() {
+        let (_, offline_intent) = read_only_intent(NetworkRequirement::DenyAll);
+        let (_, loopback_intent) = read_only_intent(NetworkRequirement::IsolatedLoopback);
+        let offline_command = synthetic_read_only_command(&offline_intent);
+        let loopback_command = synthetic_read_only_command(&loopback_intent);
+
+        assert!(launch_command_matches_intent(
+            &offline_command,
+            &offline_intent
+        ));
+        assert!(launch_command_matches_intent(
+            &loopback_command,
+            &loopback_intent
+        ));
+        assert!(!launch_command_matches_intent(
+            &loopback_command,
+            &offline_intent
+        ));
+        assert!(!launch_command_matches_intent(
+            &offline_command,
+            &loopback_intent
+        ));
+
+        for replacement in ["1:2", "0:0", "invalid", "01:02"] {
+            let original = synthetic_read_only_command(&loopback_intent);
+            let mut changed = Command::new("/usr/bin/bwrap");
+            let mut replace_next = false;
+            for arg in original.get_args() {
+                changed.arg(if replace_next {
+                    OsStr::new(replacement)
+                } else {
+                    arg
+                });
+                replace_next = arg == OsStr::new("--parent-netns-v1");
+            }
+            assert!(!launch_command_matches_intent(&changed, &loopback_intent));
+        }
+        let original = synthetic_read_only_command(&loopback_intent);
+        let mut obsolete = Command::new("/proc/self/fd/203");
+        obsolete.args([
+            "--krypper-isolated-loopback-bootstrap-v1",
+            "--",
+            "/usr/bin/bwrap",
+        ]);
+        obsolete.args(original.get_args());
+        assert!(!launch_command_matches_intent(&obsolete, &loopback_intent));
+
+        let mut wrong_loopback_command = synthetic_read_only_command(&loopback_intent);
+        wrong_loopback_command.arg("--unshare-net");
+        assert!(!launch_command_matches_intent(
+            &wrong_loopback_command,
+            &loopback_intent
+        ));
     }
 
     #[test]

@@ -93,9 +93,9 @@ pub(super) fn sandbox(
         .workspace_cwd()
         .map(|directory| duplicate_fd_at_or_above(directory.as_raw_fd(), FIRST_PINNED_FD))
         .transpose()?;
-    let needs_pinned_workspace_cwd = requirements.profile_id()
-        == crate::runner_contract::READ_ONLY_EXEC_PROFILE_ID
-        && requirements.working_directory() != ".";
+    let needs_pinned_workspace_cwd =
+        crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id())
+            && requirements.working_directory() != ".";
     if needs_pinned_workspace_cwd != pinned_workspace_cwd.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -113,6 +113,7 @@ pub(super) fn sandbox(
     let attach = OpenOptions::new()
         .write(true)
         .open(group.join("cgroup.procs"))?;
+    let isolated_loopback = requirements.uses_isolated_loopback();
     let mut command = crate::host::host_command("/usr/bin/bwrap");
     evidence.request(SandboxControl::SandboxRuntime);
     command.stderr(Stdio::piped());
@@ -134,6 +135,9 @@ pub(super) fn sandbox(
         SandboxControl::NetworkNamespace,
         &["--unshare-net"],
     );
+    if isolated_loopback {
+        evidence.request(SandboxControl::IsolatedLoopbackNetwork);
+    }
     push_control_args(
         &mut command,
         evidence,
@@ -262,7 +266,7 @@ pub(super) fn sandbox(
         crate::runner_contract::OFFLINE_CARGO_TMPDIR,
     ]);
     let working_directory =
-        if requirements.profile_id() == crate::runner_contract::READ_ONLY_EXEC_PROFILE_ID {
+        if crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id()) {
             crate::runner_contract::workspace_cwd_path(requirements.working_directory())
                 .ok_or_else(|| {
                     io::Error::new(
@@ -536,8 +540,9 @@ mod tests {
         WORKSPACE_MOUNT,
     };
     use crate::{
-        DirectoryDescriptors, SandboxBackend, SandboxControl, SandboxEvidenceStatus,
-        SandboxIsolationEvidence, ValidatedExecutionRequirements,
+        DirectoryDescriptors, OfflineReadOnlyExecRequest, SandboxBackend, SandboxControl,
+        SandboxEvidenceStatus, SandboxExecutable, SandboxIsolationEvidence, SandboxRunnerPin,
+        ValidatedExecutionRequirements,
     };
     use std::fs::{self, File};
     use std::os::fd::AsRawFd;
@@ -686,6 +691,96 @@ mod tests {
             .iter()
             .any(|record| record.status == SandboxEvidenceStatus::Observed));
         assert_eq!(evidence.controls().len(), 19);
+        drop(command);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn isolated_loopback_command_keeps_controls_and_network_unshare() {
+        let root = std::env::temp_dir().join(format!(
+            "krypper-isolated-loopback-command-{}",
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(root.join("workspace")).unwrap();
+        fs::create_dir_all(root.join("toolchain")).unwrap();
+        fs::create_dir_all(root.join("registry")).unwrap();
+        let group = root.join("cgroup");
+        fs::create_dir(&group).unwrap();
+        fs::write(group.join("cgroup.procs"), b"").unwrap();
+        let directories = DirectoryDescriptors::new(
+            File::open(root.join("workspace")).unwrap(),
+            File::open(root.join("toolchain")).unwrap(),
+            File::open(root.join("registry")).unwrap(),
+        );
+        let runner =
+            SandboxRunnerPin::from_open_file(File::open(std::env::current_exe().unwrap()).unwrap())
+                .unwrap();
+        let requirements = OfflineReadOnlyExecRequest::new_isolated_loopback(
+            SandboxExecutable::Cargo,
+            vec!["check".to_owned()],
+            ".",
+        )
+        .unwrap()
+        .requirements();
+        let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
+        let command = sandbox(
+            &directories,
+            &requirements,
+            SandboxLaunch {
+                group: &group,
+                cpu_budget_usec: requirements.profile_limits().cpu_ms * 1_000,
+                filter: &[0x06, 0, 0, 0, 0, 0, 0, 0],
+                runner: Some(&runner),
+                handshake: None,
+            },
+            &mut evidence,
+        )
+        .unwrap();
+
+        assert_eq!(command.get_program(), "/usr/bin/bwrap");
+        let args = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let bwrap = &args;
+        assert_eq!(
+            bwrap
+                .iter()
+                .filter(|argument| *argument == "--unshare-net")
+                .count(),
+            1
+        );
+        assert!(bwrap.contains(&"--unshare-user".to_owned()));
+        assert!(bwrap.contains(&"--unshare-pid".to_owned()));
+        assert!(bwrap.contains(&"--unshare-net".to_owned()));
+        for required in [
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup",
+            "--disable-userns",
+            "--assert-userns-disabled",
+            "--seccomp",
+            "--cap-drop",
+            "--ro-bind-fd",
+            "--clearenv",
+        ] {
+            assert!(
+                bwrap.iter().any(|argument| argument == required),
+                "{required}"
+            );
+        }
+        assert!(evidence.controls().iter().any(|record| {
+            record.control == SandboxControl::NetworkNamespace
+                && record.status == SandboxEvidenceStatus::Requested
+        }));
+        assert!(evidence.controls().iter().any(|record| {
+            record.control == SandboxControl::IsolatedLoopbackNetwork
+                && record.status == SandboxEvidenceStatus::Requested
+        }));
+        assert!(!evidence.controls().iter().any(|record| {
+            record.control == SandboxControl::IsolatedLoopbackNetwork
+                && record.status == SandboxEvidenceStatus::Applied
+        }));
         drop(command);
         fs::remove_dir_all(root).unwrap();
     }

@@ -100,6 +100,14 @@ pub(super) fn write_observation(
                     "Observation {number}: offline read-only exec {:?}; cleanup={} truncated={}",
                     result.outcome, result.cleanup_confirmed, result.truncated
                 )?;
+            } else if result.profile
+                == crate::ProcessExecutionProfile::IsolatedLoopbackReadOnlyExecV1
+            {
+                writeln!(
+                    output,
+                    "Observation {number}: isolated-loopback read-only exec (no external network) {:?}; cleanup={} truncated={}",
+                    result.outcome, result.cleanup_confirmed, result.truncated
+                )?;
             } else {
                 writeln!(
                     output,

@@ -46,6 +46,19 @@ Host-only `PATH` entries are not forwarded into the sandbox, and the gate does n
 availability. These variables configure the test harness only. They are never product request
 fields and are never forwarded into the sandbox.
 
+The isolated-loopback profile launches stock `/usr/bin/bwrap --unshare-net` directly,
+with no-new-privileges set before exec. Bubblewrap configures loopback in its new network
+namespace. The inner runner then verifies a different namespace from the supervisor's
+captured device/inode identity, only `lo` up with `127.0.0.1` and `::1`, no usable default
+routes, a non-root identity, NNP, active seccomp filtering, and empty effective/permitted/inheritable capabilities.
+Verification is read-only and completes before Landlock status, acknowledgement, or payload.
+Linux's unreachable IPv6 `::/0` null route with `RTF_REJECT` is allowed.
+
+The fixture checks the network namespace that the stock Bubblewrap launch creates;
+it requires only loopback and no usable default route before the runner acknowledges
+the setup or starts the payload. Host policy must permit the stock rootless Bubblewrap
+operation and IPv6 loopback; preserve host protections when diagnosing failures.
+
 ## Running them
 
 Build both Product binaries first so the fixed sibling runner is available beside the main
@@ -54,6 +67,16 @@ application binary:
 ```bash
 cargo build --bins --locked
 ```
+
+Runner discovery first opens the immediate sibling using `O_NOFOLLOW` and validates an
+executable ELF file. Only a missing sibling permits fallback: Cargo's `deps/` layout uses
+its parent profile directory; Cargo 1.100's exact
+`<profile>/build/krypper/<16 lowercase hex>/out/krypper-<same hash>` layout uses
+`<profile>/krypper-sandbox-runner`. A present invalid sibling is terminal. No environment,
+`PATH`, directory enumeration or general ancestor search supplies the runner. A separately
+configured Cargo build directory is unsupported and fails closed; use the default build
+directory for these fixtures. Building the binaries first is still required.
+
 
 ```bash
 KRYPPER_REAL_SANDBOX=1 \
@@ -81,6 +104,7 @@ invocations would contend for the same host resource.
 | `real_sandbox_limits_and_cancellation_stay_bounded` | Zero matches, nonzero exit, wall timeout, output ceiling, CPU/memory/process ceilings and cancellation all return their typed outcome with confirmed cleanup. |
 | `real_offline_read_only_exec_preserves_nested_cwd_and_confinement` | Exercises the exact permission prompt, one-shot grant and Harness dispatch. Direct Cargo requests launch with cwd `crates/member` and `.` (workspace root), covering both the nested-cwd FD 207 mount and the root route; the payload verifies workspace visibility, workspace-relative parents, FD hygiene, no-new-privileges, empty effective capabilities, PID namespace state, hidden host paths, offline network, read-only workspace, and seccomp denial in an exec descendant. |
 | `real_offline_read_only_exec_limits_cancellation_and_cleanup` | Runs a permitted direct Cargo argv that exceeds the output ceiling, then authorizes one exact request and cancels its held policy during execution; checks the typed outcomes, confirmed cleanup and no recovery hold. |
+| `real_isolated_loopback_is_namespace_local_and_has_no_external_route` | Uses the exact isolated-loopback one-shot grant and direct Cargo argv. Compares observed payload UID/GID against an offline-profile run and the invoking non-root host user. An exec descendant repeats confinement assertions. Namespace-creation probes fork single-thread children so libtest threading cannot produce a misleading `EINVAL`; user-namespace denial accepts `EPERM` or the `ENOSPC` from Bubblewrap's namespace-local limit. The payload proves its network namespace differs from the host; IPv4/IPv6 TCP and UDP work on namespace-local loopback; IPv4/IPv6 host TCP and UDP canaries are unreachable inside but reachable before and after outside; a workspace pathname Unix socket is reachable on the host but denied in the payload; datagram and raw AF_UNIX socket pairs are denied, and a host pathname datagram canary that is reachable by `sendto` and by a redirected pair end receives nothing from the payload, including through an allowed seqpacket pair; no AF_UNIX socket descriptor reaches the payload; only `lo` is present; usable IPv4/IPv6 default routes are absent; NNP is set; CapEff, CapPrm and CapInh are zero; and further user, network, mount, PID, IPC, UTS or cgroup namespace creation plus joining the current network namespace are denied. This is evidence for only the host and kernel where it runs. |
 
 The C3 fixtures require the same host prerequisites and pinned toolchain/registry above, with the
 locked `libc` 0.2.191 crate available in the offline registry. The confinement fixture also needs
@@ -92,6 +116,18 @@ KRYPPER_REAL_SANDBOX=1 \
 KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
 KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --lib real_offline_read_only_exec -- --ignored --nocapture --test-threads=1
+```
+
+The isolated-loopback fixture additionally requires rootless user+network namespace creation,
+IPv4 and IPv6 loopback support, and reachable host TCP/UDP loopback sockets for its canaries. It
+fails after opt-in if any required setup or behavior is unavailable; ordinary CI does not run it.
+Run it alone with:
+
+```bash
+KRYPPER_REAL_SANDBOX=1 \
+KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
+KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+cargo test --locked --offline --lib real_isolated_loopback -- --ignored --nocapture --test-threads=1
 ```
 
 These results describe the one provisioned host, kernel and Bubblewrap build where they ran.
@@ -122,7 +158,9 @@ control report `applied`. macOS and Windows behaviour is unknown; Linux architec
 fixed profile fail before workspace code can launch.
 
 The fixed syscall filter is defense in depth alongside the private namespaces, read-only mounts,
-offline network namespace and cgroup limits. It denies a small immutable set of sensitive calls
-and the vsock domain; it does not replace filesystem confinement or make arbitrary syscalls safe.
+offline or isolated-loopback network namespace and cgroup limits. It denies a small immutable set of sensitive calls
+and the vsock domain; the isolated-loopback variant denies new pathname-capable `socket(AF_UNIX, ...)`
+sockets while allowing only stream and seqpacket `socketpair(AF_UNIX, ...)` communication. It does not replace
+filesystem confinement or make arbitrary syscalls safe.
 Ordinary CI evaluates the generated BPF policy and Bubblewrap command construction, but cannot establish
 that the host Bubblewrap version accepts the descriptor or that the kernel enforces the filter.

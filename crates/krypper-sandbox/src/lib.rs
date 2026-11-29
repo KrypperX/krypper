@@ -58,83 +58,10 @@ pub enum LandlockRequirement {
     Required,
 }
 
-/// A descriptor pinned to the one canonical helper beside the host executable.
-///
-/// This is private to the sandbox crate so callers cannot substitute another executable.
-#[derive(Debug)]
 #[cfg(target_os = "linux")]
-pub(crate) struct SandboxRunnerPin {
-    executable: File,
-}
-
+mod runner_pin;
 #[cfg(target_os = "linux")]
-impl SandboxRunnerPin {
-    /// Open and pin `krypper-sandbox-runner` beside the current host executable. Cargo's test
-    /// layout may place the test executable in `deps/` and the runner in the parent build dir.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn resolve_sibling() -> io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let host = std::env::current_exe()?;
-        let parent = host
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host executable directory"))?;
-        let open_candidate = |directory: &std::path::Path| {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(directory.join("krypper-sandbox-runner"))
-        };
-        match open_candidate(parent) {
-            Ok(file) => Self::from_open_file(file),
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && parent.file_name() == Some(std::ffi::OsStr::new("deps")) =>
-            {
-                let build_directory = parent.parent().ok_or(error)?;
-                open_candidate(build_directory).and_then(Self::from_open_file)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    pub(crate) fn executable(&self) -> &File {
-        &self.executable
-    }
-
-    fn from_open_file(file: File) -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::io::Read;
-            use std::os::unix::fs::PermissionsExt;
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "sandbox runner sibling is not an executable file",
-                ));
-            }
-            let mut magic = [0u8; 4];
-            let mut check = file.try_clone()?;
-            check.read_exact(&mut magic)?;
-            if magic != *b"\x7fELF" {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "sandbox runner sibling is not an ELF executable",
-                ));
-            }
-            Ok(Self { executable: file })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "sandbox runner is unavailable on this platform",
-            ))
-        }
-    }
-}
+use runner_pin::SandboxRunnerPin;
 
 const MAX_WALL_MILLIS: u64 = 300_000;
 const MAX_CPU_USEC: u64 = 240_000_000;
@@ -271,11 +198,12 @@ pub struct PinnedResourceRequirement {
 
 /// Network policy category requested by an execution contract.
 ///
-/// These categories are independent of the filesystem and syscall requirements. Only
-/// [`NetworkRequirement::DenyAll`] is currently supported by launchable profiles. The other
-/// variants describe requests for future policies; they do not configure networking, grant
-/// authorization, or establish runtime enforcement. The sandbox rejects them before backend
-/// setup or payload launch until an OS-enforced implementation and authorization contract exist.
+/// These categories are independent of the filesystem and syscall requirements.
+/// [`NetworkRequirement::DenyAll`] and [`NetworkRequirement::IsolatedLoopback`] are supported by
+/// distinct fixed profiles. The remaining variants describe future policies; they do not configure
+/// networking, grant authorization, or establish runtime enforcement. The sandbox rejects them
+/// before backend setup or payload launch until an OS-enforced implementation and authorization
+/// contract exist.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetworkRequirement {
     /// Deny sandbox network access.
@@ -297,6 +225,7 @@ pub enum NetworkRequirement {
 pub enum SyscallRequirement {
     OfflineCargoTestV1,
     OfflineReadOnlyExecV1,
+    IsolatedLoopbackReadOnlyExecV1,
 }
 
 /// Process-session behavior supported by the execution contract.
@@ -371,7 +300,7 @@ impl ValidatedExecutionRequirements {
         Ok(requirements)
     }
 
-    /// The fixed requirements used by the sole launchable process profile.
+    /// The fixed requirements used by the offline Cargo test profile.
     pub fn offline_cargo_test() -> Self {
         Self::new(
             EXECUTION_REQUIREMENTS_VERSION,
@@ -423,6 +352,30 @@ impl ValidatedExecutionRequirements {
         )
     }
 
+    /// Build direct argv for the pinned Cargo or rustc executable with isolated loopback only.
+    pub fn isolated_loopback_read_only_exec_v1(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        Self::new(
+            EXECUTION_REQUIREMENTS_VERSION,
+            runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID,
+            executable,
+            arguments,
+            working_directory,
+            fixed_resource_requirements(),
+            FIXED_CARGO_ENVIRONMENT_NAMES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            READ_ONLY_EXEC_PROFILE_LIMITS,
+            NetworkRequirement::IsolatedLoopback,
+            SyscallRequirement::IsolatedLoopbackReadOnlyExecV1,
+            ProcessTreeRequirement::EphemeralTree,
+        )
+    }
+
     fn validate(&self) -> Result<(), ExecutionRequirementsError> {
         if self.version != EXECUTION_REQUIREMENTS_VERSION {
             return Err(ExecutionRequirementsError::UnsupportedVersion);
@@ -436,7 +389,7 @@ impl ValidatedExecutionRequirements {
         {
             return Err(ExecutionRequirementsError::InvalidProfileId);
         }
-        let arguments_valid = if self.profile_id == READ_ONLY_EXEC_PROFILE_ID {
+        let arguments_valid = if self.is_read_only_exec_v1() {
             runner_contract::is_valid_read_only_exec_arguments(&self.arguments)
         } else {
             !self.arguments.is_empty()
@@ -556,11 +509,30 @@ impl ValidatedExecutionRequirements {
             )
     }
 
+    fn is_isolated_loopback_read_only_exec_v1(&self) -> bool {
+        self.version == EXECUTION_REQUIREMENTS_VERSION
+            && self.profile_id == runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+            && matches!(
+                self.executable,
+                SandboxExecutable::Cargo | SandboxExecutable::Rustc
+            )
+    }
+
+    fn is_read_only_exec_v1(&self) -> bool {
+        self.is_offline_read_only_exec_v1() || self.is_isolated_loopback_read_only_exec_v1()
+    }
+
+    /// Whether this is the fixed direct-argv isolated-loopback profile.
+    pub fn uses_isolated_loopback(&self) -> bool {
+        self.is_isolated_loopback_read_only_exec_v1()
+            && self.network == NetworkRequirement::IsolatedLoopback
+    }
+
     fn has_supported_shape(&self) -> bool {
         if self.is_fixed_offline_cargo_test() {
             return true;
         }
-        self.is_offline_read_only_exec_v1()
+        self.is_read_only_exec_v1()
             && runner_contract::is_valid_read_only_exec_arguments(&self.arguments)
             && valid_workspace_relative_path(&self.working_directory)
             && self.resources == fixed_resource_requirements()
@@ -570,8 +542,13 @@ impl ValidatedExecutionRequirements {
                     .map(|name| (*name).to_owned())
                     .collect::<Vec<_>>()
             && self.profile_limits == READ_ONLY_EXEC_PROFILE_LIMITS
-            && self.network == NetworkRequirement::DenyAll
-            && self.syscall == SyscallRequirement::OfflineReadOnlyExecV1
+            && ((self.profile_id == READ_ONLY_EXEC_PROFILE_ID
+                && self.network == NetworkRequirement::DenyAll
+                && self.syscall == SyscallRequirement::OfflineReadOnlyExecV1)
+                || (self.profile_id
+                    == runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                    && self.network == NetworkRequirement::IsolatedLoopback
+                    && self.syscall == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1))
             && self.process_tree == ProcessTreeRequirement::EphemeralTree
     }
 }
@@ -582,9 +559,7 @@ impl ValidatedExecutionRequirements {
 /// host profile resolves the executable identity and constructs every execution requirement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OfflineReadOnlyExecRequest {
-    executable: SandboxExecutable,
-    arguments: Vec<String>,
-    working_directory: String,
+    requirements: ValidatedExecutionRequirements,
 }
 
 impl OfflineReadOnlyExecRequest {
@@ -594,42 +569,85 @@ impl OfflineReadOnlyExecRequest {
         arguments: Vec<String>,
         working_directory: impl Into<String>,
     ) -> Result<Self, ExecutionRequirementsError> {
-        let working_directory = working_directory.into();
-        ValidatedExecutionRequirements::offline_read_only_exec_v1(
-            executable,
-            arguments.clone(),
-            working_directory.clone(),
-        )?;
-        Ok(Self {
+        Self::new_with_network(
             executable,
             arguments,
-            working_directory,
-        })
+            working_directory.into(),
+            NetworkRequirement::DenyAll,
+        )
+    }
+
+    /// Validate a direct argv request that may connect only to namespace-local loopback.
+    pub fn new_isolated_loopback(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        Self::new_with_network(
+            executable,
+            arguments,
+            working_directory.into(),
+            NetworkRequirement::IsolatedLoopback,
+        )
+    }
+
+    fn new_with_network(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: String,
+        network: NetworkRequirement,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        let requirements =
+            validated_read_only_requirements(network, executable, arguments, working_directory)?;
+        Ok(Self { requirements })
     }
 
     /// Closed host-owned executable identity.
     pub fn executable(&self) -> SandboxExecutable {
-        self.executable
+        self.requirements.executable()
     }
 
     /// Ordered direct arguments, with no shell parsing or expansion.
     pub fn arguments(&self) -> &[String] {
-        &self.arguments
+        self.requirements.arguments()
     }
 
     /// Workspace-relative working directory.
     pub fn working_directory(&self) -> &str {
-        &self.working_directory
+        self.requirements.working_directory()
+    }
+
+    /// Requested fixed network scope for this host-owned profile.
+    pub fn network(&self) -> NetworkRequirement {
+        self.requirements.network()
     }
 
     /// Build the immutable requirements contract checked by the sandbox boundary.
     pub fn requirements(&self) -> ValidatedExecutionRequirements {
-        ValidatedExecutionRequirements::offline_read_only_exec_v1(
-            self.executable,
-            self.arguments.clone(),
-            self.working_directory.clone(),
-        )
-        .expect("validated read-only process request remains valid")
+        self.requirements.clone()
+    }
+}
+
+fn validated_read_only_requirements(
+    network: NetworkRequirement,
+    executable: SandboxExecutable,
+    arguments: Vec<String>,
+    working_directory: String,
+) -> Result<ValidatedExecutionRequirements, ExecutionRequirementsError> {
+    match network {
+        NetworkRequirement::DenyAll => ValidatedExecutionRequirements::offline_read_only_exec_v1(
+            executable,
+            arguments,
+            working_directory,
+        ),
+        NetworkRequirement::IsolatedLoopback => {
+            ValidatedExecutionRequirements::isolated_loopback_read_only_exec_v1(
+                executable,
+                arguments,
+                working_directory,
+            )
+        }
+        _ => Err(ExecutionRequirementsError::InvalidProfileId),
     }
 }
 
@@ -774,8 +792,9 @@ impl DirectoryDescriptors {
     }
 
     fn matches_requirements(&self, requirements: &ValidatedExecutionRequirements) -> bool {
-        let needs_cwd_mount = requirements.profile_id() == READ_ONLY_EXEC_PROFILE_ID
-            && requirements.working_directory() != ".";
+        let needs_cwd_mount =
+            runner_contract::is_read_only_exec_profile_id(requirements.profile_id())
+                && requirements.working_directory() != ".";
         let cwd_matches = if needs_cwd_mount {
             self.workspace_cwd.as_ref().is_some_and(|directory| {
                 directory.metadata().is_ok_and(|metadata| metadata.is_dir())
@@ -1011,6 +1030,7 @@ pub enum SandboxControl {
     UserNamespace,
     PidNamespace,
     NetworkNamespace,
+    IsolatedLoopbackNetwork,
     IpcNamespace,
     UtsNamespace,
     CgroupNamespace,
@@ -1035,9 +1055,8 @@ pub enum SandboxControl {
     CgroupCleanup,
 }
 
-// The only accepted execution contract is the fixed offline Cargo profile. Keep its required
-// controls separate from per-run evidence and backend support so a successful match cannot be
-// mistaken for controls that were applied on the current host.
+// Keep the shared fixed-profile controls separate from per-run evidence and backend support so a
+// successful match cannot be mistaken for controls that were applied on the current host.
 const OFFLINE_CARGO_REQUIRED_CONTROLS: [SandboxControl; 25] = [
     SandboxControl::SandboxRuntime,
     SandboxControl::UserNamespace,
@@ -1112,7 +1131,7 @@ pub struct SandboxIsolationEvidence {
 }
 
 impl SandboxIsolationEvidence {
-    const MAX_CONTROL_RECORDS: usize = OFFLINE_CARGO_REQUIRED_CONTROLS.len() + 1;
+    const MAX_CONTROL_RECORDS: usize = OFFLINE_CARGO_REQUIRED_CONTROLS.len() + 2;
 
     /// Create an empty evidence value for serialization and result construction.
     pub fn new(backend: Option<SandboxBackend>) -> Self {
@@ -1163,7 +1182,11 @@ impl SandboxIsolationEvidence {
     pub(crate) fn mark_applied(&mut self) {
         for record in &mut self.controls {
             if record.status == SandboxEvidenceStatus::Requested
-                && record.control != SandboxControl::LandlockFilesystemWrites
+                && !matches!(
+                    record.control,
+                    SandboxControl::LandlockFilesystemWrites
+                        | SandboxControl::IsolatedLoopbackNetwork
+                )
             {
                 record.status = SandboxEvidenceStatus::Applied;
             }
@@ -1187,11 +1210,28 @@ impl SandboxIsolationEvidence {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn landlock_failed(&mut self) {
-        self.set_status(
-            SandboxControl::LandlockFilesystemWrites,
-            SandboxEvidenceStatus::Failed,
-        );
+    pub(crate) fn runner_failed(&mut self) {
+        // A generic runner failure may precede either verifier or Landlock setup.
+        // The status frame does not identify which control failed.
+        for record in &mut self.controls {
+            if matches!(
+                record.control,
+                SandboxControl::LandlockFilesystemWrites | SandboxControl::IsolatedLoopbackNetwork
+            ) {
+                record.status = SandboxEvidenceStatus::Unknown;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn loopback_applied(&mut self) {
+        if let Some(record) = self
+            .controls
+            .iter_mut()
+            .find(|record| record.control == SandboxControl::IsolatedLoopbackNetwork)
+        {
+            record.status = SandboxEvidenceStatus::Applied;
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1323,8 +1363,11 @@ fn run_offline_cargo_with_backend(
     }
 
     let mut required_controls = OFFLINE_CARGO_REQUIRED_CONTROLS.to_vec();
-    if request.requirements.is_offline_read_only_exec_v1() {
+    if request.requirements.is_read_only_exec_v1() {
         required_controls.push(SandboxControl::LandlockFilesystemWrites);
+    }
+    if request.requirements.uses_isolated_loopback() {
+        required_controls.push(SandboxControl::IsolatedLoopbackNetwork);
     }
     let missing = required_controls
         .iter()
@@ -1727,6 +1770,29 @@ mod execution_contract_tests {
     }
 
     #[test]
+    fn evidence_capacity_retains_every_loopback_control_and_landlock_record() {
+        let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
+        for control in OFFLINE_CARGO_REQUIRED_CONTROLS {
+            evidence.request(control);
+        }
+        evidence.request(SandboxControl::LandlockFilesystemWrites);
+        evidence.request(SandboxControl::IsolatedLoopbackNetwork);
+
+        assert_eq!(
+            evidence.controls().len(),
+            OFFLINE_CARGO_REQUIRED_CONTROLS.len() + 2
+        );
+        for control in OFFLINE_CARGO_REQUIRED_CONTROLS.into_iter().chain([
+            SandboxControl::LandlockFilesystemWrites,
+            SandboxControl::IsolatedLoopbackNetwork,
+        ]) {
+            assert!(evidence.controls().iter().any(|record| {
+                record.control == control && record.status == SandboxEvidenceStatus::Requested
+            }));
+        }
+    }
+
+    #[test]
     fn network_categories_are_closed_and_distinct() {
         let categories = [
             NetworkRequirement::DenyAll,
@@ -1740,6 +1806,53 @@ mod execution_contract_tests {
             assert!(!categories[..index].contains(category));
         }
         assert_eq!(categories.len(), 5);
+    }
+
+    #[test]
+    fn direct_argv_profiles_share_one_validated_network_mapping() {
+        for (network, profile_id, syscall) in [
+            (
+                NetworkRequirement::DenyAll,
+                "offline_read_only_exec_v1",
+                SyscallRequirement::OfflineReadOnlyExecV1,
+            ),
+            (
+                NetworkRequirement::IsolatedLoopback,
+                "isolated_loopback_read_only_exec_v1",
+                SyscallRequirement::IsolatedLoopbackReadOnlyExecV1,
+            ),
+        ] {
+            let request = OfflineReadOnlyExecRequest::new_with_network(
+                SandboxExecutable::Cargo,
+                vec!["check".into()],
+                ".".into(),
+                network,
+            )
+            .unwrap();
+            let requirements = request.requirements();
+
+            assert_eq!(requirements.network(), network);
+            assert_eq!(requirements.profile_id(), profile_id);
+            assert_eq!(requirements.syscall(), syscall);
+            assert!(requirements.has_supported_shape());
+        }
+
+        for network in [
+            NetworkRequirement::ScopedLan,
+            NetworkRequirement::RestrictedEgress,
+            NetworkRequirement::BroadEgress,
+        ] {
+            assert_eq!(
+                OfflineReadOnlyExecRequest::new_with_network(
+                    SandboxExecutable::Cargo,
+                    vec!["check".into()],
+                    ".".into(),
+                    network,
+                ),
+                Err(ExecutionRequirementsError::InvalidProfileId),
+                "{network:?}"
+            );
+        }
     }
 
     #[test]
