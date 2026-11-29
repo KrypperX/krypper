@@ -980,6 +980,7 @@ pub struct CgroupMemoryEventEvidence {
 }
 
 impl CgroupMemoryEventEvidence {
+    #[cfg(target_os = "linux")]
     pub(crate) const fn unavailable() -> Self {
         Self {
             source: CgroupMemoryEventSource::Unavailable,
