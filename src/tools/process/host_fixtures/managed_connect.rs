@@ -56,10 +56,13 @@ fn reachable_public_addresses() -> (SocketAddr, SocketAddr) {
 }
 
 fn fixture_source(host_netns_inode: u64, ipv4: SocketAddr, ipv6: SocketAddr) -> String {
+    let ipv4 = ipv4.to_string();
+    let ipv6 = ipv6.to_string();
     format!(
         r#"
 use std::io::{{Read, Write}};
 use std::net::{{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket}};
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 const HOST_NETNS_INODE: u64 = {host_netns_inode};
@@ -77,12 +80,12 @@ fn connect_status(proxy: SocketAddr, authority: &str) -> String {{
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write!(
         stream,
-        "CONNECT {{authority}} HTTP/1.1\\r\\nHost: {{authority}}\\r\\n\\r\\n"
+        "CONNECT {{authority}} HTTP/1.1\r\nHost: {{authority}}\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
     let mut byte = [0u8; 1];
-    while !response.ends_with(b"\\r\\n\\r\\n") {{
+    while !response.ends_with(b"\r\n\r\n") {{
         stream.read_exact(&mut byte).unwrap();
         response.push(byte[0]);
         assert!(response.len() <= 8192, "oversized proxy response");
