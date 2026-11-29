@@ -507,7 +507,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
             "--profile".to_owned(),
             intent.facts.profile_id.clone(),
         ]);
-        if isolated_loopback {
+        if isolated_loopback || intent.facts.requirements.uses_managed_connect() {
             let Some(namespace) = current_network_namespace_identity() else {
                 return false;
             };
@@ -1093,8 +1093,10 @@ mod tests {
     fn launch_verification_binds_network_namespace_to_profile() {
         let (_, offline_intent) = read_only_intent(NetworkRequirement::DenyAll);
         let (_, loopback_intent) = read_only_intent(NetworkRequirement::IsolatedLoopback);
+        let (_, managed_connect_intent) = read_only_intent(NetworkRequirement::RestrictedEgress);
         let offline_command = synthetic_read_only_command(&offline_intent);
         let loopback_command = synthetic_read_only_command(&loopback_intent);
+        let managed_connect_command = synthetic_read_only_command(&managed_connect_intent);
 
         assert!(launch_command_matches_intent(
             &offline_command,
@@ -1104,6 +1106,10 @@ mod tests {
             &loopback_command,
             &loopback_intent
         ));
+        assert!(launch_command_matches_intent(
+            &managed_connect_command,
+            &managed_connect_intent
+        ));
         assert!(!launch_command_matches_intent(
             &loopback_command,
             &offline_intent
@@ -1112,21 +1118,51 @@ mod tests {
             &offline_command,
             &loopback_intent
         ));
+        assert!(!launch_command_matches_intent(
+            &managed_connect_command,
+            &loopback_intent
+        ));
+        assert!(!launch_command_matches_intent(
+            &loopback_command,
+            &managed_connect_intent
+        ));
 
-        for replacement in ["1:2", "0:0", "invalid", "01:02"] {
-            let original = synthetic_read_only_command(&loopback_intent);
-            let mut changed = Command::new("/usr/bin/bwrap");
-            let mut replace_next = false;
-            for arg in original.get_args() {
-                changed.arg(if replace_next {
-                    OsStr::new(replacement)
-                } else {
-                    arg
-                });
-                replace_next = arg == OsStr::new("--parent-netns-v1");
+        for intent in [&loopback_intent, &managed_connect_intent] {
+            for replacement in ["1:2", "0:0", "invalid", "01:02"] {
+                let original = synthetic_read_only_command(intent);
+                let mut changed = Command::new("/usr/bin/bwrap");
+                let mut replace_next = false;
+                for arg in original.get_args() {
+                    changed.arg(if replace_next {
+                        OsStr::new(replacement)
+                    } else {
+                        arg
+                    });
+                    replace_next = arg == OsStr::new("--parent-netns-v1");
+                }
+                assert!(!launch_command_matches_intent(&changed, intent));
             }
-            assert!(!launch_command_matches_intent(&changed, &loopback_intent));
         }
+        let mut missing_parent_netns = Command::new("/usr/bin/bwrap");
+        let mut skip_next = false;
+        let mut removed_parent_netns = false;
+        for arg in managed_connect_command.get_args() {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if arg == OsStr::new("--parent-netns-v1") {
+                removed_parent_netns = true;
+                skip_next = true;
+                continue;
+            }
+            missing_parent_netns.arg(arg);
+        }
+        assert!(removed_parent_netns);
+        assert!(!launch_command_matches_intent(
+            &missing_parent_netns,
+            &managed_connect_intent
+        ));
         let original = synthetic_read_only_command(&loopback_intent);
         let mut obsolete = Command::new("/proc/self/fd/203");
         obsolete.args([

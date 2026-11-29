@@ -202,6 +202,8 @@ fn is_public_ipv4(address: Ipv4Addr) -> bool {
         || a == 127
         || (a == 100 && (64..=127).contains(&b))
         || (a == 169 && b == 254)
+        // Azure reserves this globally routed address for host platform services.
+        || address == Ipv4Addr::new(168, 63, 129, 16)
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && (b == 0 || b == 168))
         || (a == 192 && b == 88 && c == 99)
@@ -847,6 +849,8 @@ mod tests {
             "100.64.0.1".parse().unwrap(),
             "169.254.1.1".parse().unwrap(),
             "172.16.0.1".parse().unwrap(),
+            "168.63.129.16".parse().unwrap(),
+            "::ffff:168.63.129.16".parse().unwrap(),
             "192.0.2.1".parse().unwrap(),
             "192.168.1.1".parse().unwrap(),
             "198.18.0.1".parse().unwrap(),
