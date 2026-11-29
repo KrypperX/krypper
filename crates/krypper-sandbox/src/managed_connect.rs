@@ -4,7 +4,9 @@
 //! binds one canonical DNS name and one TCP port. This module does not create grants or launch a
 //! broker; callers must use the existing Tools authorization boundary before selecting it.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
+#[cfg(target_os = "linux")]
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
 
 /// One exact DNS name and TCP port permitted by a managed CONNECT request.
@@ -49,14 +51,18 @@ impl ManagedConnectPolicy {
 }
 
 /// A parsed CONNECT request with a canonical DNS target.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ConnectRequest {
     pub(crate) hostname: String,
     pub(crate) port: u16,
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) const MAX_CONNECT_HEADER_BYTES: usize = 8 * 1024;
+#[cfg(target_os = "linux")]
 pub(crate) const MAX_CONNECT_HEADERS: usize = 32;
+#[cfg(target_os = "linux")]
 const MAX_RESOLVED_ADDRESSES: usize = 8;
 
 pub(crate) fn canonical_dns_name(value: &str) -> Result<String, ManagedConnectPolicyError> {
@@ -102,12 +108,14 @@ pub(crate) fn canonical_dns_name(value: &str) -> Result<String, ManagedConnectPo
     Ok(lowered)
 }
 
+#[cfg(target_os = "linux")]
 fn absolute_dns_name(hostname: &str) -> String {
     // A trailing root label prevents libc resolver search domains from changing the meaning of
     // an exact user-approved name after a direct lookup misses.
     format!("{hostname}.")
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn parse_connect_request(bytes: &[u8]) -> Result<ConnectRequest, ()> {
     if bytes.is_empty() || bytes.len() > MAX_CONNECT_HEADER_BYTES || !bytes.ends_with(b"\r\n\r\n") {
         return Err(());
@@ -154,6 +162,7 @@ pub(crate) fn parse_connect_request(bytes: &[u8]) -> Result<ConnectRequest, ()> 
     Ok(ConnectRequest { hostname, port })
 }
 
+#[cfg(target_os = "linux")]
 fn parse_authority(value: &str) -> Result<(String, u16), ()> {
     let (hostname, port) = value.rsplit_once(':').ok_or(())?;
     if hostname.contains(':')
@@ -175,6 +184,7 @@ fn parse_authority(value: &str) -> Result<(String, u16), ()> {
 ///
 /// This is intentionally conservative. Explicit private/local exceptions require a distinct
 /// host-owned policy and are not implied by a hostname allow rule.
+#[cfg(target_os = "linux")]
 pub(crate) fn is_public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_ipv4(address),
@@ -182,6 +192,7 @@ pub(crate) fn is_public_address(address: IpAddr) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn is_public_ipv4(address: Ipv4Addr) -> bool {
     let octets = address.octets();
     let (a, b, c, d) = (octets[0], octets[1], octets[2], octets[3]);
@@ -201,6 +212,7 @@ fn is_public_ipv4(address: Ipv4Addr) -> bool {
         || (a == 255 && b == 255 && c == 255 && d == 255))
 }
 
+#[cfg(target_os = "linux")]
 fn is_public_ipv6(address: Ipv6Addr) -> bool {
     let segments = address.segments();
     let is_documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
@@ -702,7 +714,7 @@ fn reserve_relay_bytes(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{
         absolute_dns_name, hand_listener_to_broker, handle_connect_with, is_public_address,
