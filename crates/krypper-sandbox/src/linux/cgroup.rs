@@ -3,43 +3,159 @@
 use super::process::bounded_host;
 use super::recovery::mark_cleanup_uncertain;
 use crate::host::host_command;
-use crate::{RunLimits, SandboxControl, SandboxIsolationEvidence, SandboxResource};
-use std::fs::{self, OpenOptions};
-use std::io;
+use crate::{
+    CgroupMemoryEventEvidence, CgroupMemoryEventSource as MemoryEventSource, RunLimits,
+    SandboxControl, SandboxIsolationEvidence, SandboxResource,
+};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) -> bool {
-    // `oom` is pressure evidence and can be handled; kill counters include host-wide OOM kills.
-    // The counters cannot establish that the sandbox's memory.max caused a kill, so report the
-    // outcome as unknown instead of claiming a memory resource-limit failure.
-    let memory_events = fs::read_to_string(group.join("memory.events.local"))
-        .or_else(|_| fs::read_to_string(group.join("memory.events")));
-    let memory_oom_unattributed =
-        memory_events.is_ok_and(|contents| memory_kill_needs_attribution(&contents));
-
+pub(super) fn record_cgroup_limit_events(group: &Path, events: &mut Vec<SandboxResource>) {
     if fs::read_to_string(group.join("pids.events"))
         .is_ok_and(|contents| event_count(&contents, "max").is_some_and(|n| n > 0))
     {
         record_event(events, SandboxResource::Processes);
     }
-
-    memory_oom_unattributed
-}
-
-fn memory_kill_needs_attribution(contents: &str) -> bool {
-    event_count(contents, "oom_kill").is_some_and(|n| n > 0)
-        || event_count(contents, "oom_group_kill").is_some_and(|n| n > 0)
 }
 
 fn event_count(contents: &str, field: &str) -> Option<u64> {
     contents.lines().find_map(|line| {
-        line.split_once(' ')
-            .filter(|(key, _)| *key == field)
-            .and_then(|(_, value)| value.parse::<u64>().ok())
+        let mut fields = line.split_whitespace();
+        let key = fields.next()?;
+        let value = fields.next()?;
+        (key == field && fields.next().is_none())
+            .then(|| value.parse::<u64>().ok())
+            .flatten()
     })
+}
+
+const MAX_MEMORY_EVENTS_BYTES: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct MemoryEventCounters {
+    max: Option<u64>,
+    oom: Option<u64>,
+    oom_kill: Option<u64>,
+    oom_group_kill: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MemoryEventSnapshot {
+    source: MemoryEventSource,
+    counters: MemoryEventCounters,
+}
+
+impl MemoryEventSnapshot {
+    fn unavailable() -> Self {
+        Self {
+            source: MemoryEventSource::Unavailable,
+            counters: MemoryEventCounters::default(),
+        }
+    }
+}
+
+fn parse_memory_event_counters(contents: &str) -> Option<MemoryEventCounters> {
+    if contents.len() as u64 > MAX_MEMORY_EVENTS_BYTES {
+        return None;
+    }
+
+    let mut counters = MemoryEventCounters::default();
+    let mut seen = [false; 4];
+    for line in contents.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(name) = fields.next() else {
+            continue;
+        };
+        let index = match name {
+            "max" => 0,
+            "oom" => 1,
+            "oom_kill" => 2,
+            "oom_group_kill" => 3,
+            _ => continue,
+        };
+        let value = fields
+            .next()
+            .filter(|_| fields.next().is_none())
+            .and_then(|value| value.parse::<u64>().ok());
+        let slot = match index {
+            0 => &mut counters.max,
+            1 => &mut counters.oom,
+            2 => &mut counters.oom_kill,
+            _ => &mut counters.oom_group_kill,
+        };
+        if seen[index] {
+            *slot = None;
+        } else {
+            *slot = value;
+            seen[index] = true;
+        }
+    }
+    Some(counters)
+}
+
+fn read_memory_event_source(
+    group: &Path,
+    source: MemoryEventSource,
+) -> Option<MemoryEventCounters> {
+    let filename = match source {
+        MemoryEventSource::Local => "memory.events.local",
+        MemoryEventSource::MemoryEvents => "memory.events",
+        MemoryEventSource::Unavailable => return None,
+    };
+    let mut file = File::open(group.join(filename)).ok()?;
+    let mut contents = String::new();
+    file.by_ref()
+        .take(MAX_MEMORY_EVENTS_BYTES + 1)
+        .read_to_string(&mut contents)
+        .ok()?;
+    parse_memory_event_counters(&contents)
+}
+
+fn read_memory_event_snapshot(group: &Path) -> MemoryEventSnapshot {
+    if let Some(counters) = read_memory_event_source(group, MemoryEventSource::Local) {
+        return MemoryEventSnapshot {
+            source: MemoryEventSource::Local,
+            counters,
+        };
+    }
+    if let Some(counters) = read_memory_event_source(group, MemoryEventSource::MemoryEvents) {
+        return MemoryEventSnapshot {
+            source: MemoryEventSource::MemoryEvents,
+            counters,
+        };
+    }
+    MemoryEventSnapshot::unavailable()
+}
+
+fn memory_event_deltas(
+    source: MemoryEventSource,
+    before: &MemoryEventCounters,
+    after: &MemoryEventCounters,
+) -> CgroupMemoryEventEvidence {
+    let delta = |before: Option<u64>, after: Option<u64>| {
+        before.zip(after).and_then(|(a, b)| b.checked_sub(a))
+    };
+    CgroupMemoryEventEvidence {
+        source,
+        max_delta: delta(before.max, after.max),
+        oom_delta: delta(before.oom, after.oom),
+        oom_kill_delta: delta(before.oom_kill, after.oom_kill),
+        oom_group_kill_delta: delta(before.oom_group_kill, after.oom_group_kill),
+    }
+}
+
+fn memory_event_evidence(group: &Path, before: MemoryEventSnapshot) -> CgroupMemoryEventEvidence {
+    if before.source == MemoryEventSource::Unavailable {
+        return CgroupMemoryEventEvidence::unavailable();
+    }
+    let Some(after) = read_memory_event_source(group, before.source) else {
+        return CgroupMemoryEventEvidence::unavailable();
+    };
+    memory_event_deltas(before.source, &before.counters, &after)
 }
 
 pub(super) fn cpu_usage_usec(group: &Path) -> io::Result<u64> {
@@ -57,6 +173,7 @@ pub(super) struct Supervisor {
     group: PathBuf,
     cleaned: bool,
     limits: RunLimits,
+    memory_event_baseline: MemoryEventSnapshot,
 }
 impl Supervisor {
     pub(super) fn create(
@@ -87,6 +204,7 @@ impl Supervisor {
             group: PathBuf::new(),
             cleaned: false,
             limits,
+            memory_event_baseline: MemoryEventSnapshot::unavailable(),
         };
         creation?;
         let group = bounded_host(host_command("/usr/bin/systemctl").args([
@@ -188,13 +306,33 @@ impl Supervisor {
         &self.group
     }
 
+    pub(super) fn capture_memory_event_baseline(&mut self) {
+        self.memory_event_baseline = read_memory_event_snapshot(&self.group);
+    }
+
+    pub(super) fn memory_event_evidence(&self) -> CgroupMemoryEventEvidence {
+        memory_event_evidence(&self.group, self.memory_event_baseline)
+    }
+
     #[cfg(test)]
     pub(super) fn test_fixture(group: PathBuf, limits: RunLimits) -> Self {
+        let baseline = read_memory_event_snapshot(&group);
+        let counters = baseline.counters;
+        let memory_event_baseline = MemoryEventSnapshot {
+            source: baseline.source,
+            counters: MemoryEventCounters {
+                max: counters.max.map(|_| 0),
+                oom: counters.oom.map(|_| 0),
+                oom_kill: counters.oom_kill.map(|_| 0),
+                oom_group_kill: counters.oom_group_kill.map(|_| 0),
+            },
+        };
         Self {
             unit: "unused".into(),
             group,
             cleaned: true,
             limits,
+            memory_event_baseline,
         }
     }
 }
@@ -288,7 +426,7 @@ mod path_invariant_tests {
 
 #[cfg(test)]
 mod readback_tests {
-    use super::{append_supervisor_args, Supervisor};
+    use super::{append_supervisor_args, MemoryEventSnapshot, Supervisor};
     use crate::{
         RunLimits, SandboxBackend, SandboxControl, SandboxEvidenceStatus, SandboxIsolationEvidence,
     };
@@ -343,6 +481,7 @@ mod readback_tests {
             group: path.clone(),
             cleaned: true,
             limits,
+            memory_event_baseline: MemoryEventSnapshot::unavailable(),
         });
         assert!(supervisor.verify().is_err());
         for (name, value) in [
@@ -368,8 +507,12 @@ mod readback_tests {
 
 #[cfg(test)]
 mod resource_event_tests {
-    use super::{event_count, record_cgroup_limit_events};
-    use crate::SandboxResource;
+    use super::{
+        event_count, memory_event_deltas, memory_event_evidence, parse_memory_event_counters,
+        read_memory_event_snapshot, record_cgroup_limit_events, MemoryEventCounters,
+        MemoryEventSource,
+    };
+    use crate::{CgroupMemoryEventEvidence, SandboxResource};
     use std::fs;
     use uuid::Uuid;
 
@@ -380,118 +523,155 @@ mod resource_event_tests {
     }
 
     #[test]
-    fn memory_max_pressure_without_a_local_oom_does_not_report_a_limit() {
-        let group = fixture();
-        fs::write(
-            group.join("memory.events.local"),
-            "low 0\nhigh 0\nmax 2\noom 0\noom_kill 0\noom_group_kill 0\n",
-        )
-        .unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(!memory_oom_unattributed);
-        fs::remove_dir_all(group).unwrap();
-    }
-
-    #[test]
-    fn handled_local_memory_oom_without_a_kill_is_not_reported_as_an_outcome() {
-        let group = fixture();
-        fs::write(
-            group.join("memory.events.local"),
-            "max 2\noom 1\noom_kill 0\noom_group_kill 0\n",
-        )
-        .unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(!memory_oom_unattributed);
-        fs::remove_dir_all(group).unwrap();
-    }
-
-    #[test]
-    fn local_memory_oom_and_process_kill_are_not_misreported_as_a_limit() {
-        let group = fixture();
-        fs::write(
-            group.join("memory.events.local"),
-            "max 2\noom 1\noom_kill 1\noom_group_kill 0\n",
-        )
-        .unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(memory_oom_unattributed);
-        fs::remove_dir_all(group).unwrap();
-    }
-
-    #[test]
-    fn local_memory_oom_and_group_kill_are_not_misreported_as_a_limit() {
-        let group = fixture();
-        fs::write(
-            group.join("memory.events.local"),
-            "max 2\noom 1\noom_kill 0\noom_group_kill 1\n",
-        )
-        .unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(memory_oom_unattributed);
-        fs::remove_dir_all(group).unwrap();
-    }
-
-    #[test]
-    fn host_oom_kill_without_a_local_limit_oom_is_not_a_memory_limit_event() {
-        let group = fixture();
-        fs::write(
-            group.join("memory.events.local"),
-            "max 0\noom 0\noom_kill 1\noom_group_kill 0\n",
-        )
-        .unwrap();
-        fs::write(
-            group.join("memory.events"),
-            "max 0\noom 0\noom_kill 1\noom_group_kill 0\n",
-        )
-        .unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(memory_oom_unattributed);
-        fs::remove_dir_all(group).unwrap();
-    }
-
-    #[test]
-    fn older_cgroup_layout_uses_hierarchical_memory_events_as_fallback() {
-        let group = fixture();
-        fs::write(group.join("memory.events"), "max 2\noom 1\noom_kill 1\n").unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(memory_oom_unattributed);
-        fs::remove_dir_all(group).unwrap();
-    }
-
-    #[test]
     fn event_count_reads_named_fields_without_relying_on_line_order() {
         assert_eq!(event_count("max 2\nlow 0\noom 3\n", "oom"), Some(3));
         assert_eq!(event_count("oom_kill 1\n", "oom"), None);
+    }
+
+    #[test]
+    fn memory_event_evidence_reports_per_run_deltas_from_the_selected_source() {
+        let before =
+            parse_memory_event_counters("low 0\nmax 4\noom 1\noom_kill 0\noom_group_kill 0\n")
+                .unwrap();
+        let after =
+            parse_memory_event_counters("max 7\noom 2\noom_kill 1\noom_group_kill 0\nlow 0\n")
+                .unwrap();
+
+        assert_eq!(
+            memory_event_deltas(MemoryEventSource::Local, &before, &after),
+            CgroupMemoryEventEvidence {
+                source: MemoryEventSource::Local,
+                max_delta: Some(3),
+                oom_delta: Some(1),
+                oom_kill_delta: Some(1),
+                oom_group_kill_delta: Some(0),
+            }
+        );
+    }
+
+    #[test]
+    fn unchanged_memory_event_file_counters_do_not_become_run_events() {
+        let counters = parse_memory_event_counters("max 0\noom 0\noom_kill 9\n").unwrap();
+
+        assert_eq!(
+            memory_event_deltas(MemoryEventSource::MemoryEvents, &counters, &counters),
+            CgroupMemoryEventEvidence {
+                source: MemoryEventSource::MemoryEvents,
+                max_delta: Some(0),
+                oom_delta: Some(0),
+                oom_kill_delta: Some(0),
+                oom_group_kill_delta: None,
+            }
+        );
+    }
+
+    #[test]
+    fn memory_event_deltas_never_mix_local_and_memory_event_file_sources() {
+        let before = parse_memory_event_counters("max 1\noom 0\n").unwrap();
+        let after = parse_memory_event_counters("max 3\noom 1\n").unwrap();
+
+        assert_eq!(
+            memory_event_deltas(MemoryEventSource::Local, &before, &after),
+            CgroupMemoryEventEvidence {
+                source: MemoryEventSource::Local,
+                max_delta: Some(2),
+                oom_delta: Some(1),
+                oom_kill_delta: None,
+                oom_group_kill_delta: None,
+            }
+        );
+        assert_eq!(
+            memory_event_deltas(MemoryEventSource::MemoryEvents, &before, &after).source,
+            MemoryEventSource::MemoryEvents
+        );
+    }
+
+    #[test]
+    fn memory_event_evidence_keeps_partial_and_reset_counters_unknown() {
+        let before = parse_memory_event_counters("max 5\noom 1\noom_kill 0\n").unwrap();
+        let after = parse_memory_event_counters("max 2\noom 1\noom_kill invalid\n").unwrap();
+
+        assert_eq!(
+            memory_event_deltas(MemoryEventSource::Local, &before, &after),
+            CgroupMemoryEventEvidence {
+                source: MemoryEventSource::Local,
+                max_delta: None,
+                oom_delta: Some(0),
+                oom_kill_delta: None,
+                oom_group_kill_delta: None,
+            }
+        );
+    }
+
+    #[test]
+    fn memory_events_fallback_is_selected_only_when_local_is_unavailable() {
+        let group = fixture();
+        fs::write(group.join("memory.events"), "max 3\noom 1\n").unwrap();
+        let snapshot = read_memory_event_snapshot(&group);
+
+        assert_eq!(snapshot.source, MemoryEventSource::MemoryEvents);
+        assert_eq!(snapshot.counters.max, Some(3));
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn local_memory_event_counters_are_preferred_over_memory_events_file() {
+        let group = fixture();
+        fs::write(group.join("memory.events.local"), "max 0\noom 0\n").unwrap();
+        fs::write(group.join("memory.events"), "max 12\noom 4\n").unwrap();
+        let snapshot = read_memory_event_snapshot(&group);
+
+        assert_eq!(snapshot.source, MemoryEventSource::Local);
+        assert_eq!(snapshot.counters.max, Some(0));
+        assert_eq!(snapshot.counters.oom, Some(0));
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn disappearing_selected_source_does_not_fall_back_or_mix_counters() {
+        let group = fixture();
+        fs::write(group.join("memory.events.local"), "max 2\noom 0\n").unwrap();
+        fs::write(group.join("memory.events"), "max 20\noom 8\n").unwrap();
+        let baseline = read_memory_event_snapshot(&group);
+        assert_eq!(baseline.source, MemoryEventSource::Local);
+
+        fs::remove_file(group.join("memory.events.local")).unwrap();
+        fs::write(group.join("memory.events"), "max 30\noom 10\n").unwrap();
+
+        assert_eq!(
+            memory_event_evidence(&group, baseline),
+            CgroupMemoryEventEvidence::unavailable(),
+            "the end sample must use the source selected by the baseline"
+        );
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
+    fn counters_that_decrease_or_are_missing_remain_unknown() {
+        assert_eq!(
+            memory_event_deltas(
+                MemoryEventSource::Local,
+                &MemoryEventCounters {
+                    max: Some(5),
+                    oom: Some(1),
+                    oom_kill: Some(0),
+                    oom_group_kill: None,
+                },
+                &MemoryEventCounters {
+                    max: Some(2),
+                    oom: Some(1),
+                    oom_kill: Some(1),
+                    oom_group_kill: Some(0),
+                },
+            ),
+            CgroupMemoryEventEvidence {
+                source: MemoryEventSource::Local,
+                max_delta: None,
+                oom_delta: Some(0),
+                oom_kill_delta: Some(1),
+                oom_group_kill_delta: None,
+            }
+        );
     }
 
     #[test]
@@ -501,24 +681,34 @@ mod resource_event_tests {
         fs::write(group.join("pids.events"), "max 1\n").unwrap();
 
         let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
+        record_cgroup_limit_events(&group, &mut events);
 
         assert_eq!(events, [SandboxResource::Processes]);
-        assert!(!memory_oom_unattributed);
         fs::remove_dir_all(group).unwrap();
     }
 
     #[test]
-    fn partial_memory_event_files_are_ignored_without_inventing_a_limit() {
+    fn oversized_event_files_are_rejected_as_unavailable() {
+        let oversized = "x".repeat(4097);
+        assert!(parse_memory_event_counters(&oversized).is_none());
+    }
+
+    #[test]
+    fn duplicate_memory_event_fields_are_unknown() {
+        let parsed = parse_memory_event_counters("max 2\nmax 3\noom 0\n").unwrap();
+        assert_eq!(parsed.max, None);
+        assert_eq!(parsed.oom, Some(0));
+    }
+
+    #[test]
+    fn absent_memory_event_counters_are_explicitly_unavailable() {
         let group = fixture();
-        fs::write(group.join("memory.events.local"), "max 2\noom_kill 1\n").unwrap();
-        fs::write(group.join("pids.events"), "max 0\n").unwrap();
-
-        let mut events = Vec::new();
-        let memory_oom_unattributed = record_cgroup_limit_events(&group, &mut events);
-
-        assert!(events.is_empty());
-        assert!(memory_oom_unattributed);
+        let snapshot = read_memory_event_snapshot(&group);
+        assert_eq!(snapshot.source, MemoryEventSource::Unavailable);
+        assert_eq!(
+            memory_event_evidence(&group, snapshot),
+            CgroupMemoryEventEvidence::unavailable()
+        );
         fs::remove_dir_all(group).unwrap();
     }
 }

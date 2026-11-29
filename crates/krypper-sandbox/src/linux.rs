@@ -250,6 +250,8 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
             ));
         } else {
             command.args(cargo_command_args(&requirements, test_filter.as_deref()));
+            // The direct command begins payload execution at spawn; sample first.
+            supervisor.capture_memory_event_baseline();
         }
         result.outcome = SandboxOutcome::SpawnFailed;
         let Some(gate) = spawn_gate.take() else {
@@ -310,6 +312,9 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                     return Ok(());
                 }
             }
+            // The fixed runner cannot start the payload until the parent acknowledges this
+            // verified status frame, so this is the payload's memory-event baseline.
+            supervisor.capture_memory_event_baseline();
             if let Err(error) = handshake.acknowledge() {
                 result.outcome = SandboxOutcome::SandboxSetupFailed;
                 result.diagnostic = Some(format!("fixed runner acknowledgement failed: {error}"));

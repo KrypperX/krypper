@@ -343,6 +343,7 @@ mod tests {
                         output_bytes: 0,
                         output_limit: 0,
                         resource_events: Vec::new(),
+                        memory_event_evidence: None,
                         recovery_hold: false,
                         sandbox_evidence: None,
                     },

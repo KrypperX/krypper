@@ -5,7 +5,9 @@ use super::outcome::{resolve_outcome, StopReason};
 use super::process::{
     drain, drain_after_child_exit, nonblocking, reap, ManagedChild, PostExitDrain,
 };
-use crate::{RunLimits, SandboxOutcome, SandboxResource, SandboxRunResult};
+use crate::{
+    CgroupMemoryEventEvidence, RunLimits, SandboxOutcome, SandboxResource, SandboxRunResult,
+};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
@@ -23,6 +25,7 @@ pub(super) struct PayloadResult {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     resource_events: Vec<SandboxResource>,
+    memory_event_evidence: CgroupMemoryEventEvidence,
     diagnostic: Option<String>,
     test_evidence_available: bool,
 }
@@ -47,6 +50,7 @@ impl PayloadResult {
         result.stderr = self.stderr;
         result.test_evidence_available = self.test_evidence_available;
         result.resource_events = self.resource_events;
+        result.memory_event_evidence = Some(self.memory_event_evidence);
         if self.diagnostic.is_some() {
             result.diagnostic = self.diagnostic;
         }
@@ -75,7 +79,9 @@ pub(super) fn supervise(
     let mut err_eof = false;
     let mut events = Vec::new();
     let mut cgroup_events_recorded = false;
-    let mut memory_oom_unattributed = false;
+    let mut memory_oom_activity_observed = false;
+    let mut memory_oom_kill_observed = false;
+    let mut memory_event_evidence = None;
     let mut output_drain_confirmed = true;
     let mut truncated = false;
     let mut diagnostic: Option<String> = None;
@@ -96,7 +102,11 @@ pub(super) fn supervise(
         }
         if let Some(exit) = child.child_mut()?.try_wait()? {
             let cpu_budget_exceeded = cpu_usage_usec(supervisor.group())? >= cpu_budget;
-            memory_oom_unattributed |= record_cgroup_limit_events(supervisor.group(), &mut events);
+            record_cgroup_limit_events(supervisor.group(), &mut events);
+            let observed = supervisor.memory_event_evidence();
+            memory_oom_activity_observed = memory_oom_activity(&observed);
+            memory_oom_kill_observed = memory_oom_kill(&observed);
+            memory_event_evidence = Some(observed);
             cgroup_events_recorded = true;
             let _ = supervisor.clean();
             let post_exit_drain = if out_eof && err_eof {
@@ -146,7 +156,11 @@ pub(super) fn supervise(
     };
 
     if !cgroup_events_recorded {
-        memory_oom_unattributed |= record_cgroup_limit_events(supervisor.group(), &mut events);
+        record_cgroup_limit_events(supervisor.group(), &mut events);
+        let observed = supervisor.memory_event_evidence();
+        memory_oom_activity_observed = memory_oom_activity(&observed);
+        memory_oom_kill_observed = memory_oom_kill(&observed);
+        memory_event_evidence = Some(observed);
     }
     if matches!(stop, StopReason::Signaled(libc::SIGXCPU)) {
         record_event(&mut events, SandboxResource::Cpu);
@@ -155,9 +169,9 @@ pub(super) fn supervise(
         record_event(&mut events, SandboxResource::FileSize);
     }
 
-    if memory_oom_unattributed {
+    if memory_oom_activity_observed {
         const OOM_DIAGNOSTIC: &str =
-            "an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit";
+            "cgroup memory OOM activity was observed, but the kernel counters cannot attribute it to the sandbox memory limit";
         if let Some(diagnostic) = &mut diagnostic {
             diagnostic.push_str("; ");
             diagnostic.push_str(OOM_DIAGNOSTIC);
@@ -169,7 +183,8 @@ pub(super) fn supervise(
         stop,
         StopReason::Exited(_) | StopReason::Signaled(libc::SIGKILL) | StopReason::Unknown
     );
-    let outcome_stop = if memory_oom_unattributed && events.is_empty() && oom_obscures_stop {
+    let memory_obscures_stop = memory_oom_kill_observed && oom_obscures_stop;
+    let outcome_stop = if memory_obscures_stop && events.is_empty() && oom_obscures_stop {
         StopReason::Unknown
     } else {
         stop
@@ -188,9 +203,20 @@ pub(super) fn supervise(
         stdout,
         stderr,
         resource_events: events,
+        memory_event_evidence: memory_event_evidence
+            .unwrap_or_else(CgroupMemoryEventEvidence::unavailable),
         diagnostic,
         test_evidence_available,
     })
+}
+
+fn memory_oom_activity(evidence: &CgroupMemoryEventEvidence) -> bool {
+    evidence.oom_delta.is_some_and(|count| count > 0) || memory_oom_kill(evidence)
+}
+
+fn memory_oom_kill(evidence: &CgroupMemoryEventEvidence) -> bool {
+    evidence.oom_kill_delta.is_some_and(|count| count > 0)
+        || evidence.oom_group_kill_delta.is_some_and(|count| count > 0)
 }
 
 #[cfg(test)]
@@ -211,7 +237,7 @@ mod tests {
         output_limit: usize,
         cancelled: bool,
         with_process_limit_event: bool,
-        with_memory_oom_kill: bool,
+        memory_events: Option<&str>,
         with_cpu_budget_exceeded: bool,
     ) -> SandboxRunResult {
         let group = std::env::temp_dir().join(format!("krypper-supervision-{}", Uuid::new_v4()));
@@ -229,12 +255,8 @@ mod tests {
             ),
         )
         .unwrap();
-        if with_memory_oom_kill {
-            fs::write(
-                group.join("memory.events"),
-                "low 0\nmax 2\noom 1\noom_kill 1\n",
-            )
-            .unwrap();
+        if let Some(memory_events) = memory_events {
+            fs::write(group.join("memory.events"), memory_events).unwrap();
         }
         fs::write(
             group.join("pids.events"),
@@ -284,7 +306,7 @@ mod tests {
 
     #[test]
     fn output_limit_keeps_separate_streams_under_one_combined_cap() {
-        let result = run_shell("printf out; printf err >&2", 5, false, false, false, false);
+        let result = run_shell("printf out; printf err >&2", 5, false, false, None, false);
 
         assert_eq!(result.outcome, SandboxOutcome::OutputLimitExceeded);
         assert!(result.truncated);
@@ -297,7 +319,14 @@ mod tests {
 
     #[test]
     fn known_cgroup_limit_event_outranks_an_unattributed_memory_oom() {
-        let result = run_shell("exit 0", 1024, false, true, true, false);
+        let result = run_shell(
+            "exit 0",
+            1024,
+            false,
+            true,
+            Some("low 0\nmax 2\noom 1\noom_kill 1\n"),
+            false,
+        );
 
         assert_eq!(result.resource_events, [SandboxResource::Processes]);
         assert_eq!(
@@ -308,25 +337,103 @@ mod tests {
         );
         assert_eq!(
             result.diagnostic.as_deref(),
-            Some("an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+            Some("cgroup memory OOM activity was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
         );
     }
 
     #[test]
     fn unattributed_oom_kill_does_not_claim_a_memory_limit_failure() {
-        let result = run_shell("exit 0", 1024, false, false, true, false);
+        let result = run_shell(
+            "exit 0",
+            1024,
+            false,
+            false,
+            Some("low 0\nmax 2\noom 1\noom_kill 1\n"),
+            false,
+        );
 
         assert_eq!(result.outcome, SandboxOutcome::OutcomeUnknown);
         assert!(result.resource_events.is_empty());
         assert_eq!(
             result.diagnostic.as_deref(),
-            Some("an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+            Some("cgroup memory OOM activity was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+        );
+        let evidence = result.memory_event_evidence.expect("memory event evidence");
+        assert_eq!(evidence.oom_kill_delta, Some(1));
+        assert_eq!(
+            evidence.source,
+            crate::CgroupMemoryEventSource::MemoryEvents
+        );
+    }
+
+    #[test]
+    fn max_pressure_alone_does_not_reclassify_sigkill() {
+        let result = run_shell(
+            "kill -KILL $$",
+            1024,
+            false,
+            false,
+            Some("low 0\nmax 2\noom 0\noom_kill 0\n"),
+            false,
+        );
+
+        assert_eq!(result.outcome, SandboxOutcome::Signaled(libc::SIGKILL));
+        let evidence = result.memory_event_evidence.expect("memory event evidence");
+        assert_eq!(evidence.max_delta, Some(2));
+        assert_eq!(evidence.oom_delta, Some(0));
+        assert_eq!(
+            evidence.source,
+            crate::CgroupMemoryEventSource::MemoryEvents
+        );
+        assert_eq!(result.diagnostic, None);
+    }
+
+    #[test]
+    fn oom_allocation_event_without_a_kill_preserves_sigkill_outcome() {
+        let result = run_shell(
+            "kill -KILL $$",
+            1024,
+            false,
+            false,
+            Some("low 0\nmax 2\noom 1\noom_kill 0\n"),
+            false,
+        );
+
+        assert_eq!(result.outcome, SandboxOutcome::Signaled(libc::SIGKILL));
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("cgroup memory OOM activity was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+        );
+    }
+
+    #[test]
+    fn sigkill_with_oom_kill_event_stays_unknown_without_causal_evidence() {
+        let result = run_shell(
+            "kill -KILL $$",
+            1024,
+            false,
+            false,
+            Some("low 0\nmax 2\noom 1\noom_kill 1\n"),
+            false,
+        );
+
+        assert_eq!(result.outcome, SandboxOutcome::OutcomeUnknown);
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("cgroup memory OOM activity was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
         );
     }
 
     #[test]
     fn cpu_budget_outcome_is_preserved_and_oom_ambiguity_is_diagnostic() {
-        let result = run_shell("exit 0", 1024, false, false, true, true);
+        let result = run_shell(
+            "exit 0",
+            1024,
+            false,
+            false,
+            Some("low 0\nmax 2\noom 1\noom_kill 1\n"),
+            true,
+        );
 
         assert_eq!(result.resource_events, []);
         assert_eq!(
@@ -337,13 +444,13 @@ mod tests {
         );
         assert_eq!(
             result.diagnostic.as_deref(),
-            Some("an OOM kill was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
+            Some("cgroup memory OOM activity was observed, but the kernel counters cannot attribute it to the sandbox memory limit")
         );
     }
 
     #[test]
     fn cancellation_after_payload_launch_is_reported_after_cleanup() {
-        let result = run_shell("sleep 0.01", 1024, true, false, false, false);
+        let result = run_shell("sleep 0.01", 1024, true, false, None, false);
 
         assert_eq!(result.outcome, SandboxOutcome::Cancelled);
         assert!(result.cleanup_confirmed);

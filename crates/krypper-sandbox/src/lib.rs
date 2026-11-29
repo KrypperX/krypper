@@ -952,6 +952,45 @@ pub enum SandboxResource {
     FileSize,
 }
 
+/// Cgroup memory-event file used to calculate one run's counter deltas.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CgroupMemoryEventSource {
+    /// Counters from `memory.events.local`, limited to this cgroup.
+    Local,
+    /// Counters from `memory.events`; its aggregation scope depends on cgroup mount options.
+    MemoryEvents,
+    /// A comparable before/after counter pair was unavailable.
+    Unavailable,
+}
+
+/// Bounded per-run deltas from cgroup v2 memory event counters.
+///
+/// `None` means that the counter could not be compared, was absent, or was malformed. The source
+/// identifies the file, not necessarily its hierarchy: the `memory_localevents` mount option can
+/// make `memory.events` local-only. These counters are evidence only and do not prove which
+/// process caused a signal or memory failure.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CgroupMemoryEventEvidence {
+    pub source: CgroupMemoryEventSource,
+    pub max_delta: Option<u64>,
+    pub oom_delta: Option<u64>,
+    pub oom_kill_delta: Option<u64>,
+    pub oom_group_kill_delta: Option<u64>,
+}
+
+impl CgroupMemoryEventEvidence {
+    pub(crate) const fn unavailable() -> Self {
+        Self {
+            source: CgroupMemoryEventSource::Unavailable,
+            max_delta: None,
+            oom_delta: None,
+            oom_kill_delta: None,
+            oom_group_kill_delta: None,
+        }
+    }
+}
+
 /// Identity of the runtime selected for one sandbox run.
 ///
 /// Backend support is negotiated separately; this identity does not prove host setup succeeded.
@@ -1195,6 +1234,8 @@ pub struct SandboxRunResult {
     pub output_bytes: usize,
     pub output_limit: usize,
     pub resource_events: Vec<SandboxResource>,
+    /// Per-run cgroup memory event deltas captured before cleanup.
+    pub memory_event_evidence: Option<CgroupMemoryEventEvidence>,
     pub recovery_hold: bool,
     pub test_evidence_available: bool,
     pub sandbox_evidence: Option<SandboxIsolationEvidence>,
@@ -1214,6 +1255,7 @@ impl SandboxRunResult {
             output_bytes: 0,
             output_limit,
             resource_events: Vec::new(),
+            memory_event_evidence: None,
             recovery_hold: false,
             test_evidence_available: false,
             sandbox_evidence: None,
