@@ -46,6 +46,11 @@ Host-only `PATH` entries are not forwarded into the sandbox, and the gate does n
 availability. These variables configure the test harness only. They are never product request
 fields and are never forwarded into the sandbox.
 
+The isolated-loopback bootstrap also needs host policy permission to establish user namespace
+mappings and configure its namespace-local interface. Permission to launch Bubblewrap alone
+does not establish permission for this custom bootstrap. A step-labelled setup error is a
+fail-closed host evidence failure; preserve host protections when diagnosing it.
+
 ## Running them
 
 Build both Product binaries first so the fixed sibling runner is available beside the main
@@ -54,6 +59,16 @@ application binary:
 ```bash
 cargo build --bins --locked
 ```
+
+Runner discovery first opens the immediate sibling using `O_NOFOLLOW` and validates an
+executable ELF file. Only a missing sibling permits fallback: Cargo's `deps/` layout uses
+its parent profile directory; Cargo 1.100's exact
+`<profile>/build/krypper/<16 lowercase hex>/out/krypper-<same hash>` layout uses
+`<profile>/krypper-sandbox-runner`. A present invalid sibling is terminal. No environment,
+`PATH`, directory enumeration or general ancestor search supplies the runner. A separately
+configured Cargo build directory is unsupported and fails closed; use the default build
+directory for these fixtures. Building the binaries first is still required.
+
 
 ```bash
 KRYPPER_REAL_SANDBOX=1 \

@@ -58,83 +58,10 @@ pub enum LandlockRequirement {
     Required,
 }
 
-/// A descriptor pinned to the one canonical helper beside the host executable.
-///
-/// This is private to the sandbox crate so callers cannot substitute another executable.
-#[derive(Debug)]
 #[cfg(target_os = "linux")]
-pub(crate) struct SandboxRunnerPin {
-    executable: File,
-}
-
+mod runner_pin;
 #[cfg(target_os = "linux")]
-impl SandboxRunnerPin {
-    /// Open and pin `krypper-sandbox-runner` beside the current host executable. Cargo's test
-    /// layout may place the test executable in `deps/` and the runner in the parent build dir.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn resolve_sibling() -> io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let host = std::env::current_exe()?;
-        let parent = host
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host executable directory"))?;
-        let open_candidate = |directory: &std::path::Path| {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(directory.join("krypper-sandbox-runner"))
-        };
-        match open_candidate(parent) {
-            Ok(file) => Self::from_open_file(file),
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && parent.file_name() == Some(std::ffi::OsStr::new("deps")) =>
-            {
-                let build_directory = parent.parent().ok_or(error)?;
-                open_candidate(build_directory).and_then(Self::from_open_file)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    pub(crate) fn executable(&self) -> &File {
-        &self.executable
-    }
-
-    fn from_open_file(file: File) -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::io::Read;
-            use std::os::unix::fs::PermissionsExt;
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "sandbox runner sibling is not an executable file",
-                ));
-            }
-            let mut magic = [0u8; 4];
-            let mut check = file.try_clone()?;
-            check.read_exact(&mut magic)?;
-            if magic != *b"\x7fELF" {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "sandbox runner sibling is not an ELF executable",
-                ));
-            }
-            Ok(Self { executable: file })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "sandbox runner is unavailable on this platform",
-            ))
-        }
-    }
-}
+use runner_pin::SandboxRunnerPin;
 
 const MAX_WALL_MILLIS: u64 = 300_000;
 const MAX_CPU_USEC: u64 = 240_000_000;
