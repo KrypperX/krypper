@@ -68,33 +68,57 @@ fn prepare_loopback_namespace() -> io::Result<()> {
             "isolated-loopback bootstrap requires a non-root host identity",
         ));
     }
-    let parent_netns = std::fs::read_link("/proc/self/ns/net")?;
+    let parent_netns = step(
+        "read parent network namespace",
+        std::fs::read_link("/proc/self/ns/net"),
+    )?;
     // Create both namespaces in one operation. Network configuration is performed only after
     // this new user namespace owns the new network namespace.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
-        return Err(io::Error::last_os_error());
+        return step(
+            "unshare user and network namespaces",
+            Err(io::Error::last_os_error()),
+        );
     }
-    if std::fs::read_link("/proc/self/ns/net")? == parent_netns {
+    let current_netns = step(
+        "read new network namespace",
+        std::fs::read_link("/proc/self/ns/net"),
+    )?;
+    if current_netns == parent_netns {
         return Err(io::Error::other("network namespace did not change"));
     }
-    std::fs::write("/proc/self/setgroups", b"deny")?;
-    std::fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
-    std::fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+    step(
+        "write setgroups",
+        std::fs::write("/proc/self/setgroups", b"deny"),
+    )?;
+    step(
+        "write uid_map",
+        std::fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")),
+    )?;
+    step(
+        "write gid_map",
+        std::fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")),
+    )?;
 
     if unsafe { libc::getuid() } != 0 || unsafe { libc::getgid() } != 0 {
         return Err(io::Error::other("namespace identity mapping is incomplete"));
     }
-    enable_namespace_ipv6()?;
-    bring_loopback_up()?;
-    verify_loopback_only()?;
-    verify_no_default_route()?;
+    step("enable IPv6 on loopback", enable_namespace_ipv6())?;
+    step("bring loopback up", bring_loopback_up())?;
+    step("verify loopback interfaces", verify_loopback_only())?;
+    step("verify no default route", verify_no_default_route())?;
 
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-        return Err(io::Error::last_os_error());
+        return step("set no_new_privs", Err(io::Error::last_os_error()));
     }
-    clear_capability_sets()?;
-    verify_security_state()?;
+    step("clear capability sets", clear_capability_sets())?;
+    step("verify security state", verify_security_state())?;
     Ok(())
+}
+
+/// Name the failing setup step. The error kind is preserved and setup still fails closed.
+fn step<T>(name: &str, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))
 }
 
 fn enable_namespace_ipv6() -> io::Result<()> {

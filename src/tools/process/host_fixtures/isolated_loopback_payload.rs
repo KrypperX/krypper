@@ -175,7 +175,7 @@ fn assert_workspace_unix_socket_unreachable() {
         .expect("anonymous AF_UNIX seqpacket pairs remain available");
     probe_pathname_datagram(
         seqpacket[0],
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-host-uds-datagram.sock"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-dg.sock"),
     );
     close_pair(seqpacket);
 

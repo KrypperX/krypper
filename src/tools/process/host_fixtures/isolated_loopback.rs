@@ -288,8 +288,7 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
     let path = fixture_workspace(&source);
     let unix_canary = UnixCanary::bind(path.path().join(".krypper-host-uds.sock"));
     unix_canary.prove_host_reachable();
-    let datagram_canary =
-        UnixDatagramCanary::bind(path.path().join(".krypper-host-uds-datagram.sock"));
+    let datagram_canary = UnixDatagramCanary::bind(path.path().join(".krypper-dg.sock"));
     datagram_canary.prove_host_reachable();
     let request = OfflineReadOnlyExecRequest::new_isolated_loopback(
         SandboxExecutable::Cargo,
