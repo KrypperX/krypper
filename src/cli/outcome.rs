@@ -108,6 +108,14 @@ pub(super) fn write_observation(
                     "Observation {number}: isolated-loopback read-only exec (no external network) {:?}; cleanup={} truncated={}",
                     result.outcome, result.cleanup_confirmed, result.truncated
                 )?;
+            } else if result.profile
+                == crate::ProcessExecutionProfile::RestrictedEgressReadOnlyExecV1
+            {
+                writeln!(
+                    output,
+                    "Observation {number}: managed CONNECT read-only exec (one approved TCP destination) {:?}; cleanup={} truncated={}",
+                    result.outcome, result.cleanup_confirmed, result.truncated
+                )?;
             } else {
                 writeln!(
                     output,

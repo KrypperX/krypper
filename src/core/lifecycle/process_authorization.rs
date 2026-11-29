@@ -225,6 +225,9 @@ impl ProcessIntent {
                 Some(NetworkRequirement::IsolatedLoopback) => {
                     "isolated_loopback_read_only_exec_v1".to_owned()
                 }
+                Some(NetworkRequirement::RestrictedEgress) => {
+                    "managed_connect_read_only_exec_v1".to_owned()
+                }
                 Some(NetworkRequirement::DenyAll) => "offline_read_only_exec_v1".to_owned(),
                 Some(_) => "unsupported_read_only_exec_network".to_owned(),
                 None => "offline_cargo_test".to_owned(),
@@ -278,7 +281,13 @@ impl ProcessIntent {
                 && self.facts.profile_id
                     == krypper_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                 && requirements.network() == NetworkRequirement::IsolatedLoopback
-                && requirements.syscall() == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1);
+                && requirements.syscall() == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1)
+            || (self.operation == "managed_connect_read_only_exec_v1"
+                && self.facts.profile_id
+                    == krypper_sandbox::runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+                && requirements.network() == NetworkRequirement::RestrictedEgress
+                && requirements.syscall() == SyscallRequirement::ManagedConnectReadOnlyExecV1
+                && requirements.uses_managed_connect());
         let is_read_only_exec = is_read_only_exec
             && self.scope == GrantScope::ExactIntent
             && self.filter.is_none()
@@ -368,6 +377,10 @@ impl ProcessIntent {
             effective_argv.push(filter.clone());
         }
         encoder.string_sequence(35, &effective_argv)?;
+        if let Some(policy) = requirements.managed_connect() {
+            encoder.string(36, policy.hostname());
+            encoder.u16(37, policy.port());
+        }
         let digest = digest(&SHA256, &encoder.0);
         digest
             .as_ref()
@@ -561,6 +574,7 @@ fn syscall_tag(syscall: SyscallRequirement) -> u8 {
         SyscallRequirement::OfflineCargoTestV1 => 1,
         SyscallRequirement::OfflineReadOnlyExecV1 => 2,
         SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 => 3,
+        SyscallRequirement::ManagedConnectReadOnlyExecV1 => 4,
     }
 }
 
@@ -605,6 +619,10 @@ impl CanonicalEncoder {
 
     fn u8(&mut self, tag: u16, value: u8) {
         self.field(tag, &[value]);
+    }
+
+    fn u16(&mut self, tag: u16, value: u16) {
+        self.field(tag, &value.to_be_bytes());
     }
 
     fn bytes(&mut self, tag: u16, value: &[u8]) {
@@ -828,6 +846,15 @@ mod tests {
                     ".",
                 )
             }
+            NetworkRequirement::RestrictedEgress => {
+                OfflineReadOnlyExecRequest::new_managed_connect(
+                    SandboxExecutable::Cargo,
+                    vec!["check".into()],
+                    ".",
+                    "api.example.com",
+                    443,
+                )
+            }
             _ => panic!("unsupported network test fixture"),
         }
         .unwrap();
@@ -863,7 +890,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn synthetic_read_only_command(intent: &ProcessIntent) -> Command {
-        let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
+        let isolated_network = intent.facts.requirements.uses_isolated_loopback()
+            || intent.facts.requirements.uses_managed_connect();
         let mut command = Command::new("/usr/bin/bwrap");
         command.args(["--unshare-user", "--unshare-pid", "--unshare-net"]);
         command.args([
@@ -903,7 +931,7 @@ mod tests {
             "--profile",
             &intent.facts.profile_id,
         ]);
-        if isolated_loopback {
+        if isolated_network {
             command.args([
                 "--parent-netns-v1",
                 &super::current_network_namespace_identity().expect("Linux network namespace"),
@@ -1016,6 +1044,48 @@ mod tests {
         assert!(matches!(result, Err(ProcessStartError::Denied)));
         assert_eq!(spawned.load(Ordering::SeqCst), 0);
         assert!(!state.current.as_ref().unwrap().consumed);
+    }
+
+    #[test]
+    fn managed_connect_approval_digest_binds_exact_hostname_and_port() {
+        let (mut grant, intent) = read_only_intent(NetworkRequirement::RestrictedEgress);
+        let approved_digest = intent.digest().unwrap();
+        grant.approved_digest = Some(approved_digest);
+
+        for (hostname, port) in [("other.example.com", 443), ("api.example.com", 8443)] {
+            let request = OfflineReadOnlyExecRequest::new_managed_connect(
+                SandboxExecutable::Cargo,
+                vec!["check".into()],
+                ".",
+                hostname,
+                port,
+            )
+            .unwrap();
+            let mut changed = intent.clone();
+            changed.facts.requirements = request.requirements();
+            let changed_digest = changed.digest().unwrap();
+            assert_ne!(changed_digest, approved_digest);
+
+            let mut state = ProcessGrantState {
+                epoch: grant.epoch,
+                current: Some(grant.clone()),
+            };
+            let spawned = AtomicUsize::new(0);
+            assert!(matches!(
+                start_if_authorized(
+                    &mut state,
+                    &grant,
+                    approved_digest,
+                    Some(changed_digest),
+                    || {
+                        spawned.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, ()>(())
+                    }
+                ),
+                Err(ProcessStartError::Denied)
+            ));
+            assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]

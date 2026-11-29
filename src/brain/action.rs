@@ -54,12 +54,25 @@ pub(crate) fn action_from_call(
                 test_filter: test_filter.map(str::to_owned),
             })
         }
-        "offline_read_only_exec" | "isolated_loopback_read_only_exec" => {
-            let arguments = checked_arguments(
-                arguments,
-                &["executable", "argv", "working_directory"],
-                &["executable", "argv", "working_directory"],
-            )?;
+        "offline_read_only_exec"
+        | "isolated_loopback_read_only_exec"
+        | "managed_connect_read_only_exec" => {
+            let (required, optional): (&[&str], &[&str]) =
+                if name == "managed_connect_read_only_exec" {
+                    (
+                        &[
+                            "executable",
+                            "argv",
+                            "working_directory",
+                            "hostname",
+                            "port",
+                        ],
+                        &[],
+                    )
+                } else {
+                    (&["executable", "argv", "working_directory"], &[])
+                };
+            let arguments = checked_arguments(arguments, required, optional)?;
             let executable = match string_argument(arguments, "executable")? {
                 "cargo" => crate::tools::process::SandboxExecutable::Cargo,
                 "rustc" => crate::tools::process::SandboxExecutable::Rustc,
@@ -106,7 +119,23 @@ pub(crate) fn action_from_call(
                 checked_argv.push(argument.to_owned());
             }
             let working_directory = string_argument(arguments, "working_directory")?;
-            let request = if name == "isolated_loopback_read_only_exec" {
+            let request = if name == "managed_connect_read_only_exec" {
+                let port = arguments
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|port| u16::try_from(port).ok())
+                    .filter(|port| *port > 0)
+                    .ok_or(ModelError::InvalidArguments(
+                        "port must be an integer between 1 and 65535",
+                    ))?;
+                crate::tools::process::OfflineReadOnlyExecRequest::new_managed_connect(
+                    executable,
+                    checked_argv,
+                    working_directory,
+                    string_argument(arguments, "hostname")?,
+                    port,
+                )
+            } else if name == "isolated_loopback_read_only_exec" {
                 crate::tools::process::OfflineReadOnlyExecRequest::new_isolated_loopback(
                     executable,
                     checked_argv,

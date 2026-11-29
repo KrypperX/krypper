@@ -8,6 +8,7 @@ pub(super) enum StopReason {
     Cancelled,
     WallTimeout,
     CpuBudget,
+    BrokerFailed,
     Exited(i32),
     Signaled(i32),
     Unknown,
@@ -36,6 +37,7 @@ pub(super) fn resolve_outcome(
         StopReason::Exited(code) => SandboxOutcome::Exited(code),
         StopReason::Signaled(signal) => SandboxOutcome::Signaled(signal),
         StopReason::Unknown => SandboxOutcome::OutcomeUnknown,
+        StopReason::BrokerFailed => SandboxOutcome::OutcomeUnknown,
     }
 }
 

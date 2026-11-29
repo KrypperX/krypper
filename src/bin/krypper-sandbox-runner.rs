@@ -9,10 +9,11 @@ mod linux {
     use krypper_sandbox::runner_contract::{
         is_valid_read_only_exec_arguments, is_valid_test_filter, is_valid_workspace_relative_path,
         workspace_cwd_path, FIXED_CARGO_ARGUMENTS, ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID,
-        READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH, WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
+        READ_ONLY_EXEC_PROFILE_ID, RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH,
+        WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
     };
     use krypper_sandbox::runner_protocol::{
-        encode_status, RunnerStatus, ACK_FD, ACK_FRAME, STATUS_FD,
+        encode_status, RunnerStatus, ACK_FD, ACK_FRAME, NETWORK_HANDOFF_FD, STATUS_FD,
     };
     use krypper_sandbox::{apply_landlock_write_policy, LandlockSetupStatus};
     use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ mod linux {
         working_directory: String,
         payload_arguments: Vec<String>,
         parent_netns: Option<super::loopback_verify::Namespace>,
+        managed_connect: bool,
     }
 
     pub(super) fn run() -> i32 {
@@ -52,7 +54,7 @@ mod linux {
         }
         if let Some(parent) = invocation.parent_netns {
             if let Err(error) = super::loopback_verify::verify(parent) {
-                eprintln!("isolated-loopback verification failed before payload: {error}");
+                eprintln!("isolated-network verification failed before payload: {error}");
                 return report_failure(
                     error
                         .raw_os_error()
@@ -65,13 +67,35 @@ mod linux {
             return report_failure(error.raw_os_error().unwrap_or(libc::EIO));
         }
 
-        let status = match apply_landlock_write_policy() {
+        let mut status = match apply_landlock_write_policy() {
             Ok(LandlockSetupStatus::Applied { abi }) => RunnerStatus::Applied { abi },
             Ok(LandlockSetupStatus::Unavailable { abi }) => RunnerStatus::Unavailable { abi },
             Err(error) => RunnerStatus::Failed {
                 errno: error.raw_os_error().unwrap_or(libc::EIO),
             },
         };
+        if invocation.managed_connect {
+            if let RunnerStatus::Applied { abi } = status {
+                let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+                    Ok(listener) => listener,
+                    Err(error) => return report_failure(error.raw_os_error().unwrap_or(libc::EIO)),
+                };
+                let broker_ready = match krypper_sandbox::hand_managed_connect_listener(
+                    NETWORK_HANDOFF_FD,
+                    &listener,
+                ) {
+                    Ok(ready) => ready,
+                    Err(error) => return report_failure(error.raw_os_error().unwrap_or(libc::EIO)),
+                };
+                status = RunnerStatus::ManagedConnectApplied {
+                    payload_landlock_abi: abi,
+                    broker_landlock_abi: broker_ready.landlock_abi,
+                    broker_filesystem_confined: broker_ready.filesystem_confined,
+                    broker_seccomp_applied: broker_ready.seccomp_applied,
+                    proxy_port: broker_ready.proxy_port,
+                };
+            }
+        }
         if matches!(status, RunnerStatus::Unavailable { .. })
             && invocation.requirement == Requirement::Required
         {
@@ -104,6 +128,20 @@ mod linux {
 
         let mut payload = Command::new(invocation.executable);
         payload.args(&invocation.payload_arguments);
+        if let RunnerStatus::ManagedConnectApplied { proxy_port, .. } = status {
+            let proxy = format!("http://127.0.0.1:{proxy_port}");
+            for name in [
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ] {
+                payload.env(name, &proxy);
+            }
+            payload.env("NO_PROXY", "").env("no_proxy", "");
+        }
         let error = payload.exec();
         eprintln!("offline process exec failed: {error}");
         126
@@ -140,10 +178,15 @@ mod linux {
                 ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID => {
                     ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                 }
+                RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID => {
+                    RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+                }
                 _ => return None,
             };
             let isolated = profile_id == ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID;
-            let (parent_netns, cwd_index) = if isolated {
+            let managed_connect = profile_id == RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID;
+            let has_isolated_network = isolated || managed_connect;
+            let (parent_netns, cwd_index) = if has_isolated_network {
                 if arguments.get(9)?.as_str() != "--parent-netns-v1" {
                     return None;
                 }
@@ -176,6 +219,7 @@ mod linux {
                 executable,
                 working_directory: arguments[cwd_index + 1].clone(),
                 parent_netns,
+                managed_connect,
                 payload_arguments,
             });
         }
@@ -199,6 +243,7 @@ mod linux {
                 executable: CARGO_EXECUTABLE,
                 working_directory: ".".to_owned(),
                 parent_netns: None,
+                managed_connect: false,
                 payload_arguments: cargo_arguments.to_vec(),
             }),
             [separator, filter] if separator.as_str() == "--" && is_valid_test_filter(filter) => {
@@ -208,6 +253,7 @@ mod linux {
                     executable: CARGO_EXECUTABLE,
                     working_directory: ".".to_owned(),
                     parent_netns: None,
+                    managed_connect: false,
                     payload_arguments: cargo_arguments.to_vec(),
                 })
             }
@@ -421,6 +467,42 @@ mod linux {
         }
 
         #[test]
+        fn managed_profile_requires_exact_parent_namespace_argument() {
+            let args: Vec<String> = [
+                RUNNER_MOUNT_PATH,
+                "--krypper-landlock-runner-v1",
+                "--status-fd",
+                "204",
+                "--ack-fd",
+                "205",
+                "--required",
+                "--profile",
+                "restricted_egress_read_only_exec_v1",
+                "--parent-netns-v1",
+                "4:5",
+                "--cwd",
+                ".",
+                "--",
+                "/toolchain/bin/cargo",
+                "check",
+                "--offline",
+                "--locked",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            assert!(parse_invocation(&args).is_some());
+
+            let mut without_namespace = args.clone();
+            without_namespace.drain(9..11);
+            assert!(parse_invocation(&without_namespace).is_none());
+
+            let mut invalid_namespace = args;
+            invalid_namespace[10] = "invalid".into();
+            assert!(parse_invocation(&invalid_namespace).is_none());
+        }
+
+        #[test]
         fn rejects_changes_to_fixed_runner_and_cargo_arguments() {
             let mut args = invocation("--optional", &[]);
             args[3] = "203".to_owned();
@@ -451,6 +533,37 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 fn main() {
+    let arguments = std::env::args().collect::<Vec<_>>();
+    if arguments
+        .get(1)
+        .is_some_and(|argument| argument == "--krypper-managed-connect-broker-v1")
+    {
+        let Some(hostname) = arguments
+            .get(3)
+            .filter(|_| arguments.get(2).is_some_and(|arg| arg == "--hostname"))
+        else {
+            std::process::exit(126);
+        };
+        let Some(port) = arguments
+            .get(5)
+            .filter(|_| arguments.get(4).is_some_and(|arg| arg == "--port"))
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+        else {
+            std::process::exit(126);
+        };
+        if arguments.len() != 6 {
+            std::process::exit(126);
+        }
+        let status = match krypper_sandbox::run_managed_connect_broker(hostname, port) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("managed CONNECT broker stopped: {error}");
+                125
+            }
+        };
+        std::process::exit(status);
+    }
     std::process::exit(linux::run());
 }
 

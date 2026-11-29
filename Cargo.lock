@@ -743,7 +743,9 @@ dependencies = [
 name = "krypper-sandbox"
 version = "0.1.0"
 dependencies = [
+ "httparse",
  "libc",
+ "rustix",
  "seccompiler",
  "serde",
  "uuid",

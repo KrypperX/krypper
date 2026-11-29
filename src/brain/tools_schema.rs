@@ -128,6 +128,7 @@ pub(crate) fn workspace_plan_tool_definitions() -> Vec<Value> {
                 operation.name(),
                 "offline_read_only_exec"
                     | "isolated_loopback_read_only_exec"
+                    | "managed_connect_read_only_exec"
                     | "full_access_host_process"
             )
         })

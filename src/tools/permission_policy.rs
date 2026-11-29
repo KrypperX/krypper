@@ -82,7 +82,8 @@ pub(crate) fn classify_registered_operation(name: &str) -> EffectClass {
         Some(RegisteredEffect::FixedSandboxedOfflineCargoTest) => EffectClass::FixedOfflineProcess,
         Some(
             RegisteredEffect::SandboxedOfflineReadOnlyExec
-            | RegisteredEffect::SandboxedIsolatedLoopbackReadOnlyExec,
+            | RegisteredEffect::SandboxedIsolatedLoopbackReadOnlyExec
+            | RegisteredEffect::SandboxedManagedConnectReadOnlyExec,
         ) => EffectClass::ExternalOrUnclassified,
         Some(RegisteredEffect::FullAccessHostProcess) => EffectClass::FullAccessHostProcess,
         None => EffectClass::ExternalOrUnclassified,
@@ -162,6 +163,21 @@ mod tests {
         assert_eq!(
             decide(PermissionMode::RiskBased, effect),
             PermissionDecision::Ask
+        );
+    }
+
+    #[test]
+    fn managed_connect_is_never_auto_approved_by_risk_based_mode() {
+        let effect = classify_registered_operation("managed_connect_read_only_exec");
+        assert_eq!(effect, EffectClass::ExternalOrUnclassified);
+        assert_eq!(decide(PermissionMode::Ask, effect), PermissionDecision::Ask);
+        assert_eq!(
+            decide(PermissionMode::RiskBased, effect),
+            PermissionDecision::Ask
+        );
+        assert_eq!(
+            decide(PermissionMode::FullAccess, effect),
+            PermissionDecision::Unavailable
         );
     }
 

@@ -1631,7 +1631,18 @@ fn confirm_offline_profile_action_with_terminal(
                 SandboxExecutable::Cargo => "cargo",
                 SandboxExecutable::Rustc => "rustc",
             };
-            if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback {
+            if let Some(destination) = request.managed_connect() {
+                writeln!(
+                    terminal,
+                    "Approve one sandboxed process action with this exact managed TCP destination?"
+                )?;
+                writeln!(
+                    terminal,
+                    "Only HTTP CONNECT to {}:{} is routed; direct egress and every other destination are denied.",
+                    destination.hostname(),
+                    destination.port()
+                )?;
+            } else if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback {
                 writeln!(
                     terminal,
                     "Approve one sandboxed process action with isolated IPv4/IPv6 loopback only?"
