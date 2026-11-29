@@ -559,10 +559,7 @@ impl ValidatedExecutionRequirements {
 /// host profile resolves the executable identity and constructs every execution requirement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OfflineReadOnlyExecRequest {
-    executable: SandboxExecutable,
-    arguments: Vec<String>,
-    working_directory: String,
-    network: NetworkRequirement,
+    requirements: ValidatedExecutionRequirements,
 }
 
 impl OfflineReadOnlyExecRequest {
@@ -600,71 +597,57 @@ impl OfflineReadOnlyExecRequest {
         working_directory: String,
         network: NetworkRequirement,
     ) -> Result<Self, ExecutionRequirementsError> {
-        match network {
-            NetworkRequirement::DenyAll => {
-                ValidatedExecutionRequirements::offline_read_only_exec_v1(
-                    executable,
-                    arguments.clone(),
-                    working_directory.clone(),
-                )?;
-            }
-            NetworkRequirement::IsolatedLoopback => {
-                ValidatedExecutionRequirements::isolated_loopback_read_only_exec_v1(
-                    executable,
-                    arguments.clone(),
-                    working_directory.clone(),
-                )?;
-            }
-            _ => return Err(ExecutionRequirementsError::InvalidProfileId),
-        }
-        Ok(Self {
-            executable,
-            arguments,
-            working_directory,
-            network,
-        })
+        let requirements =
+            validated_read_only_requirements(network, executable, arguments, working_directory)?;
+        Ok(Self { requirements })
     }
 
     /// Closed host-owned executable identity.
     pub fn executable(&self) -> SandboxExecutable {
-        self.executable
+        self.requirements.executable()
     }
 
     /// Ordered direct arguments, with no shell parsing or expansion.
     pub fn arguments(&self) -> &[String] {
-        &self.arguments
+        self.requirements.arguments()
     }
 
     /// Workspace-relative working directory.
     pub fn working_directory(&self) -> &str {
-        &self.working_directory
+        self.requirements.working_directory()
     }
 
     /// Requested fixed network scope for this host-owned profile.
     pub fn network(&self) -> NetworkRequirement {
-        self.network
+        self.requirements.network()
     }
 
     /// Build the immutable requirements contract checked by the sandbox boundary.
     pub fn requirements(&self) -> ValidatedExecutionRequirements {
-        match self.network {
-            NetworkRequirement::DenyAll => {
-                ValidatedExecutionRequirements::offline_read_only_exec_v1(
-                    self.executable,
-                    self.arguments.clone(),
-                    self.working_directory.clone(),
-                )
-            }
-            NetworkRequirement::IsolatedLoopback => {
-                ValidatedExecutionRequirements::isolated_loopback_read_only_exec_v1(
-                    self.executable,
-                    self.arguments.clone(),
-                    self.working_directory.clone(),
-                )
-            }
-            _ => unreachable!("request construction rejects unsupported network scopes"),
+        self.requirements.clone()
+    }
+}
+
+fn validated_read_only_requirements(
+    network: NetworkRequirement,
+    executable: SandboxExecutable,
+    arguments: Vec<String>,
+    working_directory: String,
+) -> Result<ValidatedExecutionRequirements, ExecutionRequirementsError> {
+    match network {
+        NetworkRequirement::DenyAll => ValidatedExecutionRequirements::offline_read_only_exec_v1(
+            executable,
+            arguments,
+            working_directory,
+        ),
+        NetworkRequirement::IsolatedLoopback => {
+            ValidatedExecutionRequirements::isolated_loopback_read_only_exec_v1(
+                executable,
+                arguments,
+                working_directory,
+            )
         }
-        .expect("validated read-only process request remains valid")
+        _ => Err(ExecutionRequirementsError::InvalidProfileId),
     }
 }
 
@@ -1823,6 +1806,53 @@ mod execution_contract_tests {
             assert!(!categories[..index].contains(category));
         }
         assert_eq!(categories.len(), 5);
+    }
+
+    #[test]
+    fn direct_argv_profiles_share_one_validated_network_mapping() {
+        for (network, profile_id, syscall) in [
+            (
+                NetworkRequirement::DenyAll,
+                "offline_read_only_exec_v1",
+                SyscallRequirement::OfflineReadOnlyExecV1,
+            ),
+            (
+                NetworkRequirement::IsolatedLoopback,
+                "isolated_loopback_read_only_exec_v1",
+                SyscallRequirement::IsolatedLoopbackReadOnlyExecV1,
+            ),
+        ] {
+            let request = OfflineReadOnlyExecRequest::new_with_network(
+                SandboxExecutable::Cargo,
+                vec!["check".into()],
+                ".".into(),
+                network,
+            )
+            .unwrap();
+            let requirements = request.requirements();
+
+            assert_eq!(requirements.network(), network);
+            assert_eq!(requirements.profile_id(), profile_id);
+            assert_eq!(requirements.syscall(), syscall);
+            assert!(requirements.has_supported_shape());
+        }
+
+        for network in [
+            NetworkRequirement::ScopedLan,
+            NetworkRequirement::RestrictedEgress,
+            NetworkRequirement::BroadEgress,
+        ] {
+            assert_eq!(
+                OfflineReadOnlyExecRequest::new_with_network(
+                    SandboxExecutable::Cargo,
+                    vec!["check".into()],
+                    ".".into(),
+                    network,
+                ),
+                Err(ExecutionRequirementsError::InvalidProfileId),
+                "{network:?}"
+            );
+        }
     }
 
     #[test]
