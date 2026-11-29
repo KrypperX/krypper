@@ -314,7 +314,7 @@ fn set_routing_mode(
             "cannot find a user configuration directory; set XDG_CONFIG_HOME or HOME",
         );
     };
-    let defaults = match load_model_defaults(&paths.model) {
+    let defaults = match load_model_defaults(&paths.model).map_err(|cause| cause.to_string()) {
         Ok(Some(defaults)) => defaults,
         Ok(None) => {
             return usage_error(
@@ -694,10 +694,11 @@ fn configure(
     error: &mut dyn Write,
 ) -> io::Result<i32> {
     let mut migration_approved = false;
-    let existing_defaults = match load_model_defaults(&paths.model) {
-        Ok(defaults) => defaults,
-        Err(message) => return usage_error(error, Some("setup"), &message),
-    };
+    let existing_defaults =
+        match load_model_defaults(&paths.model).map_err(|cause| cause.to_string()) {
+            Ok(defaults) => defaults,
+            Err(message) => return usage_error(error, Some("setup"), &message),
+        };
     let mut credentials = match load_credentials(&paths.credentials) {
         Ok(Some(credentials)) => credentials,
         Ok(None) => CredentialStore::empty(),
