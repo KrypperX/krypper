@@ -218,20 +218,28 @@ fn assert_no_new_routes_or_interfaces() {
     let ipv4_routes = fs::read_to_string("/proc/net/route").unwrap();
     assert!(
         !ipv4_routes.lines().skip(1).any(|line| {
-            line.split_whitespace()
-                .nth(1)
-                .is_some_and(|destination| destination == "00000000")
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            assert!(fields.len() >= 11, "malformed IPv4 route");
+            let flags = u32::from_str_radix(fields[3], 16).unwrap();
+            fields[1] == "00000000"
+                && fields[7] == "00000000"
+                && flags & 1 != 0
+                && flags & 0x200 == 0
         }),
-        "IPv4 default route must not exist"
+        "usable IPv4 default route must not exist"
     );
     let ipv6_routes = fs::read_to_string("/proc/net/ipv6_route").unwrap();
     assert!(
         !ipv6_routes.lines().any(|line| {
-            line.split_whitespace()
-                .nth(1)
-                .is_some_and(|prefix_length| prefix_length == "00")
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(fields.len(), 10, "malformed IPv6 route");
+            let flags = u32::from_str_radix(fields[8], 16).unwrap();
+            fields[0] == "00000000000000000000000000000000"
+                && fields[1] == "00"
+                && flags & 1 != 0
+                && flags & 0x200 == 0
         }),
-        "IPv6 default route must not exist"
+        "usable IPv6 default route must not exist (kernel reject routes are not forwarding routes)"
     );
     let ipv6_interfaces = fs::read_to_string("/proc/net/if_inet6").unwrap();
     assert!(
@@ -316,4 +324,19 @@ fn isolated_loopback_behavior_is_host_scoped() {
     assert_no_new_routes_or_interfaces();
     assert_privilege_state();
     assert_more_namespaces_unavailable();
+    if std::env::var_os("KRYPPER_LOOPBACK_DESCENDANT").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "isolated_loopback_behavior_is_host_scoped",
+                "--nocapture",
+            ])
+            .env("KRYPPER_LOOPBACK_DESCENDANT", "1")
+            .output()
+            .expect("exec isolated descendant");
+        assert!(
+            child.status.success(),
+            "descendant confinement failed: {child:?}"
+        );
+    }
 }

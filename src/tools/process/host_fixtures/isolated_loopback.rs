@@ -227,6 +227,19 @@ fn fixture_workspace(source: &str) -> TempDir {
     fs::write(path.join("Cargo.lock"), LIBC_LOCK).unwrap();
     fs::write(path.join("src/lib.rs"), "").unwrap();
     fs::write(path.join("tests/loopback.rs"), source).unwrap();
+    fs::write(
+        path.join("tests/identity.rs"),
+        r#"#[test]
+fn payload_identity() {
+    // SAFETY: these calls take no pointers and inspect this process's identity.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    assert_ne!(uid, 0);
+    assert_ne!(gid, 0);
+    println!("KRYPPER_PAYLOAD_ID={uid}:{gid}");
+}
+"#,
+    )
+    .unwrap();
     path
 }
 
@@ -252,6 +265,18 @@ fn run_request(
     session
         .run_offline_read_only_exec(task_id, turn_id, request)
         .expect("dispatch approved direct argv request")
+}
+
+fn payload_identity(output: &str) -> (u32, u32) {
+    let value = output
+        .lines()
+        .find_map(|line| {
+            line.split_once("KRYPPER_PAYLOAD_ID=")
+                .map(|(_, value)| value)
+        })
+        .expect("payload identity evidence");
+    let (uid, gid) = value.trim().split_once(':').expect("UID:GID");
+    (uid.parse().unwrap(), gid.parse().unwrap())
 }
 
 #[test]
@@ -290,6 +315,35 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
     unix_canary.prove_host_reachable();
     let datagram_canary = UnixDatagramCanary::bind(path.path().join(".krypper-dg.sock"));
     datagram_canary.prove_host_reachable();
+    let offline_request = OfflineReadOnlyExecRequest::new(
+        SandboxExecutable::Cargo,
+        [
+            "test",
+            "--offline",
+            "--locked",
+            "--test",
+            "identity",
+            "--",
+            "--nocapture",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        ".",
+    )
+    .unwrap();
+    let offline = run_request(path.path(), &host, &offline_request);
+    assert_eq!(offline.outcome, ProcessOutcome::Exited(0), "{offline:?}");
+    assert!(
+        offline.cleanup_confirmed && !offline.recovery_hold,
+        "{offline:?}"
+    );
+    let offline_identity = payload_identity(&offline.stdout);
+    // SAFETY: these calls take no pointers and inspect the invoking host identity.
+    assert_eq!(offline_identity, unsafe {
+        (libc::getuid(), libc::getgid())
+    });
+
     let request = OfflineReadOnlyExecRequest::new_isolated_loopback(
         SandboxExecutable::Cargo,
         vec![
@@ -297,6 +351,8 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
             "--offline".into(),
             "--locked".into(),
             "--all-targets".into(),
+            "--".into(),
+            "--nocapture".into(),
         ],
         ".",
     )
@@ -310,6 +366,10 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
     assert_eq!(result.outcome, ProcessOutcome::Exited(0), "{result:?}");
     assert!(result.cleanup_confirmed, "{result:?}");
     assert!(!result.recovery_hold, "{result:?}");
+    let isolated_identity = payload_identity(&result.stdout);
+    assert_eq!(isolated_identity, offline_identity);
+    eprintln!("payload UID/GID: isolated={isolated_identity:?}, offline={offline_identity:?}");
+    eprintln!("isolated loopback payload result: {}", result.stdout);
     datagram_canary.assert_silent();
     datagram_canary.prove_host_reachable();
     unix_canary.prove_host_reachable();

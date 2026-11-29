@@ -46,10 +46,20 @@ Host-only `PATH` entries are not forwarded into the sandbox, and the gate does n
 availability. These variables configure the test harness only. They are never product request
 fields and are never forwarded into the sandbox.
 
-The isolated-loopback bootstrap also needs host policy permission to establish user namespace
-mappings and configure its namespace-local interface. Permission to launch Bubblewrap alone
-does not establish permission for this custom bootstrap. A step-labelled setup error is a
-fail-closed host evidence failure; preserve host protections when diagnosing it.
+The isolated-loopback profile launches stock `/usr/bin/bwrap --unshare-net` directly,
+with no-new-privileges set before exec. Bubblewrap configures loopback in its new network
+namespace. The inner runner then verifies a different namespace from the supervisor's
+captured device/inode identity, only `lo` up with `127.0.0.1` and `::1`, no usable default
+routes, a non-root identity, NNP, active seccomp filtering, and empty effective/permitted/inheritable capabilities.
+Verification is read-only and completes before Landlock status, acknowledgement, or payload.
+Linux's unreachable IPv6 `::/0` null route with `RTF_REJECT` is allowed.
+
+This follows the isolated-network launch pattern in
+[Codex 0.171.0](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/linux-sandbox/src/bwrap.rs).
+Bubblewrap 0.9.0 calls `loopback_setup()`
+from `bubblewrap.c` when `--unshare-net` is selected (`network.c` implements setup).
+No upstream source code is copied. Host policy must permit the stock rootless Bubblewrap
+operation and IPv6 loopback; preserve host protections when diagnosing failures.
 
 ## Running them
 
@@ -96,7 +106,7 @@ invocations would contend for the same host resource.
 | `real_sandbox_limits_and_cancellation_stay_bounded` | Zero matches, nonzero exit, wall timeout, output ceiling, CPU/memory/process ceilings and cancellation all return their typed outcome with confirmed cleanup. |
 | `real_offline_read_only_exec_preserves_nested_cwd_and_confinement` | Exercises the exact permission prompt, one-shot grant and Harness dispatch. Direct Cargo requests launch with cwd `crates/member` and `.` (workspace root), covering both the nested-cwd FD 207 mount and the root route; the payload verifies workspace visibility, workspace-relative parents, FD hygiene, no-new-privileges, empty effective capabilities, PID namespace state, hidden host paths, offline network, read-only workspace, and seccomp denial in an exec descendant. |
 | `real_offline_read_only_exec_limits_cancellation_and_cleanup` | Runs a permitted direct Cargo argv that exceeds the output ceiling, then authorizes one exact request and cancels its held policy during execution; checks the typed outcomes, confirmed cleanup and no recovery hold. |
-| `real_isolated_loopback_is_namespace_local_and_has_no_external_route` | Uses the exact isolated-loopback one-shot grant and direct Cargo argv. The payload proves its network namespace differs from the host; IPv4/IPv6 TCP and UDP work on namespace-local loopback; IPv4/IPv6 host TCP and UDP canaries are unreachable inside but reachable before and after outside; a workspace pathname Unix socket is reachable on the host but denied in the payload; datagram and raw AF_UNIX socket pairs are denied, and a host pathname datagram canary that is reachable by `sendto` and by a redirected pair end receives nothing from the payload, including through an allowed seqpacket pair; no AF_UNIX socket descriptor reaches the payload; only `lo` is present; IPv4/IPv6 default routes are absent; NNP is set; CapEff, CapPrm and CapInh are zero; and further user, network, mount, PID, IPC, UTS or cgroup namespace creation plus joining the current network namespace are denied. This is evidence for only the host and kernel where it runs. |
+| `real_isolated_loopback_is_namespace_local_and_has_no_external_route` | Uses the exact isolated-loopback one-shot grant and direct Cargo argv. Compares observed payload UID/GID against an offline-profile run and the invoking non-root host user. An exec descendant repeats confinement assertions. The payload proves its network namespace differs from the host; IPv4/IPv6 TCP and UDP work on namespace-local loopback; IPv4/IPv6 host TCP and UDP canaries are unreachable inside but reachable before and after outside; a workspace pathname Unix socket is reachable on the host but denied in the payload; datagram and raw AF_UNIX socket pairs are denied, and a host pathname datagram canary that is reachable by `sendto` and by a redirected pair end receives nothing from the payload, including through an allowed seqpacket pair; no AF_UNIX socket descriptor reaches the payload; only `lo` is present; usable IPv4/IPv6 default routes are absent; NNP is set; CapEff, CapPrm and CapInh are zero; and further user, network, mount, PID, IPC, UTS or cgroup namespace creation plus joining the current network namespace are denied. This is evidence for only the host and kernel where it runs. |
 
 The C3 fixtures require the same host prerequisites and pinned toolchain/registry above, with the
 locked `libc` 0.2.191 crate available in the offline registry. The confinement fixture also needs

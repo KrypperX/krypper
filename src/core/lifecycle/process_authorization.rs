@@ -376,6 +376,20 @@ impl ProcessIntent {
     }
 }
 
+/// Capture the caller's namespace, independently of the model's process arguments.
+fn current_network_namespace_identity() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let namespace = std::fs::metadata("/proc/self/ns/net").ok()?;
+        Some(format!("{}:{}", namespace.dev(), namespace.ino()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Confirm the fixed payload tail and the payload cwd/environment encoded in the Sandbox command.
 /// The helper's other arguments remain owned by the closed Sandbox implementation.
 pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessIntent) -> bool {
@@ -385,26 +399,10 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
     if command.get_current_dir().is_some() {
         return false;
     }
-    let raw_args = command.get_args().collect::<Vec<_>>();
-    let args = if isolated_loopback {
-        let bootstrap_program = format!(
-            "/proc/self/fd/{}",
-            krypper_sandbox::runner_contract::RUNNER_MOUNT_FD
-        );
-        if command.get_program() != OsStr::new(&bootstrap_program)
-            || raw_args.first() != Some(&OsStr::new("--krypper-isolated-loopback-bootstrap-v1"))
-            || raw_args.get(1) != Some(&OsStr::new("--"))
-            || raw_args.get(2) != Some(&OsStr::new("/usr/bin/bwrap"))
-        {
-            return false;
-        }
-        &raw_args[3..]
-    } else {
-        if command.get_program() != OsStr::new("/usr/bin/bwrap") {
-            return false;
-        }
-        &raw_args
-    };
+    if command.get_program() != OsStr::new("/usr/bin/bwrap") {
+        return false;
+    }
+    let args = command.get_args().collect::<Vec<_>>();
     let count_arg = |value: &OsStr| args.iter().filter(|arg| *arg == &value).count();
     let expected_mounts = if read_only_exec {
         let Some(mounts) = krypper_sandbox::runner_contract::read_only_exec_fd_mounts(
@@ -442,7 +440,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
         .filter(|mount| mount[0] == OsStr::new("--ro-bind-fd"))
         .collect::<Vec<_>>();
     if count_arg(OsStr::new("--clearenv")) != 1
-        || count_arg(OsStr::new("--unshare-net")) != usize::from(!isolated_loopback)
+        || count_arg(OsStr::new("--unshare-net")) != 1
         || count_arg(OsStr::new("--")) != expected_separator_count
         || count_arg(OsStr::new("--ro-bind-fd")) != expected_mounts.len()
         || fd_mounts.len() != expected_mounts.len()
@@ -495,6 +493,14 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
             "--required".to_owned(),
             "--profile".to_owned(),
             intent.facts.profile_id.clone(),
+        ]);
+        if isolated_loopback {
+            let Some(namespace) = current_network_namespace_identity() else {
+                return false;
+            };
+            expected_tail.extend(["--parent-netns-v1".to_owned(), namespace]);
+        }
+        expected_tail.extend([
             "--cwd".to_owned(),
             intent.facts.working_directory.clone(),
             "--".to_owned(),
@@ -751,6 +757,8 @@ mod tests {
         NetworkRequirement, OfflineReadOnlyExecRequest, SandboxExecutable,
         ValidatedExecutionRequirements,
     };
+    #[cfg(target_os = "linux")]
+    use std::ffi::OsStr;
     use std::fs;
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -850,26 +858,11 @@ mod tests {
         (grant, intent)
     }
 
+    #[cfg(target_os = "linux")]
     fn synthetic_read_only_command(intent: &ProcessIntent) -> Command {
         let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
-        let mut command = if isolated_loopback {
-            let mut command = Command::new(format!(
-                "/proc/self/fd/{}",
-                krypper_sandbox::runner_contract::RUNNER_MOUNT_FD
-            ));
-            command.args([
-                "--krypper-isolated-loopback-bootstrap-v1",
-                "--",
-                "/usr/bin/bwrap",
-            ]);
-            command
-        } else {
-            Command::new("/usr/bin/bwrap")
-        };
-        command.args(["--unshare-user", "--unshare-pid"]);
-        if !isolated_loopback {
-            command.arg("--unshare-net");
-        }
+        let mut command = Command::new("/usr/bin/bwrap");
+        command.args(["--unshare-user", "--unshare-pid", "--unshare-net"]);
         command.args([
             "--unshare-ipc",
             "--unshare-uts",
@@ -906,6 +899,14 @@ mod tests {
             "--required",
             "--profile",
             &intent.facts.profile_id,
+        ]);
+        if isolated_loopback {
+            command.args([
+                "--parent-netns-v1",
+                &super::current_network_namespace_identity().expect("Linux network namespace"),
+            ]);
+        }
+        command.args([
             "--cwd",
             &intent.facts.working_directory,
             "--",
@@ -1015,7 +1016,8 @@ mod tests {
     }
 
     #[test]
-    fn launch_verification_binds_bootstrap_prefix_to_network_profile() {
+    #[cfg(target_os = "linux")]
+    fn launch_verification_binds_network_namespace_to_profile() {
         let (_, offline_intent) = read_only_intent(NetworkRequirement::DenyAll);
         let (_, loopback_intent) = read_only_intent(NetworkRequirement::IsolatedLoopback);
         let offline_command = synthetic_read_only_command(&offline_intent);
@@ -1037,6 +1039,30 @@ mod tests {
             &offline_command,
             &loopback_intent
         ));
+
+        for replacement in ["1:2", "0:0", "invalid", "01:02"] {
+            let original = synthetic_read_only_command(&loopback_intent);
+            let mut changed = Command::new("/usr/bin/bwrap");
+            let mut replace_next = false;
+            for arg in original.get_args() {
+                changed.arg(if replace_next {
+                    OsStr::new(replacement)
+                } else {
+                    arg
+                });
+                replace_next = arg == OsStr::new("--parent-netns-v1");
+            }
+            assert!(!launch_command_matches_intent(&changed, &loopback_intent));
+        }
+        let original = synthetic_read_only_command(&loopback_intent);
+        let mut obsolete = Command::new("/proc/self/fd/203");
+        obsolete.args([
+            "--krypper-isolated-loopback-bootstrap-v1",
+            "--",
+            "/usr/bin/bwrap",
+        ]);
+        obsolete.args(original.get_args());
+        assert!(!launch_command_matches_intent(&obsolete, &loopback_intent));
 
         let mut wrong_loopback_command = synthetic_read_only_command(&loopback_intent);
         wrong_loopback_command.arg("--unshare-net");

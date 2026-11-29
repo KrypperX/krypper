@@ -1159,7 +1159,11 @@ impl SandboxIsolationEvidence {
     pub(crate) fn mark_applied(&mut self) {
         for record in &mut self.controls {
             if record.status == SandboxEvidenceStatus::Requested
-                && record.control != SandboxControl::LandlockFilesystemWrites
+                && !matches!(
+                    record.control,
+                    SandboxControl::LandlockFilesystemWrites
+                        | SandboxControl::IsolatedLoopbackNetwork
+                )
             {
                 record.status = SandboxEvidenceStatus::Applied;
             }
@@ -1183,11 +1187,28 @@ impl SandboxIsolationEvidence {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn landlock_failed(&mut self) {
-        self.set_status(
-            SandboxControl::LandlockFilesystemWrites,
-            SandboxEvidenceStatus::Failed,
-        );
+    pub(crate) fn runner_failed(&mut self) {
+        // A generic runner failure may precede either verifier or Landlock setup.
+        // The status frame does not identify which control failed.
+        for record in &mut self.controls {
+            if matches!(
+                record.control,
+                SandboxControl::LandlockFilesystemWrites | SandboxControl::IsolatedLoopbackNetwork
+            ) {
+                record.status = SandboxEvidenceStatus::Unknown;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn loopback_applied(&mut self) {
+        if let Some(record) = self
+            .controls
+            .iter_mut()
+            .find(|record| record.control == SandboxControl::IsolatedLoopbackNetwork)
+        {
+            record.status = SandboxEvidenceStatus::Applied;
+        }
     }
 
     #[cfg(target_os = "linux")]

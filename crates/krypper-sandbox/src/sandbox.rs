@@ -114,24 +114,7 @@ pub(super) fn sandbox(
         .write(true)
         .open(group.join("cgroup.procs"))?;
     let isolated_loopback = requirements.uses_isolated_loopback();
-    let mut command = if isolated_loopback {
-        let Some(runner) = runner else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "isolated-loopback bootstrap requires the pinned runner",
-            ));
-        };
-        let _ = runner;
-        let mut command = crate::host::host_command(&format!("/proc/self/fd/{RUNNER_MOUNT_FD}"));
-        command.args([
-            "--krypper-isolated-loopback-bootstrap-v1",
-            "--",
-            "/usr/bin/bwrap",
-        ]);
-        command
-    } else {
-        crate::host::host_command("/usr/bin/bwrap")
-    };
+    let mut command = crate::host::host_command("/usr/bin/bwrap");
     evidence.request(SandboxControl::SandboxRuntime);
     command.stderr(Stdio::piped());
     push_control_args(
@@ -146,16 +129,14 @@ pub(super) fn sandbox(
         SandboxControl::PidNamespace,
         &["--unshare-pid"],
     );
+    push_control_args(
+        &mut command,
+        evidence,
+        SandboxControl::NetworkNamespace,
+        &["--unshare-net"],
+    );
     if isolated_loopback {
-        evidence.request(SandboxControl::NetworkNamespace);
         evidence.request(SandboxControl::IsolatedLoopbackNetwork);
-    } else {
-        push_control_args(
-            &mut command,
-            evidence,
-            SandboxControl::NetworkNamespace,
-            &["--unshare-net"],
-        );
     }
     push_control_args(
         &mut command,
@@ -425,7 +406,7 @@ pub(super) fn sandbox(
             if libc::setrlimit(libc::RLIMIT_CPU, &cpu_limit) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if !isolated_loopback && libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -715,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_loopback_command_keeps_controls_and_omits_only_network_unshare() {
+    fn isolated_loopback_command_keeps_controls_and_network_unshare() {
         let root = std::env::temp_dir().join(format!(
             "krypper-isolated-loopback-command-{}",
             Uuid::new_v4()
@@ -756,26 +737,22 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            command.get_program().to_string_lossy(),
-            format!("/proc/self/fd/{RUNNER_MOUNT_FD}")
-        );
+        assert_eq!(command.get_program(), "/usr/bin/bwrap");
         let args = command
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
+        let bwrap = &args;
         assert_eq!(
-            &args[..3],
-            [
-                "--krypper-isolated-loopback-bootstrap-v1",
-                "--",
-                "/usr/bin/bwrap"
-            ]
+            bwrap
+                .iter()
+                .filter(|argument| *argument == "--unshare-net")
+                .count(),
+            1
         );
-        let bwrap = &args[3..];
         assert!(bwrap.contains(&"--unshare-user".to_owned()));
         assert!(bwrap.contains(&"--unshare-pid".to_owned()));
-        assert!(!bwrap.contains(&"--unshare-net".to_owned()));
+        assert!(bwrap.contains(&"--unshare-net".to_owned()));
         for required in [
             "--unshare-ipc",
             "--unshare-uts",
