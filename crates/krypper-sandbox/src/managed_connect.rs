@@ -45,6 +45,7 @@ impl ManagedConnectPolicy {
         self.port.get()
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn permits(&self, hostname: &str, port: u16) -> bool {
         canonical_dns_name(hostname).is_ok_and(|name| name == self.hostname) && port == self.port()
     }
