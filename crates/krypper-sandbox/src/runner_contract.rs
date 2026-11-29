@@ -3,11 +3,14 @@
 pub const FIXED_CARGO_ARGUMENTS: &[&str] = &["test", "--offline", "--locked", "--all-targets"];
 pub const READ_ONLY_EXEC_PROFILE_ID: &str = "offline_read_only_exec_v1";
 pub const ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID: &str = "isolated_loopback_read_only_exec_v1";
+pub const RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID: &str = "restricted_egress_read_only_exec_v1";
 pub const MAX_READ_ONLY_EXEC_ARGUMENTS: usize = 32;
 pub const MAX_READ_ONLY_EXEC_ARGUMENT_BYTES: usize = 1_024;
 pub const MAX_READ_ONLY_EXEC_ARGUMENT_TOTAL_BYTES: usize = 4_096;
 pub const MAX_TEST_FILTER_BYTES: usize = 256;
 pub const RUNNER_MOUNT_FD: i32 = 206;
+/// Descriptor retained only across the fixed host-side managed-network helper exec.
+pub const MANAGED_CONNECT_BROKER_EXEC_FD: i32 = 210;
 pub const RUNNER_MOUNT_PATH: &str = "/run/krypper-sandbox-runner";
 pub const WORKSPACE_MOUNT: (i32, &str) = (200, "/workspace");
 pub const TOOLCHAIN_MOUNT: (i32, &str) = (201, "/toolchain");
@@ -23,7 +26,9 @@ pub const OFFLINE_CARGO_REGISTRY: &str = "/tmp/home/registry";
 pub fn is_read_only_exec_profile_id(profile_id: &str) -> bool {
     matches!(
         profile_id,
-        READ_ONLY_EXEC_PROFILE_ID | ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+        READ_ONLY_EXEC_PROFILE_ID
+            | ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+            | RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
     )
 }
 pub const RESOURCE_FD_MOUNTS: [(i32, &str); 3] = [WORKSPACE_MOUNT, TOOLCHAIN_MOUNT, REGISTRY_MOUNT];

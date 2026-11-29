@@ -124,7 +124,11 @@ fn compile_program(requirement: crate::SyscallRequirement) -> io::Result<BpfProg
 
     let mut socket_rules = vec![vsock_rule.clone()];
     let mut socketpair_rules = vec![vsock_rule];
-    if requirement == crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 {
+    if matches!(
+        requirement,
+        crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1
+            | crate::SyscallRequirement::ManagedConnectReadOnlyExecV1
+    ) {
         socket_rules.push(unix_socket_rule()?);
         socketpair_rules.extend(unix_socketpair_deny_rules()?);
     }
@@ -145,13 +149,19 @@ fn compile_program(requirement: crate::SyscallRequirement) -> io::Result<BpfProg
         target_arch,
     )
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-    let mut program = BpfProgram::try_from(filter)
+    let program = BpfProgram::try_from(filter)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
     #[cfg(target_arch = "x86_64")]
-    prepend_x86_64_abi_guard(&mut program)?;
-
-    Ok(program)
+    {
+        let mut program = program;
+        prepend_x86_64_abi_guard(&mut program)?;
+        Ok(program)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        Ok(program)
+    }
 }
 
 #[cfg(all(
@@ -183,8 +193,8 @@ fn serialize_program(program: &[sock_filter]) -> io::Result<Vec<u8>> {
 }
 
 /// Compile the immutable syscall policy selected by one validated process profile.
-/// Every profile shares the baseline deny set; isolated loopback also denies `socket(AF_UNIX)` and
-/// every `AF_UNIX` socket pair that is not stream or seqpacket.
+/// Every profile shares the baseline deny set; isolated loopback and managed CONNECT also deny
+/// `socket(AF_UNIX)` and every `AF_UNIX` socket pair that is not stream or seqpacket.
 #[cfg(all(
     target_endian = "little",
     any(
@@ -197,9 +207,189 @@ pub(crate) fn compile_filter_for(requirement: crate::SyscallRequirement) -> io::
     match requirement {
         crate::SyscallRequirement::OfflineCargoTestV1
         | crate::SyscallRequirement::OfflineReadOnlyExecV1
-        | crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 => {
+        | crate::SyscallRequirement::IsolatedLoopbackReadOnlyExecV1
+        | crate::SyscallRequirement::ManagedConnectReadOnlyExecV1 => {
             serialize_program(&compile_program(requirement)?)
         }
+    }
+}
+
+/// Install defense-in-depth restrictions in the host-side CONNECT broker after DNS setup.
+/// Network calls remain available, while host process control, path-based opens, arbitrary file
+/// handles, Unix sockets and raw/non-IP sockets are denied.
+#[cfg(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+pub(crate) fn install_managed_connect_broker_filter() -> io::Result<()> {
+    let program = compile_managed_connect_broker_program()?;
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let length = u16::try_from(program.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "managed CONNECT broker filter is too large",
+        )
+    })?;
+    let mut filter = libc::sock_fprog {
+        len: length,
+        filter: program.as_ptr() as *mut libc::sock_filter,
+    };
+    // SAFETY: the BPF program and sock_fprog stay alive for the synchronous prctl call; the
+    // kernel copies the instructions before returning. no_new_privs was set immediately above.
+    if unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &mut filter as *mut libc::sock_fprog as libc::c_ulong,
+            0,
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+)))]
+pub(crate) fn install_managed_connect_broker_filter() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "managed CONNECT broker syscall filtering is unsupported on this architecture or ABI",
+    ))
+}
+
+#[cfg(all(
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+fn compile_managed_connect_broker_program() -> io::Result<BpfProgram> {
+    use std::collections::BTreeMap;
+
+    let mut rules = BTreeMap::new();
+    for syscall in [
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+        libc::SYS_request_key,
+        libc::SYS_keyctl,
+        libc::SYS_add_key,
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_userfaultfd,
+        libc::SYS_pidfd_getfd,
+        libc::SYS_kcmp,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_openat,
+        libc::SYS_openat2,
+        libc::SYS_execve,
+        libc::SYS_execveat,
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_delete_module,
+        libc::SYS_kexec_load,
+        libc::SYS_reboot,
+        libc::SYS_swapon,
+        libc::SYS_swapoff,
+        libc::SYS_bind,
+        libc::SYS_listen,
+    ] {
+        rules.insert(syscall, Vec::new());
+    }
+    // These legacy syscall numbers are available in libc only on x86-family targets. Other
+    // supported 64-bit architectures use the modern interfaces already denied above.
+    #[cfg(target_arch = "x86_64")]
+    for syscall in [
+        libc::SYS_open,
+        libc::SYS_creat,
+        libc::SYS_iopl,
+        libc::SYS_ioperm,
+    ] {
+        rules.insert(syscall, Vec::new());
+    }
+
+    // The broker receives its only Unix stream as fd 0 before seccomp is installed. It needs no
+    // fresh pathname or abstract Unix sockets after startup, so keep that host-local surface out.
+    let allowed_socket_domains = [libc::AF_INET, libc::AF_INET6];
+    let domain_conditions = allowed_socket_domains
+        .iter()
+        .map(|domain| {
+            SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, *domain as u64)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let unsupported_domain = SeccompRule::new(domain_conditions)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let mut socket_rules = vec![unsupported_domain];
+    socket_rules.extend(
+        (0..=SOCKET_BASE_TYPE_MASK)
+            .filter(|base| *base != libc::SOCK_STREAM as u64 && *base != libc::SOCK_DGRAM as u64)
+            .map(|base| {
+                SeccompCondition::new(
+                    1,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::MaskedEq(SOCKET_BASE_TYPE_MASK),
+                    base,
+                )
+                .and_then(|condition| SeccompRule::new(vec![condition]))
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+            })
+            .collect::<io::Result<Vec<_>>>()?,
+    );
+    rules.insert(libc::SYS_socket, socket_rules);
+    rules.insert(libc::SYS_socketpair, Vec::new());
+
+    #[cfg(target_arch = "x86_64")]
+    let target_arch = TargetArch::x86_64;
+    #[cfg(target_arch = "aarch64")]
+    let target_arch = TargetArch::aarch64;
+    #[cfg(target_arch = "riscv64")]
+    let target_arch = TargetArch::riscv64;
+
+    let filter = SeccompFilter::new(
+        rules,
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EPERM as u32),
+        target_arch,
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let program = BpfProgram::try_from(filter)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut program = program;
+        prepend_x86_64_abi_guard(&mut program)?;
+        Ok(program)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        Ok(program)
     }
 }
 
@@ -317,7 +507,7 @@ fn prepend_x86_64_abi_guard(program: &mut BpfProgram) -> io::Result<()> {
     )
 ))]
 mod tests {
-    use super::{compile_program, serialize_program};
+    use super::{compile_managed_connect_broker_program, compile_program, serialize_program};
     use crate::SyscallRequirement;
     use seccompiler::sock_filter;
 
@@ -452,6 +642,92 @@ mod tests {
                 "AF_VSOCK in the low word must not be hidden by argument upper bits"
             );
         }
+    }
+
+    #[test]
+    fn managed_connect_broker_filter_denies_process_control_and_path_open_syscalls() {
+        let program = compile_managed_connect_broker_program().unwrap();
+        for syscall in [
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_request_key,
+            libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_io_uring_setup,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_userfaultfd,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_mount,
+            libc::SYS_setns,
+            libc::SYS_openat,
+            libc::SYS_openat2,
+            libc::SYS_execve,
+            libc::SYS_execveat,
+            libc::SYS_bind,
+            libc::SYS_listen,
+            libc::SYS_socketpair,
+        ] {
+            assert_eq!(
+                action(&program, syscall as u32, [0; 6]),
+                denied(),
+                "broker syscall {syscall} must be denied"
+            );
+        }
+        #[cfg(target_arch = "x86_64")]
+        for syscall in [libc::SYS_open, libc::SYS_creat] {
+            assert_eq!(
+                action(&program, syscall as u32, [0; 6]),
+                denied(),
+                "broker must not open or create host filesystem paths after resolver setup"
+            );
+        }
+        for (domain, socket_type) in [
+            (libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC),
+            (libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_NONBLOCK),
+        ] {
+            assert_eq!(
+                action(
+                    &program,
+                    libc::SYS_socket as u32,
+                    [domain as u64, socket_type as u64, 0, 0, 0, 0]
+                ),
+                libc::SECCOMP_RET_ALLOW
+            );
+        }
+        assert_eq!(
+            action(
+                &program,
+                libc::SYS_socket as u32,
+                [libc::AF_UNIX as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0]
+            ),
+            denied(),
+            "broker has no need to open host-local Unix sockets after setup"
+        );
+        assert_eq!(
+            action(
+                &program,
+                libc::SYS_socket as u32,
+                [libc::AF_PACKET as u64, libc::SOCK_DGRAM as u64, 0, 0, 0, 0]
+            ),
+            denied()
+        );
+        assert_eq!(
+            action(
+                &program,
+                libc::SYS_socket as u32,
+                [libc::AF_INET as u64, libc::SOCK_RAW as u64, 0, 0, 0, 0]
+            ),
+            denied()
+        );
+        assert_eq!(
+            action(&program, libc::SYS_connect as u32, [0; 6]),
+            libc::SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            action(&program, libc::SYS_accept4 as u32, [0; 6]),
+            libc::SECCOMP_RET_ALLOW
+        );
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub(super) struct PayloadResult {
     memory_event_evidence: CgroupMemoryEventEvidence,
     diagnostic: Option<String>,
     test_evidence_available: bool,
+    managed_connect_broker_failed: bool,
 }
 
 pub(super) struct PayloadInputs<'a> {
@@ -38,10 +39,12 @@ pub(super) struct PayloadInputs<'a> {
     pub(super) cancelled: &'a AtomicBool,
     pub(super) started: Instant,
     pub(super) test_evidence_available: bool,
+    pub(super) broker_child: Option<&'a mut ManagedChild>,
 }
 
 impl PayloadResult {
-    pub(super) fn apply_to(self, result: &mut SandboxRunResult) {
+    pub(super) fn apply_to(self, result: &mut SandboxRunResult) -> bool {
+        let managed_connect_broker_failed = self.managed_connect_broker_failed;
         result.outcome = self.outcome;
         result.cleanup_confirmed = self.cleanup_confirmed;
         result.truncated = self.truncated;
@@ -54,6 +57,7 @@ impl PayloadResult {
         if self.diagnostic.is_some() {
             result.diagnostic = self.diagnostic;
         }
+        managed_connect_broker_failed
     }
 }
 
@@ -70,6 +74,7 @@ pub(super) fn supervise(
         cancelled,
         started,
         test_evidence_available,
+        mut broker_child,
     } = inputs;
     nonblocking(&out)?;
     nonblocking(&err)?;
@@ -85,6 +90,7 @@ pub(super) fn supervise(
     let mut output_drain_confirmed = true;
     let mut truncated = false;
     let mut diagnostic: Option<String> = None;
+    let mut managed_connect_broker_failed = false;
     let wall = Duration::from_millis(limits.wall_millis);
     let cpu_budget = limits.cpu_budget_usec;
 
@@ -146,6 +152,15 @@ pub(super) fn supervise(
                 }
             };
         }
+        if let Some(broker) = broker_child.as_deref_mut() {
+            if broker.child_mut()?.try_wait()?.is_some() {
+                managed_connect_broker_failed = true;
+                diagnostic = Some(
+                    "managed network broker exited while the sandbox payload was running".into(),
+                );
+                break StopReason::BrokerFailed;
+            }
+        }
         if started.elapsed() >= wall {
             break StopReason::WallTimeout;
         }
@@ -194,6 +209,11 @@ pub(super) fn supervise(
     if !reap(child.child_mut()?) {
         cleanup_confirmed = false;
     }
+    if let Some(broker) = broker_child {
+        if !reap(broker.child_mut()?) {
+            cleanup_confirmed = false;
+        }
+    }
     let outcome = resolve_outcome(outcome_stop, &events, cleanup_confirmed);
     Ok(PayloadResult {
         outcome,
@@ -207,6 +227,7 @@ pub(super) fn supervise(
             .unwrap_or_else(CgroupMemoryEventEvidence::unavailable),
         diagnostic,
         test_evidence_available,
+        managed_connect_broker_failed,
     })
 }
 
@@ -289,6 +310,7 @@ mod tests {
                 cancelled: &cancelled,
                 started: Instant::now(),
                 test_evidence_available: true,
+                broker_child: None,
             },
             out,
             err,
@@ -458,6 +480,52 @@ mod tests {
     }
 
     #[test]
+    fn broker_exit_during_payload_marks_the_result_unknown_and_reports_failure() {
+        let group = std::env::temp_dir().join(format!("krypper-supervision-{}", Uuid::new_v4()));
+        fs::create_dir(&group).unwrap();
+        fs::write(group.join("cpu.stat"), "usage_usec 0\n").unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+        let limits = RunLimits::offline_cargo_test();
+        let mut supervisor = Supervisor::test_fixture(group.clone(), limits);
+
+        let mut payload_command = Command::new("/bin/sh");
+        payload_command
+            .args(["-c", "sleep 0.1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut payload_child = ManagedChild::new(payload_command.spawn().unwrap());
+        let (out, err) = {
+            let child = payload_child.child_mut().unwrap();
+            (child.stdout.take().unwrap(), child.stderr.take().unwrap())
+        };
+        let mut broker_child = ManagedChild::new(Command::new("/bin/true").spawn().unwrap());
+        let cancelled = AtomicBool::new(false);
+        let payload = supervise(
+            PayloadInputs {
+                child: &mut payload_child,
+                supervisor: &mut supervisor,
+                limits,
+                output_limit: 1024,
+                cancelled: &cancelled,
+                started: Instant::now(),
+                test_evidence_available: false,
+                broker_child: Some(&mut broker_child),
+            },
+            out,
+            err,
+        )
+        .unwrap();
+        let mut result =
+            SandboxRunResult::empty(Uuid::new_v4(), SandboxOutcome::SandboxUnavailable, 1024);
+        assert!(payload.apply_to(&mut result));
+        assert_eq!(result.outcome, SandboxOutcome::OutcomeUnknown);
+        assert!(result.cleanup_confirmed);
+        drop(payload_child);
+        drop(broker_child);
+        fs::remove_dir_all(group).unwrap();
+    }
+
+    #[test]
     fn inherited_pipe_deadline_makes_payload_result_unknown() {
         struct ProcessGroup(libc::pid_t);
         impl Drop for ProcessGroup {
@@ -496,6 +564,7 @@ mod tests {
                 cancelled: &cancelled,
                 started: Instant::now(),
                 test_evidence_available: true,
+                broker_child: None,
             },
             out,
             err,

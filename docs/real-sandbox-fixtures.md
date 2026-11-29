@@ -105,6 +105,8 @@ invocations would contend for the same host resource.
 | `real_offline_read_only_exec_preserves_nested_cwd_and_confinement` | Exercises the exact permission prompt, one-shot grant and Harness dispatch. Direct Cargo requests launch with cwd `crates/member` and `.` (workspace root), covering both the nested-cwd FD 207 mount and the root route; the payload verifies workspace visibility, workspace-relative parents, FD hygiene, no-new-privileges, empty effective capabilities, PID namespace state, hidden host paths, offline network, read-only workspace, and seccomp denial in an exec descendant. |
 | `real_offline_read_only_exec_limits_cancellation_and_cleanup` | Runs a permitted direct Cargo argv that exceeds the output ceiling, then authorizes one exact request and cancels its held policy during execution; checks the typed outcomes, confirmed cleanup and no recovery hold. |
 | `real_isolated_loopback_is_namespace_local_and_has_no_external_route` | Uses the exact isolated-loopback one-shot grant and direct Cargo argv. Compares observed payload UID/GID against an offline-profile run and the invoking non-root host user. An exec descendant repeats confinement assertions. Namespace-creation probes fork single-thread children so libtest threading cannot produce a misleading `EINVAL`; user-namespace denial accepts `EPERM` or the `ENOSPC` from Bubblewrap's namespace-local limit. The payload proves its network namespace differs from the host; IPv4/IPv6 TCP and UDP work on namespace-local loopback; IPv4/IPv6 host TCP and UDP canaries are unreachable inside but reachable before and after outside; a workspace pathname Unix socket is reachable on the host but denied in the payload; datagram and raw AF_UNIX socket pairs are denied, and a host pathname datagram canary that is reachable by `sendto` and by a redirected pair end receives nothing from the payload, including through an allowed seqpacket pair; no AF_UNIX socket descriptor reaches the payload; only `lo` is present; usable IPv4/IPv6 default routes are absent; NNP is set; CapEff, CapPrm and CapInh are zero; and further user, network, mount, PID, IPC, UTS or cgroup namespace creation plus joining the current network namespace are denied. This is evidence for only the host and kernel where it runs. |
+| `real_managed_connect_routes_one_public_destination_and_blocks_bypass` | Requires working host IPv4 and IPv6 routes to `example.com:443`. Uses the exact one-shot destination grant, confirms a distinct network namespace, verifies one HTTP CONNECT reaches the public endpoint, rejects a different hostname and port, clears proxy variables, and checks direct IPv4/IPv6 TCP plus DNS/UDP bypass attempts fail. Separately checks applied payload Landlock, broker seccomp, broker no-filesystem-access Landlock, proxy setup evidence and confirmed cgroup cleanup after Cargo and its test descendant exit. It sends no TLS or application request bytes and establishes evidence only for the tested host and kernel. |
+
 
 The C3 fixtures require the same host prerequisites and pinned toolchain/registry above, with the
 locked `libc` 0.2.191 crate available in the offline registry. The confinement fixture also needs
@@ -129,6 +131,20 @@ KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
 KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --offline --lib real_isolated_loopback -- --ignored --nocapture --test-threads=1
 ```
+
+The managed-CONNECT fixture also requires public IPv4 and IPv6 connectivity from the host to
+`example.com:443` so it can establish a working baseline before checking the isolated payload.
+The test only opens and closes an HTTP CONNECT tunnel; it sends no TLS handshake or application
+request bytes. Host firewall or DNS policy that prevents this baseline makes the fixture
+inconclusive rather than evidence that the sandbox blocked the route. Run it alone with:
+
+```bash
+KRYPPER_REAL_SANDBOX=1 \
+KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
+KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+cargo test --locked --lib real_managed_connect -- --ignored --nocapture --test-threads=1
+```
+
 
 These results describe the one provisioned host, kernel and Bubblewrap build where they ran.
 Ordinary CI checks the typed request, authorization, generated command and failure handling; it
@@ -158,9 +174,11 @@ control report `applied`. macOS and Windows behaviour is unknown; Linux architec
 fixed profile fail before workspace code can launch.
 
 The fixed syscall filter is defense in depth alongside the private namespaces, read-only mounts,
-offline or isolated-loopback network namespace and cgroup limits. It denies a small immutable set of sensitive calls
-and the vsock domain; the isolated-loopback variant denies new pathname-capable `socket(AF_UNIX, ...)`
-sockets while allowing only stream and seqpacket `socketpair(AF_UNIX, ...)` communication. It does not replace
-filesystem confinement or make arbitrary syscalls safe.
+offline or isolated network namespace and cgroup limits. It denies a small immutable set of sensitive calls
+and the vsock domain; the isolated-loopback and managed-CONNECT payload variants deny new pathname-capable
+`socket(AF_UNIX, ...)` sockets while allowing only stream and seqpacket `socketpair(AF_UNIX, ...)`
+communication. The managed broker receives its control socket before a separate filter is installed
+and cannot create new Unix sockets. These filters do not replace filesystem confinement or make
+arbitrary syscalls safe.
 Ordinary CI evaluates the generated BPF policy and Bubblewrap command construction, but cannot establish
 that the host Bubblewrap version accepts the descriptor or that the kernel enforces the filter.

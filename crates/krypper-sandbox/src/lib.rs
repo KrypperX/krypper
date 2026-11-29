@@ -13,8 +13,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub use crate::managed_connect::{ManagedConnectPolicy, ManagedConnectPolicyError};
+
 #[cfg(target_os = "linux")]
 mod landlock;
+mod managed_connect;
 #[doc(hidden)]
 pub mod runner_contract;
 #[cfg(target_os = "linux")]
@@ -45,6 +48,23 @@ pub fn apply_landlock_write_policy() -> io::Result<LandlockSetupStatus> {
     {
         Ok(LandlockSetupStatus::Unavailable { abi: None })
     }
+}
+
+/// Entry point for the fixed, pinned Linux managed CONNECT helper executable.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn run_managed_connect_broker(hostname: &str, port: u16) -> io::Result<()> {
+    managed_connect::run_broker_from_stdin(hostname, port)
+}
+
+/// Transfer the fixed runner's namespace-local loopback listener to its host-side broker.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn hand_managed_connect_listener(
+    handoff_fd: std::os::fd::RawFd,
+    listener: &std::net::TcpListener,
+) -> io::Result<runner_protocol::BrokerReady> {
+    managed_connect::hand_listener_to_broker(handoff_fd, listener)
 }
 
 /// A caller's choice about the optional filesystem-write restriction.
@@ -226,6 +246,7 @@ pub enum SyscallRequirement {
     OfflineCargoTestV1,
     OfflineReadOnlyExecV1,
     IsolatedLoopbackReadOnlyExecV1,
+    ManagedConnectReadOnlyExecV1,
 }
 
 /// Process-session behavior supported by the execution contract.
@@ -262,6 +283,7 @@ pub struct ValidatedExecutionRequirements {
     environment_names: Vec<String>,
     profile_limits: ProfileLimits,
     network: NetworkRequirement,
+    managed_connect: Option<ManagedConnectPolicy>,
     syscall: SyscallRequirement,
     process_tree: ProcessTreeRequirement,
 }
@@ -293,6 +315,7 @@ impl ValidatedExecutionRequirements {
             environment_names,
             profile_limits,
             network,
+            managed_connect: None,
             syscall,
             process_tree,
         };
@@ -374,6 +397,33 @@ impl ValidatedExecutionRequirements {
             SyscallRequirement::IsolatedLoopbackReadOnlyExecV1,
             ProcessTreeRequirement::EphemeralTree,
         )
+    }
+
+    /// Build direct argv with one exact host-and-port managed CONNECT route.
+    pub fn restricted_egress_read_only_exec_v1(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+        managed_connect: ManagedConnectPolicy,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        let mut requirements = Self::new(
+            EXECUTION_REQUIREMENTS_VERSION,
+            runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID,
+            executable,
+            arguments,
+            working_directory,
+            fixed_resource_requirements(),
+            FIXED_CARGO_ENVIRONMENT_NAMES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            READ_ONLY_EXEC_PROFILE_LIMITS,
+            NetworkRequirement::RestrictedEgress,
+            SyscallRequirement::ManagedConnectReadOnlyExecV1,
+            ProcessTreeRequirement::EphemeralTree,
+        )?;
+        requirements.managed_connect = Some(managed_connect);
+        Ok(requirements)
     }
 
     fn validate(&self) -> Result<(), ExecutionRequirementsError> {
@@ -486,6 +536,11 @@ impl ValidatedExecutionRequirements {
         self.network
     }
 
+    /// Exact managed CONNECT target for the restricted-egress profile, if selected.
+    pub fn managed_connect(&self) -> Option<&ManagedConnectPolicy> {
+        self.managed_connect.as_ref()
+    }
+
     /// Requested host syscall policy.
     pub fn syscall(&self) -> SyscallRequirement {
         self.syscall
@@ -518,14 +573,33 @@ impl ValidatedExecutionRequirements {
             )
     }
 
+    fn is_managed_connect_read_only_exec_v1(&self) -> bool {
+        self.version == EXECUTION_REQUIREMENTS_VERSION
+            && self.profile_id == runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+            && matches!(
+                self.executable,
+                SandboxExecutable::Cargo | SandboxExecutable::Rustc
+            )
+            && self.managed_connect.is_some()
+    }
+
     fn is_read_only_exec_v1(&self) -> bool {
-        self.is_offline_read_only_exec_v1() || self.is_isolated_loopback_read_only_exec_v1()
+        self.is_offline_read_only_exec_v1()
+            || self.is_isolated_loopback_read_only_exec_v1()
+            || self.is_managed_connect_read_only_exec_v1()
     }
 
     /// Whether this is the fixed direct-argv isolated-loopback profile.
     pub fn uses_isolated_loopback(&self) -> bool {
         self.is_isolated_loopback_read_only_exec_v1()
             && self.network == NetworkRequirement::IsolatedLoopback
+    }
+
+    /// Whether this is the fixed exact-host-and-port managed CONNECT profile.
+    pub fn uses_managed_connect(&self) -> bool {
+        self.is_managed_connect_read_only_exec_v1()
+            && self.network == NetworkRequirement::RestrictedEgress
+            && self.syscall == SyscallRequirement::ManagedConnectReadOnlyExecV1
     }
 
     fn has_supported_shape(&self) -> bool {
@@ -544,11 +618,18 @@ impl ValidatedExecutionRequirements {
             && self.profile_limits == READ_ONLY_EXEC_PROFILE_LIMITS
             && ((self.profile_id == READ_ONLY_EXEC_PROFILE_ID
                 && self.network == NetworkRequirement::DenyAll
-                && self.syscall == SyscallRequirement::OfflineReadOnlyExecV1)
+                && self.syscall == SyscallRequirement::OfflineReadOnlyExecV1
+                && self.managed_connect.is_none())
                 || (self.profile_id
                     == runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                     && self.network == NetworkRequirement::IsolatedLoopback
-                    && self.syscall == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1))
+                    && self.syscall == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1
+                    && self.managed_connect.is_none())
+                || (self.profile_id
+                    == runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+                    && self.network == NetworkRequirement::RestrictedEgress
+                    && self.syscall == SyscallRequirement::ManagedConnectReadOnlyExecV1
+                    && self.managed_connect.is_some()))
             && self.process_tree == ProcessTreeRequirement::EphemeralTree
     }
 }
@@ -591,6 +672,27 @@ impl OfflineReadOnlyExecRequest {
         )
     }
 
+    /// Validate a direct argv request with one exact hostname and TCP port routed through a
+    /// host-managed CONNECT bridge. The returned request is inert until the existing process
+    /// authorization gate approves its exact intent.
+    pub fn new_managed_connect(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+        hostname: &str,
+        port: u16,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        let policy = ManagedConnectPolicy::new(hostname, port)
+            .map_err(|_| ExecutionRequirementsError::InvalidProfileId)?;
+        let requirements = ValidatedExecutionRequirements::restricted_egress_read_only_exec_v1(
+            executable,
+            arguments,
+            working_directory,
+            policy,
+        )?;
+        Ok(Self { requirements })
+    }
+
     fn new_with_network(
         executable: SandboxExecutable,
         arguments: Vec<String>,
@@ -622,6 +724,11 @@ impl OfflineReadOnlyExecRequest {
         self.requirements.network()
     }
 
+    /// Exact host and port for the managed CONNECT route.
+    pub fn managed_connect(&self) -> Option<&ManagedConnectPolicy> {
+        self.requirements.managed_connect()
+    }
+
     /// Build the immutable requirements contract checked by the sandbox boundary.
     pub fn requirements(&self) -> ValidatedExecutionRequirements {
         self.requirements.clone()
@@ -647,6 +754,7 @@ fn validated_read_only_requirements(
                 working_directory,
             )
         }
+        NetworkRequirement::RestrictedEgress => Err(ExecutionRequirementsError::InvalidProfileId),
         _ => Err(ExecutionRequirementsError::InvalidProfileId),
     }
 }
@@ -1031,6 +1139,9 @@ pub enum SandboxControl {
     PidNamespace,
     NetworkNamespace,
     IsolatedLoopbackNetwork,
+    ManagedConnectProxy,
+    ManagedBrokerSeccompFilter,
+    ManagedBrokerNoFilesystemAccess,
     IpcNamespace,
     UtsNamespace,
     CgroupNamespace,
@@ -1131,7 +1242,7 @@ pub struct SandboxIsolationEvidence {
 }
 
 impl SandboxIsolationEvidence {
-    const MAX_CONTROL_RECORDS: usize = OFFLINE_CARGO_REQUIRED_CONTROLS.len() + 2;
+    const MAX_CONTROL_RECORDS: usize = OFFLINE_CARGO_REQUIRED_CONTROLS.len() + 4;
 
     /// Create an empty evidence value for serialization and result construction.
     pub fn new(backend: Option<SandboxBackend>) -> Self {
@@ -1186,6 +1297,9 @@ impl SandboxIsolationEvidence {
                     record.control,
                     SandboxControl::LandlockFilesystemWrites
                         | SandboxControl::IsolatedLoopbackNetwork
+                        | SandboxControl::ManagedConnectProxy
+                        | SandboxControl::ManagedBrokerSeccompFilter
+                        | SandboxControl::ManagedBrokerNoFilesystemAccess
                 )
             {
                 record.status = SandboxEvidenceStatus::Applied;
@@ -1216,7 +1330,11 @@ impl SandboxIsolationEvidence {
         for record in &mut self.controls {
             if matches!(
                 record.control,
-                SandboxControl::LandlockFilesystemWrites | SandboxControl::IsolatedLoopbackNetwork
+                SandboxControl::LandlockFilesystemWrites
+                    | SandboxControl::IsolatedLoopbackNetwork
+                    | SandboxControl::ManagedConnectProxy
+                    | SandboxControl::ManagedBrokerSeccompFilter
+                    | SandboxControl::ManagedBrokerNoFilesystemAccess
             ) {
                 record.status = SandboxEvidenceStatus::Unknown;
             }
@@ -1232,6 +1350,46 @@ impl SandboxIsolationEvidence {
         {
             record.status = SandboxEvidenceStatus::Applied;
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn managed_connect_applied(&mut self) {
+        self.set_status(
+            SandboxControl::ManagedConnectProxy,
+            SandboxEvidenceStatus::Applied,
+        );
+        self.set_status(
+            SandboxControl::ManagedBrokerSeccompFilter,
+            SandboxEvidenceStatus::Applied,
+        );
+        self.set_status(
+            SandboxControl::ManagedBrokerNoFilesystemAccess,
+            SandboxEvidenceStatus::Applied,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn managed_connect_unavailable(&mut self) {
+        self.set_status(
+            SandboxControl::ManagedConnectProxy,
+            SandboxEvidenceStatus::Unavailable,
+        );
+        self.set_status(
+            SandboxControl::ManagedBrokerSeccompFilter,
+            SandboxEvidenceStatus::Unavailable,
+        );
+        self.set_status(
+            SandboxControl::ManagedBrokerNoFilesystemAccess,
+            SandboxEvidenceStatus::Unavailable,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn managed_connect_failed(&mut self) {
+        self.set_status(
+            SandboxControl::ManagedConnectProxy,
+            SandboxEvidenceStatus::Failed,
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1368,6 +1526,11 @@ fn run_offline_cargo_with_backend(
     }
     if request.requirements.uses_isolated_loopback() {
         required_controls.push(SandboxControl::IsolatedLoopbackNetwork);
+    }
+    if request.requirements.uses_managed_connect() {
+        required_controls.push(SandboxControl::ManagedConnectProxy);
+        required_controls.push(SandboxControl::ManagedBrokerSeccompFilter);
+        required_controls.push(SandboxControl::ManagedBrokerNoFilesystemAccess);
     }
     let missing = required_controls
         .iter()
@@ -1793,6 +1956,30 @@ mod execution_contract_tests {
     }
 
     #[test]
+    fn evidence_capacity_retains_every_managed_connect_control() {
+        let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
+        for control in OFFLINE_CARGO_REQUIRED_CONTROLS {
+            evidence.request(control);
+        }
+        for control in [
+            SandboxControl::LandlockFilesystemWrites,
+            SandboxControl::ManagedConnectProxy,
+            SandboxControl::ManagedBrokerSeccompFilter,
+            SandboxControl::ManagedBrokerNoFilesystemAccess,
+        ] {
+            evidence.request(control);
+        }
+
+        assert_eq!(
+            evidence.controls().len(),
+            OFFLINE_CARGO_REQUIRED_CONTROLS.len() + 4
+        );
+        for record in evidence.controls() {
+            assert_eq!(record.status, SandboxEvidenceStatus::Requested);
+        }
+    }
+
+    #[test]
     fn network_categories_are_closed_and_distinct() {
         let categories = [
             NetworkRequirement::DenyAll,
@@ -1853,6 +2040,37 @@ mod execution_contract_tests {
                 "{network:?}"
             );
         }
+    }
+
+    #[test]
+    fn managed_connect_profile_binds_exact_host_port_and_stays_distinct() {
+        let request = OfflineReadOnlyExecRequest::new_managed_connect(
+            SandboxExecutable::Cargo,
+            vec!["check".into()],
+            ".",
+            "Api.Example.COM.",
+            443,
+        )
+        .unwrap();
+        let requirements = request.requirements();
+        assert_eq!(request.network(), NetworkRequirement::RestrictedEgress);
+        assert_eq!(
+            requirements.profile_id(),
+            runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+        );
+        assert_eq!(
+            requirements.syscall(),
+            SyscallRequirement::ManagedConnectReadOnlyExecV1
+        );
+        assert!(requirements.uses_managed_connect());
+        assert_eq!(
+            request
+                .managed_connect()
+                .map(|policy| (policy.hostname(), policy.port())),
+            Some(("api.example.com", 443))
+        );
+        assert!(requirements.has_supported_shape());
+        assert!(!requirements.uses_isolated_loopback());
     }
 
     #[test]
