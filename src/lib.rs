@@ -3,7 +3,6 @@
 #![cfg_attr(all(clippy, not(test)), warn(clippy::unwrap_used))]
 
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) mod test_support;
 
 pub mod agent_loop;

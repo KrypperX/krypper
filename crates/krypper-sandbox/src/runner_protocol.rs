@@ -50,8 +50,8 @@ pub fn encode_broker_ready(ready: BrokerReady) -> [u8; BROKER_READY_FRAME_LEN] {
     let mut frame = [0u8; BROKER_READY_FRAME_LEN];
     frame[..8].copy_from_slice(BROKER_READY_MAGIC);
     frame[8..10].copy_from_slice(&BROKER_READY_PROTOCOL_VERSION.to_be_bytes());
-    frame[10] = u8::from(ready.filesystem_confined) * BROKER_FILESYSTEM_CONFINED
-        | u8::from(ready.seccomp_applied) * BROKER_SECCOMP_APPLIED;
+    frame[10] = (u8::from(ready.filesystem_confined) * BROKER_FILESYSTEM_CONFINED)
+        | (u8::from(ready.seccomp_applied) * BROKER_SECCOMP_APPLIED);
     frame[12..16].copy_from_slice(&(ready.landlock_abi as u32).to_be_bytes());
     frame[16..18].copy_from_slice(&ready.proxy_port.to_be_bytes());
     frame
@@ -103,8 +103,8 @@ pub fn encode_status(status: RunnerStatus) -> [u8; STATUS_FRAME_LEN] {
             payload_landlock_abi as u32,
             i32::from(proxy_port),
             broker_landlock_abi as u32,
-            u8::from(broker_filesystem_confined) * BROKER_FILESYSTEM_CONFINED
-                | u8::from(broker_seccomp_applied) * BROKER_SECCOMP_APPLIED,
+            (u8::from(broker_filesystem_confined) * BROKER_FILESYSTEM_CONFINED)
+                | (u8::from(broker_seccomp_applied) * BROKER_SECCOMP_APPLIED),
         ),
         RunnerStatus::Unavailable { abi } => (2, abi.unwrap_or(0) as u32, 0, 0, 0),
         RunnerStatus::Failed { errno } => (3, 0, errno, 0, 0),

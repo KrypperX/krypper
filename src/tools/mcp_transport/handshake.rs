@@ -92,18 +92,18 @@ fn parse_response(value: Value) -> Result<Value, McpLifecycleError> {
         .and_then(Value::as_str)
         .is_none()
         || !result.get("capabilities").is_some_and(Value::is_object)
-        || !result
+        || result
             .get("serverInfo")
             .and_then(Value::as_object)
             .and_then(|info| info.get("name"))
             .and_then(Value::as_str)
-            .is_some()
-        || !result
+            .is_none()
+        || result
             .get("serverInfo")
             .and_then(Value::as_object)
             .and_then(|info| info.get("version"))
             .and_then(Value::as_str)
-            .is_some()
+            .is_none()
     {
         return Err(McpLifecycleError::ProtocolViolation);
     }

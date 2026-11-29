@@ -2158,15 +2158,13 @@ fn collect_core_aliases(
                             }
                         }
                     }
-                } else {
-                    if !context.violations.iter().any(|violation| {
-                        violation.contains("Core facade glob exports are not inspectable")
-                    }) {
-                        context.violations.push(format!(
-                            "{}: Core facade glob exports are not inspectable",
-                            context.origin
-                        ));
-                    }
+                } else if !context.violations.iter().any(|violation| {
+                    violation.contains("Core facade glob exports are not inspectable")
+                }) {
+                    context.violations.push(format!(
+                        "{}: Core facade glob exports are not inspectable",
+                        context.origin
+                    ));
                 }
             }
         }
