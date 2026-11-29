@@ -281,16 +281,45 @@ fn assert_more_namespaces_unavailable() {
         libc::CLONE_NEWUTS,
         libc::CLONE_NEWCGROUP,
     ] {
-        // SAFETY: Each operation uses only one fixed namespace flag and no pointers.
-        let result = unsafe { libc::unshare(flag) };
-        assert_eq!(
-            result, -1,
-            "nested namespace creation unexpectedly succeeded: {flag:#x}"
+        // libtest is multithreaded: unshare(CLONE_NEWUSER) there can return EINVAL even
+        // without containment. Probe in a fork child with one thread, using only raw libc
+        // operations before _exit so inherited allocator or test-harness locks are untouched.
+        // SAFETY: no Rust callbacks run in the child; all pointers below are parent-local.
+        let child = unsafe { libc::fork() };
+        assert!(
+            child >= 0,
+            "fork namespace probe: {}",
+            std::io::Error::last_os_error()
         );
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::EPERM),
-            "nested namespace creation must be denied: {flag:#x}"
+        if child == 0 {
+            // SAFETY: unshare takes a fixed scalar; errno is thread-local and _exit does
+            // not run destructors or flush inherited streams. A successful unshare exits 0.
+            unsafe {
+                let result = libc::unshare(flag);
+                let errno = *libc::__errno_location();
+                libc::_exit(if result == -1 { errno } else { 0 });
+            }
+        }
+        let mut status = 0;
+        loop {
+            // SAFETY: child is our fork child; status points to writable parent storage.
+            let waited = unsafe { libc::waitpid(child, &mut status, 0) };
+            if waited == child {
+                break;
+            }
+            assert!(
+                waited == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR),
+                "wait namespace probe"
+            );
+        }
+        assert!(
+            libc::WIFEXITED(status),
+            "namespace probe did not exit normally: {status}"
+        );
+        let errno = libc::WEXITSTATUS(status);
+        assert!(
+            errno == libc::EPERM || (flag == libc::CLONE_NEWUSER && errno == libc::ENOSPC),
+            "namespace creation must be denied: flag={flag:#x}, child errno={errno} (0 means success)"
         );
     }
 
