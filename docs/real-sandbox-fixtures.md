@@ -54,11 +54,9 @@ routes, a non-root identity, NNP, active seccomp filtering, and empty effective/
 Verification is read-only and completes before Landlock status, acknowledgement, or payload.
 Linux's unreachable IPv6 `::/0` null route with `RTF_REJECT` is allowed.
 
-This follows the isolated-network launch pattern in
-[Codex 0.171.0](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/linux-sandbox/src/bwrap.rs).
-Bubblewrap 0.9.0 calls `loopback_setup()`
-from `bubblewrap.c` when `--unshare-net` is selected (`network.c` implements setup).
-No upstream source code is copied. Host policy must permit the stock rootless Bubblewrap
+The fixture checks the network namespace that the stock Bubblewrap launch creates;
+it requires only loopback and no usable default route before the runner acknowledges
+the setup or starts the payload. Host policy must permit the stock rootless Bubblewrap
 operation and IPv6 loopback; preserve host protections when diagnosing failures.
 
 ## Running them
