@@ -4,6 +4,7 @@ use super::super::{run_for_test as run, run_with_bounds_for_test as run_with_bou
 use super::{gate, policy, workspace};
 use crate::tools::capture_workspace_root_at;
 use crate::tools::process::{ProcessOutcome, ProcessResource};
+use krypper_sandbox::CgroupMemoryEventSource;
 use std::fs;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -107,11 +108,50 @@ fn real_sandbox_limits_and_cancellation_stay_bounded() {
                 limits.cpu_ms.saturating_mul(1_000)
             },
         );
-        assert_eq!(
-            result.outcome,
-            ProcessOutcome::ResourceLimitExceeded { resource },
-            "{result:?}"
-        );
+        if resource == ProcessResource::Memory {
+            let evidence = result
+                .memory_event_evidence
+                .as_ref()
+                .expect("memory run must return cgroup counter evidence");
+            assert_eq!(
+                evidence.source,
+                CgroupMemoryEventSource::Local,
+                "aggregate counters cannot prove this cgroup reached memory.max: {result:?}"
+            );
+            assert!(
+                evidence.max_delta.is_some_and(|delta| delta > 0),
+                "local memory.events.max must increase during the memory fixture: {result:?}"
+            );
+            assert!(
+                evidence.oom_delta.is_some_and(|delta| delta > 0)
+                    || evidence.oom_kill_delta.is_some_and(|delta| delta > 0)
+                    || evidence.oom_group_kill_delta.is_some_and(|delta| delta > 0),
+                "the memory fixture must observe a local OOM event, not only handled max-pressure reclaim: {result:?}"
+            );
+            assert!(
+                matches!(
+                    result.outcome,
+                    ProcessOutcome::ResourceLimitExceeded {
+                        resource: ProcessResource::Memory
+                    } | ProcessOutcome::OutcomeUnknown
+                ),
+                "memory event counters do not prove which process caused termination: {result:?}"
+            );
+            if matches!(result.outcome, ProcessOutcome::OutcomeUnknown) {
+                assert!(
+                    result.diagnostic.as_deref().is_some_and(|diagnostic| {
+                        diagnostic.contains("cannot attribute")
+                    }),
+                    "an ambiguous OOM termination must explain the missing attribution: {result:?}"
+                );
+            }
+        } else {
+            assert_eq!(
+                result.outcome,
+                ProcessOutcome::ResourceLimitExceeded { resource },
+                "{result:?}"
+            );
+        }
         assert!(result.cleanup_confirmed, "{result:?}");
         assert!(!result.succeeded());
     }

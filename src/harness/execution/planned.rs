@@ -1971,6 +1971,7 @@ mod tests {
             output_bytes: stdout.len().saturating_add(stderr.len()),
             output_limit: 0,
             resource_events: Vec::new(),
+            memory_event_evidence: None,
             recovery_hold: false,
             sandbox_evidence: None,
         }
