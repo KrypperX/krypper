@@ -135,10 +135,13 @@ fn bring_loopback_up() -> io::Result<()> {
 }
 
 fn verify_loopback_only() -> io::Result<()> {
-    let mut interfaces = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut interfaces) } != 0 {
+    let mut interfaces = std::mem::MaybeUninit::<*mut libc::ifaddrs>::uninit();
+    // SAFETY: the pointer addresses writable storage for the list head.
+    if unsafe { libc::getifaddrs(interfaces.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: a successful getifaddrs call has written the list head.
+    let interfaces = unsafe { interfaces.assume_init() };
     let _interfaces = IfAddrs(interfaces);
     let mut found_v4 = false;
     let mut found_v6 = false;
