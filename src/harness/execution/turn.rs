@@ -132,12 +132,7 @@ impl<'a> ActionPermissionGate<'a> {
         }
         match action {
             super::WorkspaceAction::OfflineReadOnlyExec { request } => {
-                let operation =
-                    if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback {
-                        "isolated_loopback_read_only_exec"
-                    } else {
-                        "offline_read_only_exec"
-                    };
+                let operation = super::workspace_action_name(action);
                 let host_approved = self.authorize_decision(task_id, turn_id, action)?;
                 if !host_approved {
                     return Err(GoalTurnError::PermissionUnavailable { action: operation });

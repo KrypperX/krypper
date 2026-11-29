@@ -245,17 +245,15 @@ binaries, non-ELF binaries, and invalid fixed-profile configuration. Binary I/O
 errors preserve their `std::io::Error` source. Existing error display messages
 remain stable for callers that present them to an operator.
 
-For the isolated-loopback profile, a pinned trusted runner first creates the
-user and network namespaces together, installs a one-entry user/group mapping,
-configures and checks namespace-local `lo` with `127.0.0.1` and `::1`, and checks
-that no default route exists. It then sets `no_new_privs`, clears and verifies
-effective, permitted, and inheritable capabilities, and execs the fixed
-Bubblewrap argv. Bubblewrap keeps its remaining private namespaces,
-`--disable-userns`, capability drop, seccomp, read-only mounts, and process
-controls; only its own network-unshare option is omitted because the trusted
-bootstrap already created and configured the isolated network namespace. A
-bootstrap failure exits before Bubblewrap or payload execution. Runtime claims
-still require the gated real-host fixture.
+For the isolated-loopback profile, Bubblewrap creates the private user and
+network namespaces together and installs the fixed one-entry user/group
+mapping. Its fixed argv includes `--unshare-net`, `--disable-userns`, capability
+drop, seccomp, read-only mounts, and process controls. The pinned trusted runner
+then verifies that the network namespace differs from the parent, namespace-
+local `lo` has `127.0.0.1` and `::1`, and no default route exists before it
+acknowledges startup or permits payload execution. A verification failure exits
+before the payload runs. Runtime claims still require the gated real-host
+fixture.
 
 The public Tools and `ProcessResult` imports remain in the Product crate. Its
 adapter passes the profile's validated requirements, captured directory
