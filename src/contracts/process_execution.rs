@@ -4,7 +4,7 @@
 //! to Core, Brain, Harness, Streaming, and public API consumers without making the data contract
 //! depend on the Tools implementation module.
 
-use krypper_sandbox::SandboxIsolationEvidence;
+use krypper_sandbox::{CgroupMemoryEventEvidence, SandboxIsolationEvidence};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -92,6 +92,9 @@ pub struct ProcessResult {
     pub output_limit: usize,
     /// Kernel limit events observed before cleanup, in fixed precedence order.
     pub resource_events: Vec<ProcessResource>,
+    /// Optional per-run cgroup memory counter deltas, including their local or aggregate scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_event_evidence: Option<CgroupMemoryEventEvidence>,
     /// True when an earlier run left cleanup unconfirmed and this run was held.
     pub recovery_hold: bool,
     /// Optional typed sandbox setup evidence. Omitted for legacy and non-sandbox results.
@@ -135,6 +138,7 @@ impl ProcessResult {
             output_bytes: 0,
             output_limit: 0,
             resource_events: Vec::new(),
+            memory_event_evidence: None,
             recovery_hold: false,
             sandbox_evidence: None,
         }

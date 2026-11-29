@@ -313,7 +313,10 @@ fn anthropic_extension_arguments_reach_harness_dispatch() {
     })
     .to_string();
     let (address, server) = mock_server(vec![ok(response), ok(completion)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, task_id, turn_id) = running_turn_in_workspace(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        "Complete the provider extension fixture",
+    );
     let declarations = external_read_declarations();
     let mut source = AnthropicDecisionSource::with_endpoint_and_extensions(
         "test-model:cloud",

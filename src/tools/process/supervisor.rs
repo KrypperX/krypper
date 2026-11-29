@@ -407,6 +407,7 @@ fn from_runner(
     result.output_bytes = raw.output_bytes;
     result.output_limit = raw.output_limit;
     result.resource_events = raw.resource_events.into_iter().map(map_resource).collect();
+    result.memory_event_evidence = raw.memory_event_evidence;
     result.recovery_hold = raw.recovery_hold;
     result.sandbox_evidence = raw.sandbox_evidence;
     if raw.test_evidence_available {
@@ -499,6 +500,7 @@ mod isolation_evidence_tests {
             output_bytes: 12,
             output_limit: 256,
             resource_events: vec![SandboxResource::Memory, SandboxResource::Cpu],
+            memory_event_evidence: None,
             recovery_hold: true,
             test_evidence_available: false,
             sandbox_evidence: evidence,
@@ -528,6 +530,7 @@ mod isolation_evidence_tests {
         );
         assert!(result.recovery_hold);
         assert_eq!(result.sandbox_evidence, Some(evidence));
+        assert_eq!(result.memory_event_evidence, None);
     }
 
     #[test]
@@ -540,6 +543,38 @@ mod isolation_evidence_tests {
         let json = serde_json::to_value(result).expect("serialize process result");
 
         assert!(json.get("sandbox_evidence").is_none());
+        assert!(json.get("memory_event_evidence").is_none());
+    }
+
+    #[test]
+    fn adapter_preserves_memory_event_scope_and_per_run_deltas() {
+        let mut raw = runner_result(None);
+        raw.memory_event_evidence = Some(krypper_sandbox::CgroupMemoryEventEvidence {
+            source: krypper_sandbox::CgroupMemoryEventSource::Local,
+            max_delta: Some(2),
+            oom_delta: Some(1),
+            oom_kill_delta: Some(0),
+            oom_group_kill_delta: Some(0),
+        });
+
+        let result = from_runner(raw, None, ProcessExecutionProfile::OfflineCargoTest);
+        let evidence = result
+            .memory_event_evidence
+            .as_ref()
+            .expect("typed memory counter evidence");
+        assert_eq!(
+            evidence.source,
+            krypper_sandbox::CgroupMemoryEventSource::Local
+        );
+        assert_eq!(evidence.max_delta, Some(2));
+        assert_eq!(evidence.oom_delta, Some(1));
+        assert_eq!(evidence.oom_kill_delta, Some(0));
+        assert_eq!(evidence.oom_group_kill_delta, Some(0));
+
+        let json = serde_json::to_value(result).expect("serialize process result");
+        assert_eq!(json["memory_event_evidence"]["source"], "local");
+        assert_eq!(json["memory_event_evidence"]["max_delta"], 2);
+        assert_eq!(json["memory_event_evidence"]["oom_kill_delta"], 0);
     }
 }
 

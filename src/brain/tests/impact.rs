@@ -487,6 +487,7 @@ fn process_result(outcome: ProcessOutcome, succeeded: bool) -> ProcessResult {
         output_bytes: 0,
         output_limit: 1024,
         resource_events: Vec::new(),
+        memory_event_evidence: None,
         recovery_hold: false,
         sandbox_evidence: None,
     }
