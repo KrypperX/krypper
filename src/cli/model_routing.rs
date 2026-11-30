@@ -123,7 +123,7 @@ fn resolve_automatic_route(
     let credentials = load_credentials(&paths.credentials)
         .map_err(|error| error.to_string())?
         .unwrap_or_else(CredentialStore::empty);
-    let evidence_records = records(&paths.model_evidence)?;
+    let evidence_records = records(&paths.model_evidence).map_err(|error| error.to_string())?;
     let request = AutomaticRoutingRequest {
         required_capabilities: vec![CapabilityName::DecisionRequest, CapabilityName::ToolCalling],
         minimum_context_window_tokens: Some(1),
@@ -197,7 +197,7 @@ fn provider_readiness_for_default(
         &defaults.model,
         &credentials,
     )?;
-    let store_records = records(&paths.model_evidence)?;
+    let store_records = records(&paths.model_evidence).map_err(|error| error.to_string())?;
     let evidence = revision.as_ref().and_then(|revision| {
         store_records.iter().rev().find(|record| {
             record.provider == provider
