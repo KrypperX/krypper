@@ -334,7 +334,7 @@ fn set_routing_mode(
         allow_cross_provider_data_transfer,
         fallback_budget_micro_usd,
     ) {
-        return usage_error(error, Some("setup"), &message);
+        return usage_error(error, Some("setup"), &message.to_string());
     }
     let mode_name = routing_mode.as_str();
     writeln!(output, "Saved {mode_name} routing for this user.")?;
@@ -805,7 +805,7 @@ fn configure(
         routing.is_some_and(|value| value.allow_cross_provider_data_transfer),
         routing.and_then(|value| value.fallback_budget_micro_usd),
     ) {
-        return usage_error(error, Some("setup"), &message);
+        return usage_error(error, Some("setup"), &message.to_string());
     }
     if migration_approved {
         writeln!(

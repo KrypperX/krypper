@@ -959,8 +959,47 @@ pub(super) fn load_legacy_credentials(
     }
 }
 
+#[derive(Debug)]
+pub(super) enum ModelConfigurationWriteError {
+    UnsupportedProvider,
+    InvalidModel,
+    Routing(&'static str),
+    FallbackBudget,
+    Encode,
+    Write(PrivateFileWriteError),
+}
+
+impl fmt::Display for ModelConfigurationWriteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedProvider => formatter.write_str("unsupported provider"),
+            Self::InvalidModel => formatter.write_str("invalid model ID"),
+            Self::Routing(message) => formatter.write_str(message),
+            Self::FallbackBudget => write!(
+                formatter,
+                "fallback budget must be between 1 and {MAX_FALLBACK_BUDGET_MICRO_USD} micro-USD"
+            ),
+            Self::Encode => formatter.write_str("cannot serialize model configuration"),
+            Self::Write(source) => fmt::Display::fmt(source, formatter),
+        }
+    }
+}
+
+impl std::error::Error for ModelConfigurationWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Write(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
-pub(super) fn save_model_defaults(path: &Path, provider: &str, model: &str) -> Result<(), String> {
+pub(super) fn save_model_defaults(
+    path: &Path,
+    provider: &str,
+    model: &str,
+) -> Result<(), ModelConfigurationWriteError> {
     save_model_configuration(path, provider, model, RoutingMode::Manual, false, None)
 }
 
@@ -971,24 +1010,22 @@ pub(super) fn save_model_configuration(
     routing_mode: RoutingMode,
     allow_cross_provider_data_transfer: bool,
     fallback_budget_micro_usd: Option<u64>,
-) -> Result<(), String> {
+) -> Result<(), ModelConfigurationWriteError> {
     let Some(provider_kind) = ModelProvider::parse(provider) else {
-        return Err("unsupported provider".to_owned());
+        return Err(ModelConfigurationWriteError::UnsupportedProvider);
     };
     validate_model_name_for_provider(model, provider_kind)
-        .map_err(|_| "invalid model ID".to_owned())?;
+        .map_err(|_| ModelConfigurationWriteError::InvalidModel)?;
     validate_route_settings(
         routing_mode,
         allow_cross_provider_data_transfer,
         fallback_budget_micro_usd,
     )
-    .map_err(str::to_owned)?;
+    .map_err(ModelConfigurationWriteError::Routing)?;
     if fallback_budget_micro_usd
         .is_some_and(|budget| budget == 0 || budget > MAX_FALLBACK_BUDGET_MICRO_USD)
     {
-        return Err(format!(
-            "fallback budget must be between 1 and {MAX_FALLBACK_BUDGET_MICRO_USD} micro-USD"
-        ));
+        return Err(ModelConfigurationWriteError::FallbackBudget);
     }
     let configuration = ModelConfiguration {
         provider,
@@ -997,9 +1034,10 @@ pub(super) fn save_model_configuration(
         allow_cross_provider_data_transfer: allow_cross_provider_data_transfer.then_some("true"),
         fallback_budget_micro_usd: fallback_budget_micro_usd.map(|budget| budget.to_string()),
     };
-    let contents = toml::to_string(&configuration)
-        .map_err(|_| "cannot serialize model configuration".to_owned())?;
-    write_private_file(path, contents.as_bytes(), "model configuration")
+    let contents =
+        toml::to_string(&configuration).map_err(|_| ModelConfigurationWriteError::Encode)?;
+    persist_private_file(path, contents.as_bytes(), "model configuration")
+        .map_err(ModelConfigurationWriteError::Write)
 }
 
 #[derive(serde::Serialize)]
@@ -1975,6 +2013,72 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("credential operation unexpectedly succeeded"),
         }
+    }
+
+    #[test]
+    fn model_configuration_write_errors_preserve_safe_diagnostics() {
+        use std::error::Error;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.toml");
+        let invalid = save_model_defaults(&path, "openai", "private-marker\n").unwrap_err();
+        assert!(matches!(
+            invalid,
+            ModelConfigurationWriteError::InvalidModel
+        ));
+        assert_eq!(invalid.to_string(), "invalid model ID");
+        assert!(!format!("{invalid:?}").contains("private-marker"));
+        assert!(invalid.source().is_none());
+
+        let budget = save_model_configuration(
+            &path,
+            "openai",
+            "gpt-4.1",
+            RoutingMode::Automatic,
+            false,
+            Some(0),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            budget,
+            ModelConfigurationWriteError::FallbackBudget
+        ));
+        assert_eq!(
+            budget.to_string(),
+            format!(
+                "fallback budget must be between 1 and {MAX_FALLBACK_BUDGET_MICRO_USD} micro-USD"
+            )
+        );
+        assert!(!path.exists());
+
+        let routing = save_model_configuration(
+            &path,
+            "openai",
+            "gpt-4.1",
+            RoutingMode::Manual,
+            true,
+            Some(0),
+        )
+        .unwrap_err();
+        assert!(matches!(routing, ModelConfigurationWriteError::Routing(_)));
+        assert_eq!(
+            routing.to_string(),
+            "cross-provider routing and fallback require automatic routing"
+        );
+
+        let encode = ModelConfigurationWriteError::Encode;
+        assert_eq!(encode.to_string(), "cannot serialize model configuration");
+        assert_eq!(format!("{encode:?}"), "Encode");
+        assert!(encode.source().is_none());
+
+        fs::create_dir(&path).unwrap();
+        let write = save_model_defaults(&path, "openai", "gpt-4.1").unwrap_err();
+        assert!(matches!(
+            write,
+            ModelConfigurationWriteError::Write(PrivateFileWriteError::BeforeCommit { .. })
+        ));
+        assert!(write.source().unwrap().is::<PrivateFileWriteError>());
+        assert!(path.is_dir());
     }
 
     #[test]
