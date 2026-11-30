@@ -1007,7 +1007,9 @@ fn verified_cli_rejects_configured_hosted_provider_before_credential_lookup() {
         SocketAddr::from(([127, 0, 0, 1], 0)),
         true,
         |stderr| {
-            let Some(defaults) = super::super::config::load_model_defaults(&config_path)? else {
+            let Some(defaults) = super::super::config::load_model_defaults(&config_path)
+                .map_err(|cause| cause.to_string())?
+            else {
                 return Ok(None);
             };
             writeln!(

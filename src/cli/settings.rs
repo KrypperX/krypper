@@ -523,7 +523,9 @@ pub(super) struct OfflineProcessConfiguration {
 /// override for task defaults.
 pub(super) fn user_settings_paths() -> Result<Option<UserSettingsPaths>, String> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(model) = config_path(None, std::env::var_os("XDG_CONFIG_HOME"), home)? else {
+    let Some(model) = config_path(None, std::env::var_os("XDG_CONFIG_HOME"), home)
+        .map_err(|cause| cause.to_string())?
+    else {
         return Ok(None);
     };
     Ok(Some(UserSettingsPaths {

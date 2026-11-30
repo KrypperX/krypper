@@ -63,7 +63,7 @@ impl ModelRoutingService {
 
     /// Reads the user's non-secret model and routing preferences.
     pub(crate) fn load_user_defaults(&self) -> Result<Option<ModelDefaults>, String> {
-        load_model_defaults(&self.paths.model)
+        load_model_defaults(&self.paths.model).map_err(|cause| cause.to_string())
     }
 
     /// Resolves the route shown by setup/status and future frontends.

@@ -31,11 +31,12 @@ pub(super) fn configured_model_defaults(
         std::env::var_os("KRYPPER_CONFIG"),
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
-    )?
+    )
+    .map_err(|cause| cause.to_string())?
     else {
         return Ok(None);
     };
-    let Some(defaults) = load_model_defaults(&path)? else {
+    let Some(defaults) = load_model_defaults(&path).map_err(|cause| cause.to_string())? else {
         return Ok(None);
     };
     if defaults
