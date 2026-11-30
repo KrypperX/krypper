@@ -8,7 +8,7 @@ use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -206,6 +206,7 @@ fn repository_context_json_loader_accepts_context_and_rejects_unbounded_input() 
         .expect("write over-budget context");
     assert!(read_repository_context_json(&path)
         .expect_err("reject over-budget context")
+        .to_string()
         .contains("byte count must not exceed"));
 
     let oversized_entries = json!([{"excerpt":"x".repeat(
@@ -219,11 +220,13 @@ fn repository_context_json_loader_accepts_context_and_rejects_unbounded_input() 
     .expect("write oversized entries");
     assert!(read_repository_context_json(&path)
         .expect_err("reject entries over the actual byte budget")
+        .to_string()
         .contains("entries must not exceed"));
 
     fs::write(&path, r#"{"bytes":1,"modules":[]}"#).expect("write mismatched byte count");
     assert!(read_repository_context_json(&path)
         .expect_err("reject mismatched byte count")
+        .to_string()
         .contains("does not match its entries"));
 
     fs::write(
@@ -233,7 +236,31 @@ fn repository_context_json_loader_accepts_context_and_rejects_unbounded_input() 
     .expect("write oversized context file");
     assert!(read_repository_context_json(&path)
         .expect_err("reject oversized file")
+        .to_string()
         .contains("must not exceed"));
+}
+
+#[test]
+fn repository_context_json_errors_preserve_io_and_redact_invalid_input() {
+    use super::RepositoryContextReadError;
+    use std::error::Error;
+
+    let fixture = TempWorkspace::new();
+    let path = fixture.root.join("context.json");
+    let error = read_repository_context_json(&path).unwrap_err();
+    assert!(matches!(error, RepositoryContextReadError::Read(_, _)));
+    let cause = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+
+    fs::write(&path, b"private-marker").unwrap();
+    let error = read_repository_context_json(&path).unwrap_err();
+    assert!(matches!(error, RepositoryContextReadError::InvalidJson));
+    assert_eq!(
+        error.to_string(),
+        "repository context file must contain valid JSON"
+    );
+    assert!(!format!("{error:?}").contains("private-marker"));
+    assert!(error.source().is_none());
 }
 
 #[test]

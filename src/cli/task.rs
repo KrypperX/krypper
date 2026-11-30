@@ -56,63 +56,108 @@ use std::time::Instant;
 // Leave room for the action command and path beside a maximum-size file body.
 const MAX_TASK_ACTION_LINE_BYTES: usize = MAX_FILE_SIZE + 4096;
 
-fn read_repository_context_json(path: &Path) -> Result<Value, String> {
-    let file = std::fs::File::open(path).map_err(|cause| {
-        format!(
-            "cannot read repository context file '{}': {cause}",
-            path.display()
-        )
-    })?;
+#[derive(Debug)]
+enum RepositoryContextReadError {
+    Read(PathBuf, io::Error),
+    FileTooLarge,
+    InvalidJson,
+    ExpectedObject,
+    ExpectedEntries,
+    MissingByteCount,
+    ByteCountTooLarge,
+    EncodeEntries,
+    EntriesTooLarge,
+    ByteCountMismatch,
+}
+
+impl std::fmt::Display for RepositoryContextReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(path, cause) => write!(
+                formatter,
+                "cannot read repository context file '{}': {cause}",
+                path.display()
+            ),
+            Self::FileTooLarge => write!(
+                formatter,
+                "repository context JSON must not exceed {MAX_REPOSITORY_CONTEXT_JSON_BYTES} bytes"
+            ),
+            Self::InvalidJson => {
+                formatter.write_str("repository context file must contain valid JSON")
+            }
+            Self::ExpectedObject => {
+                formatter.write_str("repository context JSON must be an object")
+            }
+            Self::ExpectedEntries => formatter.write_str(
+                "repository context JSON must contain exactly one snippets or modules array",
+            ),
+            Self::MissingByteCount => {
+                formatter.write_str("repository context JSON must include a byte count")
+            }
+            Self::ByteCountTooLarge => write!(
+                formatter,
+                "repository context byte count must not exceed {MAX_REPOSITORY_CONTEXT_BYTES}"
+            ),
+            Self::EncodeEntries => {
+                formatter.write_str("repository context entries could not be encoded")
+            }
+            Self::EntriesTooLarge => write!(
+                formatter,
+                "repository context entries must not exceed {MAX_REPOSITORY_CONTEXT_BYTES} bytes"
+            ),
+            Self::ByteCountMismatch => {
+                formatter.write_str("repository context byte count does not match its entries")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RepositoryContextReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read(_, cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+fn read_repository_context_json(path: &Path) -> Result<Value, RepositoryContextReadError> {
+    let file = std::fs::File::open(path)
+        .map_err(|cause| RepositoryContextReadError::Read(path.to_owned(), cause))?;
     let mut bytes = Vec::new();
     file.take((MAX_REPOSITORY_CONTEXT_JSON_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|cause| {
-            format!(
-                "cannot read repository context file '{}': {cause}",
-                path.display()
-            )
-        })?;
+        .map_err(|cause| RepositoryContextReadError::Read(path.to_owned(), cause))?;
     if bytes.len() > MAX_REPOSITORY_CONTEXT_JSON_BYTES {
-        return Err(format!(
-            "repository context JSON must not exceed {MAX_REPOSITORY_CONTEXT_JSON_BYTES} bytes"
-        ));
+        return Err(RepositoryContextReadError::FileTooLarge);
     }
 
-    let context: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| "repository context file must contain valid JSON".to_owned())?;
+    let context: Value =
+        serde_json::from_slice(&bytes).map_err(|_| RepositoryContextReadError::InvalidJson)?;
     if !context.is_object() {
-        return Err("repository context JSON must be an object".to_owned());
+        return Err(RepositoryContextReadError::ExpectedObject);
     }
     let context_entries = match (
         context.get("snippets").filter(|value| value.is_array()),
         context.get("modules").filter(|value| value.is_array()),
     ) {
         (Some(entries), None) | (None, Some(entries)) => entries,
-        _ => {
-            return Err(
-                "repository context JSON must contain exactly one snippets or modules array"
-                    .to_owned(),
-            )
-        }
+        _ => return Err(RepositoryContextReadError::ExpectedEntries),
     };
     let Some(context_bytes) = context.get("bytes").and_then(Value::as_u64) else {
-        return Err("repository context JSON must include a byte count".to_owned());
+        return Err(RepositoryContextReadError::MissingByteCount);
     };
     if context_bytes > MAX_REPOSITORY_CONTEXT_BYTES as u64 {
-        return Err(format!(
-            "repository context byte count must not exceed {MAX_REPOSITORY_CONTEXT_BYTES}"
-        ));
+        return Err(RepositoryContextReadError::ByteCountTooLarge);
     }
     let measured_bytes = serde_json::to_vec(context_entries)
-        .map_err(|_| "repository context entries could not be encoded".to_owned())?
+        .map_err(|_| RepositoryContextReadError::EncodeEntries)?
         .len();
     if measured_bytes > MAX_REPOSITORY_CONTEXT_BYTES {
-        return Err(format!(
-            "repository context entries must not exceed {MAX_REPOSITORY_CONTEXT_BYTES} bytes"
-        ));
+        return Err(RepositoryContextReadError::EntriesTooLarge);
     }
     if context_bytes != measured_bytes as u64 {
-        return Err("repository context byte count does not match its entries".to_owned());
+        return Err(RepositoryContextReadError::ByteCountMismatch);
     }
     Ok(context)
 }
@@ -707,7 +752,7 @@ where
     let repository_context = if let Some(path) = repository_context_json.as_deref() {
         match read_repository_context_json(path) {
             Ok(context) => Some(context),
-            Err(message) => return usage_error(error, Some("task"), &message),
+            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
         }
     } else {
         None
