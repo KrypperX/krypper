@@ -142,7 +142,9 @@ fn ollama_extension_arguments_reach_harness_dispatch() {
         )),
         ok(tool_response("complete_task", json!({"result": "done"}))),
     ]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = OllamaDecisionSource::with_endpoint_and_extensions_non_streaming(
         "test-model",
@@ -163,7 +165,9 @@ fn ollama_extension_arguments_reach_harness_dispatch() {
 #[test]
 fn ollama_extension_without_required_arguments_fails_closed() {
     let (address, server) = mock_server(vec![ok(tool_response("external_read", json!({})))]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = OllamaDecisionSource::with_endpoint_and_extensions_non_streaming(
         "test-model",
@@ -192,7 +196,9 @@ fn openai_compatible_extension_arguments_reach_harness_dispatch() {
         json!({"result": "done"}),
     )]);
     let (address, server) = mock_server(vec![ok(response), ok(completion)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = OpenAiCompatibleDecisionSource::with_endpoint_and_extensions(
         "test-model",
@@ -219,7 +225,9 @@ fn openai_compatible_extension_without_required_arguments_fails_closed() {
         json!({}),
     )]);
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = OpenAiCompatibleDecisionSource::with_endpoint_and_extensions(
         "test-model",
@@ -252,7 +260,9 @@ fn responses_extension_arguments_reach_harness_dispatch() {
     })
     .to_string();
     let (address, server) = mock_server(vec![ok(response), ok(completion)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = ResponsesDecisionSource::with_endpoint_and_extensions(
         "test-model",
@@ -280,7 +290,9 @@ fn responses_extension_without_required_arguments_fails_closed() {
     })
     .to_string();
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = ResponsesDecisionSource::with_endpoint_and_extensions(
         "test-model",
@@ -343,7 +355,9 @@ fn anthropic_extension_without_required_arguments_fails_closed() {
     })
     .to_string();
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = AnthropicDecisionSource::with_endpoint_and_extensions(
         "test-model:cloud",
@@ -373,7 +387,9 @@ fn gemini_extension_arguments_reach_harness_dispatch() {
         json!({"result": "done"}),
     )]);
     let (address, server) = mock_server(vec![ok(response), ok(completion)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = GeminiDecisionSource::with_endpoint_and_extensions(
         "test-model",
@@ -396,7 +412,9 @@ fn gemini_extension_arguments_reach_harness_dispatch() {
 fn gemini_extension_without_required_arguments_fails_closed() {
     let response = gemini_response(vec![gemini_function_call("external_read", json!({}))]);
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let declarations = external_read_declarations();
     let mut source = GeminiDecisionSource::with_endpoint_and_extensions(
         "test-model",
@@ -419,7 +437,9 @@ fn gemini_extension_without_required_arguments_fails_closed() {
 fn ollama_unregistered_extension_name_fails_closed() {
     let response = tool_response("external_missing", json!({"path": "missing.txt"}));
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let mut source = OllamaDecisionSource::with_endpoint("test-model", 2, address);
     assert_extension_call(
         &mut session,
@@ -438,7 +458,9 @@ fn openai_compatible_unregistered_extension_name_fails_closed() {
         json!({"path": "missing.txt"}),
     )]);
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let mut source = OpenAiCompatibleDecisionSource::with_endpoint(
         "test-model",
         OpenAiCompatibleProvider::DeepSeek,
@@ -464,7 +486,9 @@ fn responses_unregistered_extension_name_fails_closed() {
     })
     .to_string();
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let mut source = ResponsesDecisionSource::with_endpoint(
         "test-model",
         ResponsesProvider::OpenAi,
@@ -490,7 +514,9 @@ fn anthropic_unregistered_extension_name_fails_closed() {
     })
     .to_string();
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let mut source = AnthropicDecisionSource::with_endpoint(
         "test-model:cloud",
         "local-key",
@@ -514,7 +540,9 @@ fn gemini_unregistered_extension_name_fails_closed() {
         json!({"path": "missing.txt"}),
     )]);
     let (address, server) = mock_server(vec![ok(response)]);
-    let (mut session, task_id, turn_id) = running_turn();
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) =
+        running_turn_in_workspace(workspace.path(), "Use an extension");
     let mut source = GeminiDecisionSource::with_endpoint(
         "test-model",
         "local-key",
