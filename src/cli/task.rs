@@ -557,7 +557,7 @@ where
                     "the offline sandbox profile is not configured; run `krypper setup --offline-process --toolchain-root PATH --registry-root PATH`",
                 )
             }
-            Err(message) => return usage_error(error, Some("task"), &message),
+            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
         };
         (Some(configuration), Some(paths.offline_process))
     } else {

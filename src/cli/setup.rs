@@ -179,7 +179,7 @@ fn set_offline_process_configuration(
     if let Err(message) =
         save_offline_process_configuration(&paths.offline_process, &toolchain_root, &registry_root)
     {
-        return usage_error(error, Some("setup"), &message);
+        return usage_error(error, Some("setup"), &message.to_string());
     }
     writeln!(
         output,
