@@ -793,13 +793,7 @@ pub(super) fn save_offline_process_configuration(
         registry_root: configuration.registry_root,
     };
     let contents = serde_json::to_vec(&settings).map_err(|_| Error::Encode)?;
-    write_private_file_with_outcome(
-        path,
-        &contents,
-        "offline process settings",
-        sync_parent_directory,
-    )
-    .map_err(Error::Write)
+    persist_private_file(path, &contents, "offline process settings").map_err(Error::Write)
 }
 
 /// Load the permission preference from its dedicated per-user file.
@@ -1572,6 +1566,14 @@ fn write_private_file_with_directory_sync(
             | PrivateFileWriteError::AfterCommit { message, .. } => message,
         }
     })
+}
+
+pub(super) fn persist_private_file(
+    path: &Path,
+    bytes: &[u8],
+    description: &str,
+) -> Result<(), PrivateFileWriteError> {
+    write_private_file_with_outcome(path, bytes, description, sync_parent_directory)
 }
 
 fn write_private_file_with_outcome(

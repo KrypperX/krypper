@@ -222,7 +222,8 @@ pub(super) fn configuration_revision_for_provider(
         .iter()
         .map(|(name, value)| (*name, value.as_str()))
         .collect::<Vec<_>>();
-    let revision = configuration_revision_for_probe(paths, provider.selector, model, &references)?;
+    let revision = configuration_revision_for_probe(paths, provider.selector, model, &references)
+        .map_err(|error| error.to_string())?;
     Ok((revision, configured))
 }
 
@@ -244,7 +245,8 @@ pub(super) fn existing_provider_configuration_revision(
         provider.selector,
         model,
         &references,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     Ok((revision, configured))
 }
 
