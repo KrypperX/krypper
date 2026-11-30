@@ -376,7 +376,7 @@ mod tests {
         .unwrap();
         record_probe(&paths.model_evidence, record).unwrap();
         assert_eq!(
-            fs::metadata(paths.model_evidence_key)
+            fs::metadata(&paths.model_evidence_key)
                 .unwrap()
                 .permissions()
                 .mode()
@@ -384,13 +384,24 @@ mod tests {
             0o600
         );
         assert_eq!(
-            fs::metadata(paths.model_evidence)
+            fs::metadata(&paths.model_evidence)
                 .unwrap()
                 .permissions()
                 .mode()
                 & 0o777,
             0o600
         );
+
+        let settings_root = paths.model_evidence.parent().unwrap();
+        fs::set_permissions(settings_root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            records(&paths.model_evidence),
+            Err(ModelEvidenceError::Permissions(_))
+        ));
+        assert!(matches!(
+            read_revision_key(&paths.model_evidence_key),
+            Err(ModelEvidenceError::KeyPermissions(_))
+        ));
     }
 
     #[test]
