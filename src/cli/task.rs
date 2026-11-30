@@ -541,7 +541,7 @@ where
                 "the offline sandbox profile is currently available only on Linux; no task was started",
             );
         }
-        let Some(paths) = user_settings_paths().map_err(io::Error::other)? else {
+        let Some(paths) = user_settings_paths() else {
             return usage_error(
                 error,
                 Some("task"),
@@ -583,14 +583,13 @@ where
 
     let permission_mode = match requested_permission_mode {
         Some(mode) => mode,
-        None if use_config && !no_config => match user_settings_paths()
-            .map_err(io::Error::other)?
-            .map(|paths| load_permission_mode(&paths.permission_mode))
-        {
-            Some(Ok(mode)) => mode,
-            Some(Err(cause)) => return usage_error(error, Some("task"), &cause.to_string()),
-            None => PermissionMode::Ask,
-        },
+        None if use_config && !no_config => {
+            match user_settings_paths().map(|paths| load_permission_mode(&paths.permission_mode)) {
+                Some(Ok(mode)) => mode,
+                Some(Err(cause)) => return usage_error(error, Some("task"), &cause.to_string()),
+                None => PermissionMode::Ask,
+            }
+        }
         None => PermissionMode::Ask,
     };
 
@@ -717,9 +716,7 @@ where
         !explicitly_selected && !verified && defaults.routing_mode == RoutingMode::Automatic
     });
     if let Some(defaults) = automatic_defaults {
-        let Some(model_routing) =
-            ModelRoutingService::for_current_user().map_err(io::Error::other)?
-        else {
+        let Some(model_routing) = ModelRoutingService::for_current_user() else {
             return usage_error(
                 error,
                 Some("task"),
@@ -976,7 +973,7 @@ where
         None
     };
     if resume.is_some() {
-        if let Some(paths) = user_settings_paths().map_err(io::Error::other)? {
+        if let Some(paths) = user_settings_paths() {
             let has_fallback_state =
                 has_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
             if has_fallback_state
@@ -1007,7 +1004,7 @@ where
             if let (Some(mut resolution), Some(budget)) =
                 (automatic_resolution.take(), fallback_budget)
             {
-                let Some(paths) = user_settings_paths().map_err(io::Error::other)? else {
+                let Some(paths) = user_settings_paths() else {
                     return usage_error(
                         error,
                         Some("task"),
@@ -1542,7 +1539,7 @@ where
     }
 
     if fallback_task_id.is_some() && task_state != TaskState::Running {
-        if let Some(paths) = user_settings_paths().map_err(io::Error::other)? {
+        if let Some(paths) = user_settings_paths() {
             remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
         }
     }

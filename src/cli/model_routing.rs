@@ -51,8 +51,8 @@ pub(crate) struct ModelRoutingService {
 
 impl ModelRoutingService {
     /// Opens the ordinary settings location for the current user.
-    pub(crate) fn for_current_user() -> Result<Option<Self>, String> {
-        Ok(user_settings_paths()?.map(|paths| Self { paths }))
+    pub(crate) fn for_current_user() -> Option<Self> {
+        user_settings_paths().map(|paths| Self { paths })
     }
 
     pub(super) fn for_user_settings(paths: &UserSettingsPaths) -> Self {

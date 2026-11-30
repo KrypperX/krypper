@@ -83,15 +83,14 @@ pub(super) fn run(
     }
 
     let paths = match user_settings_paths() {
-        Ok(Some(paths)) => paths,
-        Ok(None) => {
+        Some(paths) => paths,
+        None => {
             return usage_error(
                 error,
                 Some("setup"),
                 "cannot find a user configuration directory; set XDG_CONFIG_HOME or HOME",
             )
         }
-        Err(message) => return usage_error(error, Some("setup"), &message),
     };
 
     if mode == SetupMode::Reset {
@@ -169,7 +168,7 @@ fn set_offline_process_configuration(
             "--offline-process needs both --toolchain-root and --registry-root",
         );
     };
-    let Some(paths) = user_settings_paths().map_err(io::Error::other)? else {
+    let Some(paths) = user_settings_paths() else {
         return usage_error(
             error,
             Some("setup"),
@@ -211,7 +210,7 @@ fn set_permission_mode(
         Ok(mode) => mode,
         Err(message) => return usage_error(error, Some("setup"), message),
     };
-    let Some(paths) = user_settings_paths().map_err(io::Error::other)? else {
+    let Some(paths) = user_settings_paths() else {
         return usage_error(
             error,
             Some("setup"),
@@ -307,7 +306,7 @@ fn set_routing_mode(
     ) {
         return usage_error(error, Some("setup"), message);
     }
-    let Some(paths) = user_settings_paths().map_err(io::Error::other)? else {
+    let Some(paths) = user_settings_paths() else {
         return usage_error(
             error,
             Some("setup"),
@@ -397,8 +396,8 @@ enum SetupMode {
 
 fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32> {
     let paths = match user_settings_paths() {
-        Ok(Some(paths)) => paths,
-        Ok(None) => {
+        Some(paths) => paths,
+        None => {
             writeln!(output, "No per-user configuration directory is available.")?;
             writeln!(output, "Permission mode: ask (default)")?;
             writeln!(
@@ -406,10 +405,6 @@ fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32> {
                 "Full Access: Linux only; each task requires terminal confirmation"
             )?;
             return Ok(0);
-        }
-        Err(message) => {
-            writeln!(output, "krypper setup: {message}")?;
-            return Ok(2);
         }
     };
     let model_routing = ModelRoutingService::for_user_settings(&paths);

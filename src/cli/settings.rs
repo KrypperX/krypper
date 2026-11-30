@@ -1,7 +1,7 @@
 //! Per-user model defaults and provider credentials used by `krypper setup`.
 
 use super::config::{
-    config_path, validate_route_settings, RoutingMode, MAX_FALLBACK_BUDGET_MICRO_USD,
+    ordinary_config_path, validate_route_settings, RoutingMode, MAX_FALLBACK_BUDGET_MICRO_USD,
 };
 use super::credential_vault::{self, CredentialsEnvelope, MasterKeyStore, SecretBytes, VaultError};
 use crate::brain::{is_provider_credential_name, validate_model_name_for_provider, ModelProvider};
@@ -521,14 +521,10 @@ pub(super) struct OfflineProcessConfiguration {
 /// Returns the ordinary per-user paths. This deliberately ignores
 /// `KRYPPER_CONFIG`, which can point inside a project and is only a read
 /// override for task defaults.
-pub(super) fn user_settings_paths() -> Result<Option<UserSettingsPaths>, String> {
+pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(model) = config_path(None, std::env::var_os("XDG_CONFIG_HOME"), home)
-        .map_err(|cause| cause.to_string())?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(UserSettingsPaths {
+    let model = ordinary_config_path(std::env::var_os("XDG_CONFIG_HOME"), home)?;
+    Some(UserSettingsPaths {
         credentials: model.with_file_name(CREDENTIALS_FILE),
         permission_mode: model.with_file_name(PERMISSION_MODE_FILE),
         provider_profiles: model.with_file_name(PROVIDER_PROFILES_FILE),
@@ -536,7 +532,7 @@ pub(super) fn user_settings_paths() -> Result<Option<UserSettingsPaths>, String>
         model_evidence_key: model.with_file_name(MODEL_EVIDENCE_KEY_FILE),
         offline_process: model.with_file_name(OFFLINE_PROCESS_FILE),
         model,
-    }))
+    })
 }
 
 #[derive(Debug)]
