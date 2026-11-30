@@ -193,17 +193,21 @@ pub(super) fn config_path(
         }
         return Ok(Some(path));
     }
+    Ok(ordinary_config_path(xdg_config_home, home))
+}
+
+pub(super) fn ordinary_config_path(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
     if let Some(base) = absolute_directory(xdg_config_home) {
-        return Ok(Some(base.join(CONFIG_DIRECTORY).join(CONFIG_FILE)));
+        return Some(base.join(CONFIG_DIRECTORY).join(CONFIG_FILE));
     }
-    if let Some(base) = absolute_directory(home) {
-        return Ok(Some(
-            base.join(".config")
-                .join(CONFIG_DIRECTORY)
-                .join(CONFIG_FILE),
-        ));
-    }
-    Ok(None)
+    absolute_directory(home).map(|base| {
+        base.join(".config")
+            .join(CONFIG_DIRECTORY)
+            .join(CONFIG_FILE)
+    })
 }
 
 fn absolute_directory(value: Option<OsString>) -> Option<PathBuf> {
