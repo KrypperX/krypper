@@ -2051,6 +2051,26 @@ mod tests {
         );
         assert!(!path.exists());
 
+        let routing = save_model_configuration(
+            &path,
+            "openai",
+            "gpt-4.1",
+            RoutingMode::Manual,
+            true,
+            Some(0),
+        )
+        .unwrap_err();
+        assert!(matches!(routing, ModelConfigurationWriteError::Routing(_)));
+        assert_eq!(
+            routing.to_string(),
+            "cross-provider routing and fallback require automatic routing"
+        );
+
+        let encode = ModelConfigurationWriteError::Encode;
+        assert_eq!(encode.to_string(), "cannot serialize model configuration");
+        assert_eq!(format!("{encode:?}"), "Encode");
+        assert!(encode.source().is_none());
+
         fs::create_dir(&path).unwrap();
         let write = save_model_defaults(&path, "openai", "gpt-4.1").unwrap_err();
         assert!(matches!(
