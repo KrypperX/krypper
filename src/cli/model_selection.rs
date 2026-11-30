@@ -44,9 +44,7 @@ pub(super) fn configured_model_defaults(
         .as_deref()
         .is_some_and(is_profile_id_candidate)
     {
-        let user_model_path = user_settings_paths()
-            .map_err(|_| "cannot locate per-user settings for provider profiles".to_owned())?
-            .map(|paths| paths.model);
+        let user_model_path = user_settings_paths().map(|paths| paths.model);
         if user_model_path.as_deref() != Some(defaults.path.as_path()) {
             return Err(
                 "custom provider profiles can be selected from the per-user model config or with explicit --provider, not from KRYPPER_CONFIG"
@@ -123,9 +121,8 @@ pub(super) fn prepare_model_source_for_selection(
     let mut credential_resolver = CredentialResolver::new(use_saved_credentials);
     let source = match provider {
         ProviderSelection::Profile(profile_id) => {
-            let paths = user_settings_paths()
-                .map_err(|_| "cannot locate per-user provider profiles")?
-                .ok_or("per-user provider profiles are unavailable")?;
+            let paths =
+                user_settings_paths().ok_or("per-user provider profiles are unavailable")?;
             let profiles = load_provider_profiles(&paths.provider_profiles)
                 .map_err(|_| "cannot load per-user provider profiles; inspect per-user settings")?;
             let (protocol, endpoint, credential_name) =
@@ -418,16 +415,10 @@ impl CredentialResolver {
             };
         }
         self.loaded = true;
-        let loaded = match user_settings_paths() {
-            Ok(Some(paths)) => load_credentials(&paths.credentials),
-            Ok(None) => return Ok(()),
-            Err(_) => {
-                self.load_failed = true;
-                return Err(
-                    "cannot read saved credentials; run `krypper setup --status` to inspect",
-                );
-            }
+        let Some(paths) = user_settings_paths() else {
+            return Ok(());
         };
+        let loaded = load_credentials(&paths.credentials);
         match loaded {
             Ok(store) => {
                 self.store = store;

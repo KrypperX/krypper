@@ -65,7 +65,7 @@ pub(super) fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -
         index += 1;
     }
 
-    let settings = user_settings_paths().map_err(io::Error::other)?;
+    let settings = user_settings_paths();
     let cache_path = settings
         .as_ref()
         .map(|paths| cache_path_for_user_settings(&paths.model));
