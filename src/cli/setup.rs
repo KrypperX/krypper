@@ -680,7 +680,7 @@ fn reset_settings(
             )?;
             Ok(0)
         }
-        Err(message) => usage_error(error, Some("setup"), &message),
+        Err(message) => usage_error(error, Some("setup"), &message.to_string()),
     }
 }
 
