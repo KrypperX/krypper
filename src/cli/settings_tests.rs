@@ -1,5 +1,7 @@
+use super::permission_mode::{PermissionModeSettingsError, MAX_PERMISSION_MODE_BYTES};
 use super::*;
 use crate::test_support::TempDir;
+use crate::tools::permission_policy::PermissionMode;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
