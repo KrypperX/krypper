@@ -1370,3 +1370,24 @@ fn verified_cli_rejects_non_utf8_verification_paths_before_model_request() {
     assert_eq!(code, 2);
     assert!(error.contains("verification file paths must be valid UTF-8"));
 }
+
+#[test]
+fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
+    let endpoint = SocketAddr::from(([127, 0, 0, 1], 0));
+    let args = ["--unsupported", "--help"].map(OsString::from);
+    let (code, output, error) = run(&args, "", endpoint);
+    assert_eq!(code, 0);
+    assert!(output.contains("--max-actions"));
+    assert!(error.is_empty());
+
+    for (argument, message) in [
+        ("--goal", "the following argument is required: --goal"),
+        ("--unsupported", "unrecognized arguments: --unsupported"),
+    ] {
+        let (code, output, error) = run(&[OsString::from(argument)], "", endpoint);
+        assert_eq!(code, 2);
+        assert!(output.is_empty());
+        assert!(error.starts_with("usage: krypper task "));
+        assert!(error.ends_with(&format!("krypper task: error: {message}\n")));
+    }
+}

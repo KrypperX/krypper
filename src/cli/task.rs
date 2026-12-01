@@ -44,6 +44,7 @@ use crate::harness::verification::{reconcile_task_state, MAX_COMPLETION_CHECKS};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use crate::tools::permission_policy::PermissionMode;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -223,21 +224,7 @@ struct TaskArguments {
     verify_files: Vec<PathBuf>,
 }
 
-enum TaskArgumentError {
-    Static(&'static str),
-    Formatted(String),
-}
-
-impl TaskArgumentError {
-    fn message(&self) -> &str {
-        match self {
-            Self::Static(message) => message,
-            Self::Formatted(message) => message,
-        }
-    }
-}
-
-fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArgumentError> {
+fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, Cow<'static, str>> {
     let mut goal = None;
     let mut max_actions = None;
     let mut model = None;
@@ -258,38 +245,34 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
     let mut position = 0;
     while let Some(argument) = arguments.get(position) {
         let Some(option) = argument.to_str() else {
-            return Err(TaskArgumentError::Static("arguments must be valid UTF-8"));
+            return Err(Cow::Borrowed("arguments must be valid UTF-8"));
         };
         position += 1;
         match option {
             "--permission-mode" => {
                 if requested_permission_mode.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--permission-mode may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--permission-mode may be provided only once"));
                 }
                 let Some(value) = arguments.get(position).and_then(|value| value.to_str()) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "--permission-mode needs ask, risk-based, or full-access",
                     ));
                 };
                 requested_permission_mode = match PermissionMode::parse(value) {
                     Ok(mode) => Some(mode),
-                    Err(message) => return Err(TaskArgumentError::Static(message)),
+                    Err(message) => return Err(Cow::Borrowed(message)),
                 };
                 position += 1;
             }
             "--sandbox-profile" => {
                 if sandbox_profile_offline {
-                    return Err(TaskArgumentError::Static(
-                        "--sandbox-profile may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--sandbox-profile may be provided only once"));
                 }
                 let Some(value) = arguments.get(position).and_then(|value| value.to_str()) else {
-                    return Err(TaskArgumentError::Static("--sandbox-profile needs offline"));
+                    return Err(Cow::Borrowed("--sandbox-profile needs offline"));
                 };
                 if value != "offline" {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the only supported sandbox profile is offline",
                     ));
                 }
@@ -298,29 +281,23 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--goal" => {
                 if goal.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--goal may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--goal may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
-                        "the following argument is required: --goal",
-                    ));
+                    return Err(Cow::Borrowed("the following argument is required: --goal"));
                 };
                 let Some(value) = value.to_str() else {
-                    return Err(TaskArgumentError::Static("goal must be valid UTF-8"));
+                    return Err(Cow::Borrowed("goal must be valid UTF-8"));
                 };
                 goal = Some(value.to_owned());
                 position += 1;
             }
             "--max-actions" => {
                 if max_actions.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--max-actions may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--max-actions may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --max-actions",
                     ));
                 };
@@ -329,48 +306,38 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
                     .and_then(|value| value.parse::<usize>().ok())
                     .filter(|limit| *limit > 0);
                 let Some(limit) = limit else {
-                    return Err(TaskArgumentError::Static(
-                        "action limit must be a positive integer",
-                    ));
+                    return Err(Cow::Borrowed("action limit must be a positive integer"));
                 };
                 max_actions = Some(limit);
                 position += 1;
             }
             "--model" => {
                 if model.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--model may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--model may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
-                        "the following argument is required: --model",
-                    ));
+                    return Err(Cow::Borrowed("the following argument is required: --model"));
                 };
                 let Some(value) = value.to_str() else {
-                    return Err(TaskArgumentError::Static("model name must be valid UTF-8"));
+                    return Err(Cow::Borrowed("model name must be valid UTF-8"));
                 };
                 model = Some(value.to_owned());
                 position += 1;
             }
             "--provider" => {
                 if provider.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--provider may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--provider may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --provider",
                     ));
                 };
                 let Some(value) = value.to_str() else {
-                    return Err(TaskArgumentError::Static(
-                        "provider name must be valid UTF-8",
-                    ));
+                    return Err(Cow::Borrowed("provider name must be valid UTF-8"));
                 };
                 let Some(selected_provider) = parse_provider_selection(value) else {
-                    return Err(TaskArgumentError::Formatted(format!(
+                    return Err(Cow::Owned(format!(
                         "unsupported provider or invalid profile ID '{value}'"
                     )));
                 };
@@ -379,12 +346,10 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--workspace" => {
                 if workspace.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--workspace may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--workspace may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --workspace",
                     ));
                 };
@@ -393,12 +358,10 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--checkpoint-out" => {
                 if checkpoint_out.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--checkpoint-out may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--checkpoint-out may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --checkpoint-out",
                     ));
                 };
@@ -407,12 +370,10 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--resume" => {
                 if resume.is_some() {
-                    return Err(TaskArgumentError::Static(
-                        "--resume may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--resume may be provided only once"));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --resume",
                     ));
                 };
@@ -421,7 +382,7 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--stream-events-jsonl" => {
                 if stream_events_jsonl {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "--stream-events-jsonl may be provided only once",
                     ));
                 }
@@ -429,15 +390,13 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--activity-jsonl" => {
                 if activity_jsonl {
-                    return Err(TaskArgumentError::Static(
-                        "--activity-jsonl may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--activity-jsonl may be provided only once"));
                 }
                 activity_jsonl = true;
             }
             "--model-usage-jsonl" => {
                 if model_usage_jsonl {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "--model-usage-jsonl may be provided only once",
                     ));
                 }
@@ -445,31 +404,29 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--repository-context-json" => {
                 if repository_context_json.is_some() {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "--repository-context-json may be provided only once",
                     ));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --repository-context-json",
                     ));
                 };
                 let Some(value) = value.to_str() else {
-                    return Err(TaskArgumentError::Static(
-                        "repository context path must be valid UTF-8",
-                    ));
+                    return Err(Cow::Borrowed("repository context path must be valid UTF-8"));
                 };
                 repository_context_json = Some(PathBuf::from(value));
                 position += 1;
             }
             "--observation-context-budget-bytes" => {
                 if observation_context_budget_bytes.is_some() {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "--observation-context-budget-bytes may be provided only once",
                     ));
                 }
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --observation-context-budget-bytes",
                     ));
                 };
@@ -478,41 +435,37 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
                     .and_then(|value| value.parse::<usize>().ok())
                     .filter(|budget| (1..=MAX_OBSERVATION_BYTES).contains(budget));
                 let Some(budget) = budget else {
-                    return Err(TaskArgumentError::Static("observation context budget must be an integer from 1 through 2097152 bytes"));
+                    return Err(Cow::Borrowed("observation context budget must be an integer from 1 through 2097152 bytes"));
                 };
                 observation_context_budget_bytes = Some(budget);
                 position += 1;
             }
             "--verified" => {
                 if verified {
-                    return Err(TaskArgumentError::Static(
-                        "--verified may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--verified may be provided only once"));
                 }
                 verified = true;
             }
             "--verify-file" => {
                 let Some(value) = arguments.get(position) else {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "the following argument is required: --verify-file",
                     ));
                 };
                 let Some(value) = value.to_str() else {
-                    return Err(TaskArgumentError::Static(
-                        "verification file paths must be valid UTF-8",
-                    ));
+                    return Err(Cow::Borrowed("verification file paths must be valid UTF-8"));
                 };
                 let path = match normalize_verification_path(value) {
                     Ok(path) => path,
-                    Err(message) => return Err(TaskArgumentError::Static(message)),
+                    Err(message) => return Err(Cow::Borrowed(message)),
                 };
                 if verify_files.iter().any(|existing| existing == &path) {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "each --verify-file path may be provided only once",
                     ));
                 }
                 if verify_files.len() == MAX_COMPLETION_CHECKS {
-                    return Err(TaskArgumentError::Static(
+                    return Err(Cow::Borrowed(
                         "at most 32 --verify-file paths may be provided",
                     ));
                 }
@@ -521,16 +474,12 @@ fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, TaskArg
             }
             "--no-config" => {
                 if no_config {
-                    return Err(TaskArgumentError::Static(
-                        "--no-config may be provided only once",
-                    ));
+                    return Err(Cow::Borrowed("--no-config may be provided only once"));
                 }
                 no_config = true;
             }
             _ => {
-                return Err(TaskArgumentError::Formatted(format!(
-                    "unrecognized arguments: {option}"
-                )));
+                return Err(Cow::Owned(format!("unrecognized arguments: {option}")));
             }
         }
     }
@@ -597,7 +546,7 @@ where
         verify_files,
     } = match parse_task_arguments(arguments) {
         Ok(arguments) => arguments,
-        Err(error_message) => return usage_error(error, Some("task"), error_message.message()),
+        Err(error_message) => return usage_error(error, Some("task"), &error_message),
     };
 
     let (offline_process_configuration, offline_process_settings_path) = if sandbox_profile_offline
