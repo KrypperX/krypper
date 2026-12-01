@@ -12,7 +12,7 @@ enum FixtureCommandError {
     Option(harness::HarnessError),
     ReadRequest(io::Error),
     ParseRequest(serde_json::Error),
-    Run(String),
+    Run(fixture::FixtureError),
     EncodeResults(serde_json::Error),
     WriteResults(io::Error),
 }
@@ -26,7 +26,7 @@ impl fmt::Display for FixtureCommandError {
             Self::Option(error) => error.fmt(formatter),
             Self::ReadRequest(error) => write!(formatter, "read request: {error}"),
             Self::ParseRequest(error) => write!(formatter, "parse request: {error}"),
-            Self::Run(message) => formatter.write_str(message),
+            Self::Run(error) => error.fmt(formatter),
             Self::EncodeResults(error) => write!(formatter, "encode fixture results: {error}"),
             Self::WriteResults(error) => write!(formatter, "write fixture results: {error}"),
         }
@@ -36,7 +36,8 @@ impl fmt::Display for FixtureCommandError {
 impl std::error::Error for FixtureCommandError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Usage | Self::Run(_) => None,
+            Self::Usage => None,
+            Self::Run(error) => Some(error),
             Self::Option(error) => Some(error),
             Self::ReadRequest(error) | Self::WriteResults(error) => Some(error),
             Self::ParseRequest(error) | Self::EncodeResults(error) => Some(error),
