@@ -1357,22 +1357,18 @@ where
         }
         turn_results.push(result);
 
-        match stop_reason {
-            GoalTurnStopReason::Continued => {
-                if let Some(path) = checkpoint_out.as_deref() {
-                    let checkpoint = prepare_checkpoint_for_pause(&session, task_id)?;
-                    write_task_checkpoint(path, &checkpoint)?;
-                    paused_checkpoint = Some(path.to_path_buf());
-                    break;
-                }
-                let task = session
-                    .get_task_mut(task_id)
-                    .ok_or_else(|| io::Error::other("task was not found in its session"))?;
-                turn_id = task.create_turn().map_err(io::Error::other)?;
-                task.transition_turn(turn_id, TurnState::Running)
-                    .map_err(io::Error::other)?;
+        match advance_task_turn(
+            &mut session,
+            task_id,
+            stop_reason,
+            checkpoint_out.as_deref(),
+        )? {
+            TaskTurnProgress::Next(next_turn_id) => turn_id = next_turn_id,
+            TaskTurnProgress::Paused(path) => {
+                paused_checkpoint = Some(path);
+                break;
             }
-            _ => break,
+            TaskTurnProgress::Stopped => break,
         }
     }
 
@@ -1405,6 +1401,35 @@ where
     } else {
         1
     })
+}
+
+enum TaskTurnProgress {
+    Next(uuid::Uuid),
+    Paused(PathBuf),
+    Stopped,
+}
+
+fn advance_task_turn(
+    session: &mut TaskSession,
+    task_id: uuid::Uuid,
+    stop_reason: GoalTurnStopReason,
+    checkpoint_out: Option<&Path>,
+) -> io::Result<TaskTurnProgress> {
+    if stop_reason != GoalTurnStopReason::Continued {
+        return Ok(TaskTurnProgress::Stopped);
+    }
+    if let Some(path) = checkpoint_out {
+        let checkpoint = prepare_checkpoint_for_pause(session, task_id)?;
+        write_task_checkpoint(path, &checkpoint)?;
+        return Ok(TaskTurnProgress::Paused(path.to_path_buf()));
+    }
+    let task = session
+        .get_task_mut(task_id)
+        .ok_or_else(|| io::Error::other("task was not found in its session"))?;
+    let turn_id = task.create_turn().map_err(io::Error::other)?;
+    task.transition_turn(turn_id, TurnState::Running)
+        .map_err(io::Error::other)?;
+    Ok(TaskTurnProgress::Next(turn_id))
 }
 
 struct PreparedTaskSession {
