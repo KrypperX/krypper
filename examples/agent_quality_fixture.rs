@@ -12,8 +12,9 @@ fn main() -> ExitCode {
         if args.len() != 4 {
             return Err("usage: agent_quality_fixture --config <path> --out <path>".to_owned());
         }
-        let config_path = harness::option_value(&args, "--config")?;
-        let out_path = harness::option_value(&args, "--out")?;
+        let config_path =
+            harness::option_value(&args, "--config").map_err(|error| error.to_string())?;
+        let out_path = harness::option_value(&args, "--out").map_err(|error| error.to_string())?;
         let bytes = fs::read(&config_path).map_err(|error| format!("read request: {error}"))?;
         let request: FixtureRequest =
             serde_json::from_slice(&bytes).map_err(|error| format!("parse request: {error}"))?;

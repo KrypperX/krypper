@@ -40,7 +40,10 @@ struct Evaluation {
 }
 
 pub fn run(request: &FixtureRequest) -> Result<Vec<FixtureResult>, String> {
-    request.config.validate()?;
+    request
+        .config
+        .validate()
+        .map_err(|error| error.to_string())?;
     request
         .fixtures
         .iter()
