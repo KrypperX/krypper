@@ -747,6 +747,47 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn catalog_publication_keeps_write_and_rollback_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("original.json");
+        let snapshot_path = directory.path().join("api.json");
+        let metadata_path = directory.path().join("metadata.json");
+        fs::write(&target, b"old snapshot").unwrap();
+        fs::write(&metadata_path, b"old metadata").unwrap();
+        std::os::unix::fs::symlink(&target, &snapshot_path).unwrap();
+
+        let mut metadata = json!({
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        });
+        let source = br#"{"provider":{"models":{"model":{"name":"Model"}}}}"#;
+        let snapshot = generate_from_upstream(source, &mut metadata).unwrap();
+        let error = write_catalog_files_atomically(
+            &snapshot_path,
+            &snapshot,
+            &metadata_path,
+            &pretty_json(&metadata).unwrap(),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            &error,
+            CatalogPublicationError::Write {
+                cause: CatalogWriteError::NotRegularFile(primary),
+                rollback: Some(CatalogWriteError::NotRegularFile(rollback)),
+            } if primary == &snapshot_path && rollback == &snapshot_path
+        ));
+        let expected = format!("{} is not a regular file", snapshot_path.display());
+        assert_eq!(
+            error.to_string(),
+            format!("{expected}; rollback failed: {expected}")
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"old snapshot");
+        assert_eq!(fs::read(&metadata_path).unwrap(), b"old metadata");
+        assert!(fs::symlink_metadata(&snapshot_path).unwrap().is_symlink());
+    }
+
     #[test]
     fn check_rejects_a_changed_slim_snapshot() {
         let metadata = json!({
