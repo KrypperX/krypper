@@ -2,13 +2,15 @@
 
 mod options;
 mod report;
+mod session;
 mod turns;
 
 use options::{parse_task_arguments, TaskArguments};
 use report::{write_task_report, TaskReport};
+use session::{prepare_task_session, PreparedTaskSession, TaskSessionSetupError};
 use turns::{run_task_turns, TaskTurnOptions, TaskTurnRun, TaskTurnSources};
 
-use super::checkpoint_files::{read_task_checkpoint, validate_checkpoint_output_path};
+use super::checkpoint_files::validate_checkpoint_output_path;
 use super::config::{ModelDefaults, RoutingMode};
 use super::fallback_runtime::{CliFallbackRuntime, CliFallbackRuntimeConfig, TaskDecisionSource};
 use super::help::{contains_help_before_terminator, usage_error, write_task_help};
@@ -29,11 +31,9 @@ use crate::agent_loop::WorkspaceAction;
 use crate::brain::{ModelProvider, OLLAMA_ADDRESS};
 use crate::harness::context::{MAX_REPOSITORY_CONTEXT_BYTES, MAX_REPOSITORY_CONTEXT_JSON_BYTES};
 use crate::harness::execution::{ActionPermissionGate, ProcessInterruptRegistrar};
-use crate::harness::recovery::{prepare_resumed_session, ResumeError};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use crate::tools::permission_policy::PermissionMode;
 use serde_json::Value;
-use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, Read, Write};
@@ -804,97 +804,6 @@ where
     } else {
         1
     })
-}
-
-struct PreparedTaskSession {
-    session: TaskSession,
-    task_id: uuid::Uuid,
-    turn_id: uuid::Uuid,
-    goal: String,
-}
-
-enum TaskSessionSetupError {
-    Usage(Cow<'static, str>),
-    Io(io::Error),
-}
-
-impl From<io::Error> for TaskSessionSetupError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-fn prepare_task_session(
-    goal: Option<String>,
-    workspace: Option<&Path>,
-    resume: Option<&Path>,
-) -> Result<PreparedTaskSession, TaskSessionSetupError> {
-    if let Some(path) = resume {
-        let checkpoint = match read_task_checkpoint(path) {
-            Ok(checkpoint) => checkpoint,
-            Err(cause) => {
-                return Err(TaskSessionSetupError::Usage(Cow::Owned(format!(
-                    "cannot read checkpoint '{}': {cause}",
-                    path.display()
-                ))));
-            }
-        };
-        let prepared = match prepare_resumed_session(&checkpoint, workspace) {
-            Ok(prepared) => prepared,
-            Err(ResumeError::Checkpoint(cause)) => {
-                return Err(TaskSessionSetupError::Usage(Cow::Owned(format!(
-                    "cannot restore checkpoint '{}': {cause}",
-                    path.display()
-                ))));
-            }
-            Err(cause @ (ResumeError::TaskCount(_) | ResumeError::TaskNotRunning(_))) => {
-                return Err(TaskSessionSetupError::Usage(Cow::Owned(cause.to_string())));
-            }
-            Err(ResumeError::SessionSetup(cause)) => return Err(TaskSessionSetupError::Io(cause)),
-        };
-        Ok(PreparedTaskSession {
-            session: prepared.session,
-            task_id: prepared.task_id,
-            turn_id: prepared.turn_id,
-            goal: prepared.goal,
-        })
-    } else {
-        let Some(goal) = goal else {
-            return Err(TaskSessionSetupError::Usage(Cow::Borrowed(
-                "the following argument is required: --goal",
-            )));
-        };
-        let mut session = match workspace {
-            Some(path) => match TaskSession::new_in_workspace(path) {
-                Ok(session) => session,
-                Err(cause) => {
-                    return Err(TaskSessionSetupError::Usage(Cow::Owned(format!(
-                        "invalid workspace path '{}': {cause}",
-                        path.display()
-                    ))));
-                }
-            },
-            None => TaskSession::new(),
-        };
-        let task_id = session.create_task(goal.clone()).id();
-        let turn_id = {
-            let task = session
-                .get_task_mut(task_id)
-                .ok_or_else(|| io::Error::other("task was not found in its session"))?;
-            task.transition(TaskState::Running)
-                .map_err(io::Error::other)?;
-            let turn_id = task.create_turn().map_err(io::Error::other)?;
-            task.transition_turn(turn_id, TurnState::Running)
-                .map_err(io::Error::other)?;
-            turn_id
-        };
-        Ok(PreparedTaskSession {
-            session,
-            task_id,
-            turn_id,
-            goal,
-        })
-    }
 }
 
 trait ReadWrite: Read + Write {}
