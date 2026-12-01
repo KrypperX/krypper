@@ -526,12 +526,11 @@ mod tests {
     }
 
     #[test]
-    fn routing_preserves_evidence_failure_sources() {
+    fn routing_distinguishes_no_candidate_and_dependency_errors() {
         use std::error::Error;
 
         let directory = TempDir::new();
         let paths = paths(&directory);
-        std::fs::create_dir(&paths.model_evidence).unwrap();
         let defaults = ModelDefaults {
             provider: Some("openai".to_owned()),
             model: "gpt-4.1".to_owned(),
@@ -540,6 +539,21 @@ mod tests {
             allow_cross_provider_data_transfer: false,
             fallback_budget_micro_usd: None,
         };
+        let catalog = load_catalog(None).unwrap();
+        let Err(ModelRoutingError::NoCandidate {
+            decision,
+            origin,
+            stale,
+        }) = resolve_automatic_route(&defaults, &paths, false, false)
+        else {
+            panic!("expected structured no-candidate decision");
+        };
+        assert_eq!(decision.reason, NoCandidateReasonCode::NoCandidatesProvided);
+        assert!(decision.rejected.is_empty());
+        assert_eq!(origin, catalog.origin);
+        assert_eq!(stale, catalog.stale);
+
+        std::fs::create_dir(&paths.model_evidence).unwrap();
         let Err(error) = resolve_automatic_route(&defaults, &paths, false, false) else {
             panic!("expected invalid evidence file");
         };
@@ -555,6 +569,18 @@ mod tests {
                 paths.model_evidence.display()
             )
         );
+
+        let profile_defaults = ModelDefaults {
+            provider: Some("example-profile".to_owned()),
+            ..defaults
+        };
+        std::fs::create_dir(&paths.provider_profiles).unwrap();
+        let error = provider_readiness_for_default(&paths, &profile_defaults).unwrap_err();
+        assert!(matches!(error, ModelRoutingError::Profiles(_)));
+        assert!(error
+            .source()
+            .unwrap()
+            .is::<super::super::provider_profiles::ProviderProfilesLoadError>());
     }
 
     #[test]
