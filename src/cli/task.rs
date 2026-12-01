@@ -44,6 +44,7 @@ use crate::harness::verification::{reconcile_task_state, MAX_COMPLETION_CHECKS};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use crate::tools::permission_policy::PermissionMode;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -203,6 +204,306 @@ pub(super) fn run_task_with_options(
     )
 }
 
+struct TaskArguments {
+    goal: Option<String>,
+    max_actions: Option<usize>,
+    model: Option<String>,
+    provider: Option<ProviderSelection>,
+    requested_permission_mode: Option<PermissionMode>,
+    sandbox_profile_offline: bool,
+    workspace: Option<PathBuf>,
+    checkpoint_out: Option<PathBuf>,
+    resume: Option<PathBuf>,
+    no_config: bool,
+    activity_jsonl: bool,
+    stream_events_jsonl: bool,
+    model_usage_jsonl: bool,
+    repository_context_json: Option<PathBuf>,
+    observation_context_budget_bytes: Option<usize>,
+    verified: bool,
+    verify_files: Vec<PathBuf>,
+}
+
+fn parse_task_arguments(arguments: &[OsString]) -> Result<TaskArguments, Cow<'static, str>> {
+    let mut goal = None;
+    let mut max_actions = None;
+    let mut model = None;
+    let mut provider = None::<ProviderSelection>;
+    let mut requested_permission_mode = None;
+    let mut sandbox_profile_offline = false;
+    let mut workspace = None;
+    let mut checkpoint_out = None;
+    let mut resume = None;
+    let mut no_config = false;
+    let mut activity_jsonl = false;
+    let mut stream_events_jsonl = false;
+    let mut model_usage_jsonl = false;
+    let mut repository_context_json = None;
+    let mut observation_context_budget_bytes = None;
+    let mut verified = false;
+    let mut verify_files = Vec::new();
+    let mut position = 0;
+    while let Some(argument) = arguments.get(position) {
+        let Some(option) = argument.to_str() else {
+            return Err(Cow::Borrowed("arguments must be valid UTF-8"));
+        };
+        position += 1;
+        match option {
+            "--permission-mode" => {
+                if requested_permission_mode.is_some() {
+                    return Err(Cow::Borrowed("--permission-mode may be provided only once"));
+                }
+                let Some(value) = arguments.get(position).and_then(|value| value.to_str()) else {
+                    return Err(Cow::Borrowed(
+                        "--permission-mode needs ask, risk-based, or full-access",
+                    ));
+                };
+                requested_permission_mode = match PermissionMode::parse(value) {
+                    Ok(mode) => Some(mode),
+                    Err(message) => return Err(Cow::Borrowed(message)),
+                };
+                position += 1;
+            }
+            "--sandbox-profile" => {
+                if sandbox_profile_offline {
+                    return Err(Cow::Borrowed("--sandbox-profile may be provided only once"));
+                }
+                let Some(value) = arguments.get(position).and_then(|value| value.to_str()) else {
+                    return Err(Cow::Borrowed("--sandbox-profile needs offline"));
+                };
+                if value != "offline" {
+                    return Err(Cow::Borrowed(
+                        "the only supported sandbox profile is offline",
+                    ));
+                }
+                sandbox_profile_offline = true;
+                position += 1;
+            }
+            "--goal" => {
+                if goal.is_some() {
+                    return Err(Cow::Borrowed("--goal may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed("the following argument is required: --goal"));
+                };
+                let Some(value) = value.to_str() else {
+                    return Err(Cow::Borrowed("goal must be valid UTF-8"));
+                };
+                goal = Some(value.to_owned());
+                position += 1;
+            }
+            "--max-actions" => {
+                if max_actions.is_some() {
+                    return Err(Cow::Borrowed("--max-actions may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --max-actions",
+                    ));
+                };
+                let limit = value
+                    .to_str()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|limit| *limit > 0);
+                let Some(limit) = limit else {
+                    return Err(Cow::Borrowed("action limit must be a positive integer"));
+                };
+                max_actions = Some(limit);
+                position += 1;
+            }
+            "--model" => {
+                if model.is_some() {
+                    return Err(Cow::Borrowed("--model may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed("the following argument is required: --model"));
+                };
+                let Some(value) = value.to_str() else {
+                    return Err(Cow::Borrowed("model name must be valid UTF-8"));
+                };
+                model = Some(value.to_owned());
+                position += 1;
+            }
+            "--provider" => {
+                if provider.is_some() {
+                    return Err(Cow::Borrowed("--provider may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --provider",
+                    ));
+                };
+                let Some(value) = value.to_str() else {
+                    return Err(Cow::Borrowed("provider name must be valid UTF-8"));
+                };
+                let Some(selected_provider) = parse_provider_selection(value) else {
+                    return Err(Cow::Owned(format!(
+                        "unsupported provider or invalid profile ID '{value}'"
+                    )));
+                };
+                provider = Some(selected_provider);
+                position += 1;
+            }
+            "--workspace" => {
+                if workspace.is_some() {
+                    return Err(Cow::Borrowed("--workspace may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --workspace",
+                    ));
+                };
+                workspace = Some(PathBuf::from(value.as_os_str()));
+                position += 1;
+            }
+            "--checkpoint-out" => {
+                if checkpoint_out.is_some() {
+                    return Err(Cow::Borrowed("--checkpoint-out may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --checkpoint-out",
+                    ));
+                };
+                checkpoint_out = Some(PathBuf::from(value.as_os_str()));
+                position += 1;
+            }
+            "--resume" => {
+                if resume.is_some() {
+                    return Err(Cow::Borrowed("--resume may be provided only once"));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --resume",
+                    ));
+                };
+                resume = Some(PathBuf::from(value.as_os_str()));
+                position += 1;
+            }
+            "--stream-events-jsonl" => {
+                if stream_events_jsonl {
+                    return Err(Cow::Borrowed(
+                        "--stream-events-jsonl may be provided only once",
+                    ));
+                }
+                stream_events_jsonl = true;
+            }
+            "--activity-jsonl" => {
+                if activity_jsonl {
+                    return Err(Cow::Borrowed("--activity-jsonl may be provided only once"));
+                }
+                activity_jsonl = true;
+            }
+            "--model-usage-jsonl" => {
+                if model_usage_jsonl {
+                    return Err(Cow::Borrowed(
+                        "--model-usage-jsonl may be provided only once",
+                    ));
+                }
+                model_usage_jsonl = true;
+            }
+            "--repository-context-json" => {
+                if repository_context_json.is_some() {
+                    return Err(Cow::Borrowed(
+                        "--repository-context-json may be provided only once",
+                    ));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --repository-context-json",
+                    ));
+                };
+                let Some(value) = value.to_str() else {
+                    return Err(Cow::Borrowed("repository context path must be valid UTF-8"));
+                };
+                repository_context_json = Some(PathBuf::from(value));
+                position += 1;
+            }
+            "--observation-context-budget-bytes" => {
+                if observation_context_budget_bytes.is_some() {
+                    return Err(Cow::Borrowed(
+                        "--observation-context-budget-bytes may be provided only once",
+                    ));
+                }
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --observation-context-budget-bytes",
+                    ));
+                };
+                let budget = value
+                    .to_str()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|budget| (1..=MAX_OBSERVATION_BYTES).contains(budget));
+                let Some(budget) = budget else {
+                    return Err(Cow::Borrowed("observation context budget must be an integer from 1 through 2097152 bytes"));
+                };
+                observation_context_budget_bytes = Some(budget);
+                position += 1;
+            }
+            "--verified" => {
+                if verified {
+                    return Err(Cow::Borrowed("--verified may be provided only once"));
+                }
+                verified = true;
+            }
+            "--verify-file" => {
+                let Some(value) = arguments.get(position) else {
+                    return Err(Cow::Borrowed(
+                        "the following argument is required: --verify-file",
+                    ));
+                };
+                let Some(value) = value.to_str() else {
+                    return Err(Cow::Borrowed("verification file paths must be valid UTF-8"));
+                };
+                let path = match normalize_verification_path(value) {
+                    Ok(path) => path,
+                    Err(message) => return Err(Cow::Borrowed(message)),
+                };
+                if verify_files.iter().any(|existing| existing == &path) {
+                    return Err(Cow::Borrowed(
+                        "each --verify-file path may be provided only once",
+                    ));
+                }
+                if verify_files.len() == MAX_COMPLETION_CHECKS {
+                    return Err(Cow::Borrowed(
+                        "at most 32 --verify-file paths may be provided",
+                    ));
+                }
+                verify_files.push(path);
+                position += 1;
+            }
+            "--no-config" => {
+                if no_config {
+                    return Err(Cow::Borrowed("--no-config may be provided only once"));
+                }
+                no_config = true;
+            }
+            _ => {
+                return Err(Cow::Owned(format!("unrecognized arguments: {option}")));
+            }
+        }
+    }
+    Ok(TaskArguments {
+        goal,
+        max_actions,
+        model,
+        provider,
+        requested_permission_mode,
+        sandbox_profile_offline,
+        workspace,
+        checkpoint_out,
+        resume,
+        no_config,
+        activity_jsonl,
+        stream_events_jsonl,
+        model_usage_jsonl,
+        repository_context_json,
+        observation_context_budget_bytes,
+        verified,
+        verify_files,
+    })
+}
+
 fn run_task_with_selection_loader<F>(
     arguments: &[OsString],
     input: &mut dyn Read,
@@ -225,362 +526,28 @@ where
         return Ok(0);
     }
 
-    let mut goal = None;
-    let mut max_actions = None;
-    let mut model = None;
-    let mut provider = None::<ProviderSelection>;
-    let mut requested_permission_mode = None;
-    let mut sandbox_profile_offline = false;
-    let mut workspace = None;
-    let mut checkpoint_out = None;
-    let mut resume = None;
-    let mut no_config = false;
-    let mut activity_jsonl = false;
-    let mut stream_events_jsonl = false;
-    let mut model_usage_jsonl = false;
-    let mut repository_context_json = None;
-    let mut observation_context_budget_bytes = None;
-    let mut verified = false;
-    let mut verify_files = Vec::new();
-    let mut position = 0;
-    while let Some(argument) = arguments.get(position) {
-        let Some(option) = argument.to_str() else {
-            return usage_error(error, Some("task"), "arguments must be valid UTF-8");
-        };
-        position += 1;
-        match option {
-            "--permission-mode" => {
-                if requested_permission_mode.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--permission-mode may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position).and_then(|value| value.to_str()) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--permission-mode needs ask, risk-based, or full-access",
-                    );
-                };
-                requested_permission_mode = match PermissionMode::parse(value) {
-                    Ok(mode) => Some(mode),
-                    Err(message) => return usage_error(error, Some("task"), message),
-                };
-                position += 1;
-            }
-            "--sandbox-profile" => {
-                if sandbox_profile_offline {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--sandbox-profile may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position).and_then(|value| value.to_str()) else {
-                    return usage_error(error, Some("task"), "--sandbox-profile needs offline");
-                };
-                if value != "offline" {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the only supported sandbox profile is offline",
-                    );
-                }
-                sandbox_profile_offline = true;
-                position += 1;
-            }
-            "--goal" => {
-                if goal.is_some() {
-                    return usage_error(error, Some("task"), "--goal may be provided only once");
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --goal",
-                    );
-                };
-                let Some(value) = value.to_str() else {
-                    return usage_error(error, Some("task"), "goal must be valid UTF-8");
-                };
-                goal = Some(value.to_owned());
-                position += 1;
-            }
-            "--max-actions" => {
-                if max_actions.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--max-actions may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --max-actions",
-                    );
-                };
-                let limit = value
-                    .to_str()
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|limit| *limit > 0);
-                let Some(limit) = limit else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "action limit must be a positive integer",
-                    );
-                };
-                max_actions = Some(limit);
-                position += 1;
-            }
-            "--model" => {
-                if model.is_some() {
-                    return usage_error(error, Some("task"), "--model may be provided only once");
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --model",
-                    );
-                };
-                let Some(value) = value.to_str() else {
-                    return usage_error(error, Some("task"), "model name must be valid UTF-8");
-                };
-                model = Some(value.to_owned());
-                position += 1;
-            }
-            "--provider" => {
-                if provider.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--provider may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --provider",
-                    );
-                };
-                let Some(value) = value.to_str() else {
-                    return usage_error(error, Some("task"), "provider name must be valid UTF-8");
-                };
-                let Some(selected_provider) = parse_provider_selection(value) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        &format!("unsupported provider or invalid profile ID '{value}'"),
-                    );
-                };
-                provider = Some(selected_provider);
-                position += 1;
-            }
-            "--workspace" => {
-                if workspace.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--workspace may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --workspace",
-                    );
-                };
-                workspace = Some(PathBuf::from(value.as_os_str()));
-                position += 1;
-            }
-            "--checkpoint-out" => {
-                if checkpoint_out.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--checkpoint-out may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --checkpoint-out",
-                    );
-                };
-                checkpoint_out = Some(PathBuf::from(value.as_os_str()));
-                position += 1;
-            }
-            "--resume" => {
-                if resume.is_some() {
-                    return usage_error(error, Some("task"), "--resume may be provided only once");
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --resume",
-                    );
-                };
-                resume = Some(PathBuf::from(value.as_os_str()));
-                position += 1;
-            }
-            "--stream-events-jsonl" => {
-                if stream_events_jsonl {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--stream-events-jsonl may be provided only once",
-                    );
-                }
-                stream_events_jsonl = true;
-            }
-            "--activity-jsonl" => {
-                if activity_jsonl {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--activity-jsonl may be provided only once",
-                    );
-                }
-                activity_jsonl = true;
-            }
-            "--model-usage-jsonl" => {
-                if model_usage_jsonl {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--model-usage-jsonl may be provided only once",
-                    );
-                }
-                model_usage_jsonl = true;
-            }
-            "--repository-context-json" => {
-                if repository_context_json.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--repository-context-json may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --repository-context-json",
-                    );
-                };
-                let Some(value) = value.to_str() else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "repository context path must be valid UTF-8",
-                    );
-                };
-                repository_context_json = Some(PathBuf::from(value));
-                position += 1;
-            }
-            "--observation-context-budget-bytes" => {
-                if observation_context_budget_bytes.is_some() {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--observation-context-budget-bytes may be provided only once",
-                    );
-                }
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --observation-context-budget-bytes",
-                    );
-                };
-                let budget = value
-                    .to_str()
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|budget| (1..=MAX_OBSERVATION_BYTES).contains(budget));
-                let Some(budget) = budget else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "observation context budget must be an integer from 1 through 2097152 bytes",
-                    );
-                };
-                observation_context_budget_bytes = Some(budget);
-                position += 1;
-            }
-            "--verified" => {
-                if verified {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--verified may be provided only once",
-                    );
-                }
-                verified = true;
-            }
-            "--verify-file" => {
-                let Some(value) = arguments.get(position) else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "the following argument is required: --verify-file",
-                    );
-                };
-                let Some(value) = value.to_str() else {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "verification file paths must be valid UTF-8",
-                    );
-                };
-                let path = match normalize_verification_path(value) {
-                    Ok(path) => path,
-                    Err(message) => return usage_error(error, Some("task"), message),
-                };
-                if verify_files.iter().any(|existing| existing == &path) {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "each --verify-file path may be provided only once",
-                    );
-                }
-                if verify_files.len() == MAX_COMPLETION_CHECKS {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "at most 32 --verify-file paths may be provided",
-                    );
-                }
-                verify_files.push(path);
-                position += 1;
-            }
-            "--no-config" => {
-                if no_config {
-                    return usage_error(
-                        error,
-                        Some("task"),
-                        "--no-config may be provided only once",
-                    );
-                }
-                no_config = true;
-            }
-            _ => {
-                return usage_error(
-                    error,
-                    Some("task"),
-                    &format!("unrecognized arguments: {option}"),
-                );
-            }
-        }
-    }
+    let TaskArguments {
+        goal,
+        max_actions,
+        mut model,
+        mut provider,
+        requested_permission_mode,
+        sandbox_profile_offline,
+        workspace,
+        checkpoint_out,
+        resume,
+        no_config,
+        activity_jsonl,
+        stream_events_jsonl,
+        model_usage_jsonl,
+        repository_context_json,
+        observation_context_budget_bytes,
+        verified,
+        verify_files,
+    } = match parse_task_arguments(arguments) {
+        Ok(arguments) => arguments,
+        Err(error_message) => return usage_error(error, Some("task"), &error_message),
+    };
 
     let (offline_process_configuration, offline_process_settings_path) = if sandbox_profile_offline
     {
