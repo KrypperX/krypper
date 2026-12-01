@@ -35,7 +35,7 @@ enum BenchmarkError {
     ParseResults(serde_json::Error),
     EncodeRequest(serde_json::Error),
     Support(SupportError),
-    Harness(String),
+    Harness(harness::HarnessError),
 }
 
 impl fmt::Display for BenchmarkError {
@@ -62,7 +62,7 @@ impl fmt::Display for BenchmarkError {
             Self::ParseResults(error) => write!(formatter, "parse fixture results: {error}"),
             Self::EncodeRequest(error) => write!(formatter, "encode fixture request: {error}"),
             Self::Support(error) => error.fmt(formatter),
-            Self::Harness(message) => formatter.write_str(message),
+            Self::Harness(error) => error.fmt(formatter),
         }
     }
 }
@@ -77,12 +77,12 @@ impl std::error::Error for BenchmarkError {
             | Self::WriteReport(error) => Some(error),
             Self::ParseResults(error) | Self::EncodeRequest(error) => Some(error),
             Self::Support(error) => Some(error),
+            Self::Harness(error) => Some(error),
             Self::InvalidSha
             | Self::UnresolvedSha
             | Self::NoRuns
             | Self::Usage
-            | Self::BundleMismatch
-            | Self::Harness(_) => None,
+            | Self::BundleMismatch => None,
         }
     }
 }

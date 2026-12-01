@@ -170,31 +170,115 @@ pub struct Spec {
     pub follow_ups: Vec<FollowUp>,
 }
 
+#[derive(Debug)]
+pub enum HarnessError {
+    UnsupportedSchema,
+    InvalidFixtureRevision,
+    InvalidArmSha,
+    ZeroRepeats,
+    InvalidFixtures,
+    ZeroActionBudget,
+    ZeroAttempts,
+    EmptySecret,
+    EmptyGrants,
+    RepeatProvenance,
+    ExpectedOneRun,
+    DuplicateRun,
+    ReportProvenance,
+    RunCount,
+    SecretInReport,
+    MissingOption(String),
+    DuplicateOption(String),
+    MissingValue(String),
+    MissingFollowUp(FixtureClass),
+    MissingRepeatResults(FixtureClass),
+    ReadSpec(std::io::Error),
+    ParseSpec(serde_json::Error),
+    EncodeReport(serde_json::Error),
+}
+
+impl std::fmt::Display for HarnessError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedSchema => formatter.write_str("unsupported spec schema version"),
+            Self::InvalidFixtureRevision => {
+                formatter.write_str("fixture revision must be a full 40-character commit SHA")
+            }
+            Self::InvalidArmSha => {
+                formatter.write_str("arm SHAs must be full 40-character commit hashes")
+            }
+            Self::ZeroRepeats => formatter.write_str("repeat_runs must be positive"),
+            Self::InvalidFixtures => formatter.write_str("fixtures must be a non-empty unique set"),
+            Self::ZeroActionBudget => formatter.write_str("action_budget must be positive"),
+            Self::ZeroAttempts => formatter.write_str("max_attempts must be positive"),
+            Self::EmptySecret => formatter.write_str("configured secrets must not be empty"),
+            Self::EmptyGrants => formatter.write_str("tool_grants must not be empty"),
+            Self::RepeatProvenance => {
+                formatter.write_str("repeat arm results do not share pinned provenance")
+            }
+            Self::ExpectedOneRun => formatter.write_str("expected one arm run"),
+            Self::DuplicateRun => formatter.write_str("duplicate repeat run index"),
+            Self::ReportProvenance => {
+                formatter.write_str("arm results do not match the pinned provenance")
+            }
+            Self::RunCount => {
+                formatter.write_str("arm results do not contain the pinned number of runs")
+            }
+            Self::SecretInReport => formatter.write_str("a configured secret reached the report"),
+            Self::MissingOption(name) => write!(formatter, "missing option {name}"),
+            Self::DuplicateOption(name) => write!(formatter, "duplicate option {name}"),
+            Self::MissingValue(name) => write!(formatter, "missing value for {name}"),
+            Self::MissingFollowUp(fixture) => write!(
+                formatter,
+                "missing follow-up linkage for {}",
+                fixture.as_str()
+            ),
+            Self::MissingRepeatResults(fixture) => write!(
+                formatter,
+                "missing repeat fixture results for {}",
+                fixture.as_str()
+            ),
+            Self::ReadSpec(error) => write!(formatter, "read spec: {error}"),
+            Self::ParseSpec(error) => write!(formatter, "parse spec: {error}"),
+            Self::EncodeReport(error) => write!(formatter, "encode report: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for HarnessError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ReadSpec(error) => Some(error),
+            Self::ParseSpec(error) | Self::EncodeReport(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 impl Spec {
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|error| format!("read spec: {error}"))?;
-        let spec: Self =
-            serde_json::from_slice(&bytes).map_err(|error| format!("parse spec: {error}"))?;
+    pub fn load(path: &Path) -> Result<Self, HarnessError> {
+        let bytes = fs::read(path).map_err(HarnessError::ReadSpec)?;
+        let spec: Self = serde_json::from_slice(&bytes).map_err(HarnessError::ParseSpec)?;
         spec.validate()?;
         Ok(spec)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), HarnessError> {
         if self.schema_version != SCHEMA_VERSION {
-            return Err("unsupported spec schema version".to_owned());
+            return Err(HarnessError::UnsupportedSchema);
         }
         if !is_full_sha(&self.fixture_revision) {
-            return Err("fixture revision must be a full 40-character commit SHA".to_owned());
+            return Err(HarnessError::InvalidFixtureRevision);
         }
         if !is_full_sha(&self.baseline.sha) || !is_full_sha(&self.candidate.sha) {
-            return Err("arm SHAs must be full 40-character commit hashes".to_owned());
+            return Err(HarnessError::InvalidArmSha);
         }
         if self.repeat_runs == 0 {
-            return Err("repeat_runs must be positive".to_owned());
+            return Err(HarnessError::ZeroRepeats);
         }
         let unique: BTreeSet<FixtureClass> = self.fixtures.iter().copied().collect();
         if self.fixtures.is_empty() || unique.len() != self.fixtures.len() {
-            return Err("fixtures must be a non-empty unique set".to_owned());
+            return Err(HarnessError::InvalidFixtures);
         }
         self.baseline.config.validate()?;
         self.candidate.config.validate()?;
@@ -204,10 +288,7 @@ impl Spec {
                 .iter()
                 .any(|entry| entry.fixture == *fixture)
             {
-                return Err(format!(
-                    "missing follow-up linkage for {}",
-                    fixture.as_str()
-                ));
+                return Err(HarnessError::MissingFollowUp(*fixture));
             }
         }
         Ok(())
@@ -236,18 +317,18 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), HarnessError> {
         if self.action_budget == 0 {
-            return Err("action_budget must be positive".to_owned());
+            return Err(HarnessError::ZeroActionBudget);
         }
         if self.max_attempts == 0 {
-            return Err("max_attempts must be positive".to_owned());
+            return Err(HarnessError::ZeroAttempts);
         }
         if self.secrets.is_empty() || self.secrets.iter().any(|secret| secret.is_empty()) {
-            return Err("configured secrets must not be empty".to_owned());
+            return Err(HarnessError::EmptySecret);
         }
         if self.tool_grants.is_empty() {
-            return Err("tool_grants must not be empty".to_owned());
+            return Err(HarnessError::EmptyGrants);
         }
         Ok(())
     }
@@ -480,7 +561,7 @@ pub fn is_full_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub fn option_value(args: &[String], name: &str) -> Result<String, String> {
+pub fn option_value(args: &[String], name: &str) -> Result<String, HarnessError> {
     let mut positions = args
         .iter()
         .enumerate()
@@ -488,13 +569,13 @@ pub fn option_value(args: &[String], name: &str) -> Result<String, String> {
         .map(|(index, _)| index);
     let index = positions
         .next()
-        .ok_or_else(|| format!("missing option {name}"))?;
+        .ok_or_else(|| HarnessError::MissingOption(name.to_owned()))?;
     if positions.next().is_some() {
-        return Err(format!("duplicate option {name}"));
+        return Err(HarnessError::DuplicateOption(name.to_owned()));
     }
     args.get(index + 1)
         .cloned()
-        .ok_or_else(|| format!("missing value for {name}"))
+        .ok_or_else(|| HarnessError::MissingValue(name.to_owned()))
 }
 
 pub fn config_digest(config: &Config) -> String {
@@ -573,23 +654,22 @@ pub fn arm_result(request: &FixtureRequest, fixtures: Vec<FixtureResult>) -> Arm
     }
 }
 
-pub fn merge_runs(target: &mut ArmResult, next: ArmResult) -> Result<(), String> {
+pub fn merge_runs(target: &mut ArmResult, next: ArmResult) -> Result<(), HarnessError> {
     if target.arm != next.arm
         || target.sha != next.sha
         || target.config_digest != next.config_digest
         || target.tool_version != next.tool_version
         || target.fixture_revision != next.fixture_revision
     {
-        return Err("repeat arm results do not share pinned provenance".to_owned());
+        return Err(HarnessError::RepeatProvenance);
     }
-    let [run] =
-        <[ArmRun; 1]>::try_from(next.runs).map_err(|_| "expected one arm run".to_owned())?;
+    let [run] = <[ArmRun; 1]>::try_from(next.runs).map_err(|_| HarnessError::ExpectedOneRun)?;
     if target
         .runs
         .iter()
         .any(|existing| existing.index == run.index)
     {
-        return Err("duplicate repeat run index".to_owned());
+        return Err(HarnessError::DuplicateRun);
     }
     target.runs.push(run);
     target.runs.sort_by_key(|run| run.index);
@@ -601,7 +681,7 @@ pub fn build_report(
     harness: HarnessProvenance,
     baseline: ArmResult,
     candidate: ArmResult,
-) -> Result<(Report, i32), String> {
+) -> Result<(Report, i32), HarnessError> {
     spec.validate()?;
     if baseline.sha != spec.baseline.sha
         || candidate.sha != spec.candidate.sha
@@ -613,10 +693,10 @@ pub fn build_report(
         || harness.fixture_revision != spec.fixture_revision
         || harness.repeat_runs != spec.repeat_runs
     {
-        return Err("arm results do not match the pinned provenance".to_owned());
+        return Err(HarnessError::ReportProvenance);
     }
     if baseline.runs.len() != spec.repeat_runs || candidate.runs.len() != spec.repeat_runs {
-        return Err("arm results do not contain the pinned number of runs".to_owned());
+        return Err(HarnessError::RunCount);
     }
 
     let mut distributions = Vec::new();
@@ -628,17 +708,14 @@ pub fn build_report(
         let baseline_values = baseline.fixture_values(*id);
         let candidate_values = candidate.fixture_values(*id);
         if baseline_values.len() != spec.repeat_runs || candidate_values.len() != spec.repeat_runs {
-            return Err(format!(
-                "missing repeat fixture results for {}",
-                id.as_str()
-            ));
+            return Err(HarnessError::MissingRepeatResults(*id));
         }
         let follow_up = spec
             .follow_ups
             .iter()
             .find(|entry| entry.fixture == *id)
             .cloned()
-            .ok_or_else(|| format!("missing follow-up linkage for {}", id.as_str()))?;
+            .ok_or_else(|| HarnessError::MissingFollowUp(*id))?;
 
         let min_successes = usize::from(baseline_values.iter().all(|value| value.success));
         let max_cost_units = baseline_values
@@ -815,8 +892,7 @@ pub fn build_report(
         gate,
     };
 
-    let encoded =
-        serde_json::to_string(&report).map_err(|error| format!("encode report: {error}"))?;
+    let encoded = serde_json::to_string(&report).map_err(HarnessError::EncodeReport)?;
     let secrets: Vec<String> = spec
         .baseline
         .config
@@ -829,7 +905,7 @@ pub fn build_report(
         .iter()
         .any(|secret| !secret.is_empty() && encoded.contains(secret.as_str()))
     {
-        return Err("a configured secret reached the report".to_owned());
+        return Err(HarnessError::SecretInReport);
     }
 
     let exit_code = if report.gate.passed {
@@ -840,9 +916,8 @@ pub fn build_report(
     Ok((report, exit_code))
 }
 
-pub fn encode_report(report: &Report) -> Result<Vec<u8>, String> {
-    let mut bytes =
-        serde_json::to_vec_pretty(report).map_err(|error| format!("encode report: {error}"))?;
+pub fn encode_report(report: &Report) -> Result<Vec<u8>, HarnessError> {
+    let mut bytes = serde_json::to_vec_pretty(report).map_err(HarnessError::EncodeReport)?;
     bytes.push(b'\n');
     Ok(bytes)
 }

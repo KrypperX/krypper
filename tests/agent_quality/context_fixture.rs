@@ -16,7 +16,10 @@ const FIXED_LINE: &str = "fn value() -> usize { 2 }";
 const GOAL: &str = "Locate value in src/parser.rs";
 
 pub fn run(request: &FixtureRequest) -> Result<Vec<FixtureResult>, String> {
-    request.config.validate()?;
+    request
+        .config
+        .validate()
+        .map_err(|error| error.to_string())?;
     for class in &request.fixtures {
         if *class != FixtureClass::BugFix {
             return Err(format!(
