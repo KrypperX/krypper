@@ -235,7 +235,8 @@ pub(super) fn save_provider_profiles(
 ) -> Result<(), String> {
     validate_profiles(profiles).map_err(str::to_owned)?;
     if profiles.is_empty() {
-        return remove_file_if_present(path, "provider profiles");
+        return remove_file_if_present(path, "provider profiles")
+            .map_err(|error| error.to_string());
     }
     let mut profiles = profiles.to_vec();
     profiles.sort_by(|left, right| left.id.cmp(&right.id));

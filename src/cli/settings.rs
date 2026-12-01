@@ -1244,20 +1244,51 @@ fn remove_credentials(path: &Path) -> Result<(), CredentialStoreError> {
     }
 }
 
-pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), String> {
-    remove_credentials(&paths.credentials).map_err(|error| error.to_string())?;
-    remove_file_if_present(&paths.provider_profiles, "provider profiles")?;
-    remove_file_if_present(&paths.model_evidence, "provider evidence")?;
-    remove_file_if_present(&paths.model_evidence_key, "provider evidence key")?;
-    remove_file_if_present(&paths.offline_process, "offline process settings")?;
-    remove_file_if_present(&paths.permission_mode, "permission settings")?;
-    remove_file_if_present(
-        &paths.model.with_file_name("model-catalog-cache.json"),
-        "model catalog cache",
-    )?;
+#[derive(Debug)]
+pub(super) enum SettingsResetError {
+    Credentials(CredentialStoreError),
+    File(SettingsFileRemovalError),
+    RoutingState(super::task_routing_state::TaskRoutingStateError),
+}
+
+impl fmt::Display for SettingsResetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Credentials(cause) => fmt::Display::fmt(cause, formatter),
+            Self::File(cause) => fmt::Display::fmt(cause, formatter),
+            Self::RoutingState(cause) => fmt::Display::fmt(cause, formatter),
+        }
+    }
+}
+
+impl std::error::Error for SettingsResetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Credentials(cause) => Some(cause),
+            Self::File(cause) => Some(cause),
+            Self::RoutingState(cause) => Some(cause),
+        }
+    }
+}
+
+pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
+    remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials)?;
+    for (path, description) in [
+        (paths.provider_profiles.as_path(), "provider profiles"),
+        (&paths.model_evidence, "provider evidence"),
+        (&paths.model_evidence_key, "provider evidence key"),
+        (&paths.offline_process, "offline process settings"),
+        (&paths.permission_mode, "permission settings"),
+        (
+            &paths.model.with_file_name("model-catalog-cache.json"),
+            "model catalog cache",
+        ),
+    ] {
+        remove_file_if_present(path, description).map_err(SettingsResetError::File)?;
+    }
     super::task_routing_state::remove_task_routing_states(paths)
-        .map_err(|error| error.to_string())?;
-    remove_file_if_present(&paths.model, "model configuration")
+        .map_err(SettingsResetError::RoutingState)?;
+    remove_file_if_present(&paths.model, "model configuration").map_err(SettingsResetError::File)
 }
 
 fn credential_file_or_journal_exists(path: &Path) -> Result<bool, CredentialStoreError> {
@@ -1722,20 +1753,44 @@ fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), id))
 }
 
-pub(super) fn remove_file_if_present(path: &Path, description: &str) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(cause) => Err(file_error(
-            &format!("cannot remove {description}"),
-            path,
-            cause,
-        )),
+#[derive(Debug)]
+pub(super) struct SettingsFileRemovalError {
+    description: &'static str,
+    path: PathBuf,
+    cause: io::Error,
+}
+
+impl fmt::Display for SettingsFileRemovalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "cannot remove {} '{}': {}",
+            self.description,
+            self.path.display(),
+            self.cause.kind()
+        )
     }
 }
 
-fn file_error(action: &str, path: &Path, cause: io::Error) -> String {
-    format!("{action} '{}': {}", path.display(), cause.kind())
+impl std::error::Error for SettingsFileRemovalError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+pub(super) fn remove_file_if_present(
+    path: &Path,
+    description: &'static str,
+) -> Result<(), SettingsFileRemovalError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(cause) => Err(SettingsFileRemovalError {
+            description,
+            path: path.to_owned(),
+            cause,
+        }),
+    }
 }
 
 pub(super) fn ensure_private_permissions(
@@ -2118,8 +2173,9 @@ mod tests {
         let expected_kind = fs::remove_file(&blocked_state).unwrap_err().kind();
 
         let error = remove_settings(&paths).unwrap_err();
+        assert!(matches!(error, SettingsResetError::RoutingState(_)));
         assert_eq!(
-            error,
+            error.to_string(),
             format!(
                 "cannot remove task routing state '{}': {expected_kind}",
                 blocked_state.display()
@@ -2128,6 +2184,14 @@ mod tests {
         assert!(!paths.provider_profiles.exists());
         assert!(paths.model.exists());
         assert!(blocked_state.is_dir());
+        fs::create_dir(&paths.provider_profiles).unwrap();
+        let error = remove_settings(&paths).unwrap_err();
+        let SettingsResetError::File(cause) = error else {
+            panic!("expected provider profile removal failure");
+        };
+        assert_eq!(cause.path, paths.provider_profiles);
+        assert!(std::error::Error::source(&cause).unwrap().is::<io::Error>());
+        assert!(paths.model.exists());
     }
 
     #[test]
