@@ -257,6 +257,20 @@ fn permission_mode_is_per_user_and_defaults_to_ask() {
 }
 
 #[test]
+fn permission_mode_settings_accept_a_valid_file_at_the_size_limit() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let mut contents = b"risk-based".to_vec();
+    contents.resize(MAX_PERMISSION_MODE_BYTES as usize, b' ');
+    write_private_file(&path, &contents, "permission settings").unwrap();
+
+    assert_eq!(
+        load_permission_mode(&path).unwrap(),
+        PermissionMode::RiskBased
+    );
+}
+
+#[test]
 fn permission_mode_settings_reject_oversized_files() {
     let directory = TempDir::new();
     let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
