@@ -1407,3 +1407,25 @@ fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
         assert!(error.ends_with(&format!("krypper task: error: {message}\n")));
     }
 }
+
+#[test]
+fn task_session_setup_reports_a_missing_checkpoint_as_usage_error() {
+    let fixture = TempWorkspace::new();
+    let path = fixture.path().join("missing.checkpoint");
+    let args = [
+        OsString::from("--resume"),
+        path.as_os_str().to_owned(),
+        OsString::from("--max-actions"),
+        OsString::from("1"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--no-config"),
+    ];
+    let (code, output, error) = run(&args, "", SocketAddr::from(([127, 0, 0, 1], 0)));
+    assert_eq!(code, 2, "{error}");
+    assert!(output.is_empty());
+    assert!(error.contains(&format!(
+        "krypper task: error: cannot read checkpoint '{}': ",
+        path.display()
+    )));
+}
