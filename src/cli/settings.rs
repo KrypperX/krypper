@@ -45,7 +45,7 @@ pub(super) enum CredentialStoreError {
         path: PathBuf,
         kind: io::ErrorKind,
     },
-    Permissions(String),
+    Permissions(PrivatePermissionsError),
     NotRegularFile(PathBuf),
     TooLarge(PathBuf),
     InvalidJson(PathBuf),
@@ -170,7 +170,7 @@ impl fmt::Display for CredentialStoreError {
                     path.display()
                 )
             }
-            Self::Permissions(message) => formatter.write_str(message),
+            Self::Permissions(error) => fmt::Display::fmt(error, formatter),
             Self::NotRegularFile(path) => write!(
                 formatter,
                 "credential store '{}' is not a regular file",
@@ -240,6 +240,7 @@ impl std::error::Error for CredentialStoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::JournalWrite(_, cause) => Some(cause),
+            Self::Permissions(cause) => Some(cause),
             _ => None,
         }
     }
@@ -403,8 +404,7 @@ impl CredentialFileLock {
             .ok_or_else(|| CredentialStoreError::InvalidValue(path.to_owned()))?;
         create_private_directory(parent)
             .map_err(|cause| CredentialStoreError::io(SettingsIoAction::Inspect, parent, cause))?;
-        set_private_directory_permissions(parent)
-            .map_err(|error| CredentialStoreError::Permissions(error.to_string()))?;
+        set_private_directory_permissions(parent).map_err(CredentialStoreError::Permissions)?;
         let lock_path = path.with_file_name(CREDENTIAL_LOCK_FILE);
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
@@ -424,8 +424,12 @@ impl CredentialFileLock {
         if !metadata.is_file() {
             return Err(CredentialStoreError::NotRegularFile(lock_path));
         }
-        ensure_private_permissions(&lock_path, &metadata, "credential transaction lock")
-            .map_err(CredentialStoreError::Permissions)?;
+        ensure_private_permissions_with_source(
+            &lock_path,
+            &metadata,
+            "credential transaction lock",
+        )
+        .map_err(CredentialStoreError::Permissions)?;
         FileExt::lock_exclusive(&file).map_err(|cause| {
             CredentialStoreError::io(SettingsIoAction::Inspect, &lock_path, cause)
         })?;
@@ -1342,7 +1346,7 @@ fn read_private_bytes(
     if !opened_metadata.is_file() {
         return Err(CredentialStoreError::NotRegularFile(path.to_owned()));
     }
-    ensure_private_permissions(path, &opened_metadata, "credential store")
+    ensure_private_permissions_with_source(path, &opened_metadata, "credential store")
         .map_err(CredentialStoreError::Permissions)?;
     let mut bytes = Vec::new();
     file.take(maximum_bytes + 1)
@@ -1787,15 +1791,6 @@ pub(super) fn remove_file_if_present(
     }
 }
 
-pub(super) fn ensure_private_permissions(
-    path: &Path,
-    metadata: &fs::Metadata,
-    description: &str,
-) -> Result<(), String> {
-    ensure_private_permissions_with_source(path, metadata, description)
-        .map_err(|error| error.to_string())
-}
-
 pub(super) fn ensure_private_permissions_with_source(
     path: &Path,
     metadata: &fs::Metadata,
@@ -1804,8 +1799,7 @@ pub(super) fn ensure_private_permissions_with_source(
     #[cfg(unix)]
     {
         let current_uid = current_user_id();
-        ensure_private_metadata_for_user(path, metadata, current_uid, description)
-            .map_err(PrivatePermissionsError::Message)?;
+        ensure_private_metadata_for_user(path, metadata, current_uid, description)?;
         if let Some(parent) = path.parent() {
             let parent_directory = open_private_directory(parent).map_err(|cause| {
                 PrivatePermissionsError::io(
@@ -1832,8 +1826,7 @@ pub(super) fn ensure_private_permissions_with_source(
                 &parent_metadata,
                 current_uid,
                 "user configuration directory",
-            )
-            .map_err(PrivatePermissionsError::Message)?;
+            )?;
         }
     }
     #[cfg(not(unix))]
@@ -1847,21 +1840,21 @@ fn ensure_private_metadata_for_user(
     metadata: &fs::Metadata,
     expected_uid: u32,
     description: &str,
-) -> Result<(), String> {
+) -> Result<(), PrivatePermissionsError> {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
 
     if metadata.uid() != expected_uid {
-        return Err(format!(
+        return Err(PrivatePermissionsError::Message(format!(
             "{description} '{}' is not owned by the current user",
             path.display()
-        ));
+        )));
     }
     if metadata.permissions().mode() & 0o077 != 0 {
-        return Err(format!(
+        return Err(PrivatePermissionsError::Message(format!(
             "{description} '{}' is accessible by other users; restrict its permissions or run `krypper setup --reset`",
             path.display()
-        ));
+        )));
     }
     Ok(())
 }
@@ -2954,7 +2947,7 @@ mod tests {
             ensure_private_metadata_for_user(&path, &metadata, another_uid, "credential store")
                 .unwrap_err();
 
-        assert!(error.contains("not owned by the current user"));
+        assert!(error.to_string().contains("not owned by the current user"));
     }
 
     #[cfg(unix)]
@@ -2995,6 +2988,9 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("opened credential file with unsafe permissions must be rejected"),
         };
+        assert!(std::error::Error::source(&error)
+            .unwrap()
+            .is::<PrivatePermissionsError>());
         assert!(error.to_string().contains("accessible by other users"));
     }
 
