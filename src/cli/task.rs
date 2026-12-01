@@ -179,6 +179,9 @@ where
         ..
     } = resolved;
 
+    #[cfg(not(target_os = "linux"))]
+    let _ = &offline_process_settings_path;
+
     if let Some(path) = checkpoint_out.as_deref() {
         if let Err(cause) = validate_checkpoint_output_path(path) {
             return usage_error(
