@@ -875,7 +875,7 @@ where
     let PreparedTaskSession {
         mut session,
         task_id,
-        mut turn_id,
+        turn_id,
         goal,
     } = match prepare_task_session(goal, workspace.as_deref(), resume.as_deref()) {
         Ok(prepared) => prepared,
@@ -1010,19 +1010,7 @@ where
             }
         }
     }
-    let mut reader = BufReader::new(input);
-    let mut line = Vec::new();
-    let mut observation_number = 0;
-    let mut decisions = 0;
-    let mut stream_error = None;
-    let mut actions_taken = 0;
-    let mut turn_results = Vec::new();
-    let mut verified_report = None;
-    let mut correction_used = false;
-    let mut paused_checkpoint = None;
-    // The emitter's sequence is scoped to this CLI invocation, not TaskSession history.
-    let mut stream_event_sequence = 1_u64;
-    let mut last_stream_positions = Vec::new();
+    let reader = BufReader::new(input);
     let mut offline_terminal = if offline_process_configuration.is_some() {
         OpenOptions::new()
             .read(true)
@@ -1065,9 +1053,138 @@ where
             "Full Access: confirmed for this task; direct host processes run without Krypper sandbox, workspace boundary, or egress restriction"
         )?;
     }
-    let mut last_reported_selection = automatic_resolution
-        .as_ref()
-        .map(|resolution| resolution.selection.clone());
+    let TaskTurnRun {
+        turn_id,
+        turn_results,
+        verified_report,
+        paused_checkpoint,
+        actions_taken,
+    } = run_task_turns(
+        &mut session,
+        reader,
+        output,
+        error,
+        &mut permission_gate,
+        TaskTurnOptions {
+            task_id,
+            goal: &goal,
+            max_actions,
+            verified,
+            verify_files: &verify_files,
+            checkpoint_out: checkpoint_out.as_deref(),
+            activity_jsonl,
+            stream_events_jsonl,
+            model_usage_jsonl,
+        },
+        TaskTurnSources {
+            turn_id,
+            model_source: &mut model_source,
+            task_decision_source: &mut task_decision_source,
+            task_cancellation: task_cancellation.as_deref(),
+            initial_selection: automatic_resolution
+                .as_ref()
+                .map(|resolution| resolution.selection.clone()),
+        },
+    )?;
+
+    let task_state = write_task_report(
+        output,
+        &session,
+        task_id,
+        turn_id,
+        TaskReport {
+            turn_results: &turn_results,
+            paused_checkpoint: paused_checkpoint.as_deref(),
+            verified_report: verified_report.as_ref(),
+            actions_taken,
+            max_actions,
+        },
+    )?;
+    let succeeded = task_state == TaskState::Succeeded;
+    let cancelled = task_state == TaskState::Cancelled;
+
+    if fallback_task_id.is_some() && task_state != TaskState::Running {
+        if let Some(paths) = user_settings_paths() {
+            remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
+        }
+    }
+
+    Ok(if succeeded || paused_checkpoint.is_some() {
+        0
+    } else if cancelled {
+        130
+    } else {
+        1
+    })
+}
+
+struct TaskTurnOptions<'a> {
+    task_id: uuid::Uuid,
+    goal: &'a str,
+    max_actions: usize,
+    verified: bool,
+    verify_files: &'a [PathBuf],
+    checkpoint_out: Option<&'a Path>,
+    activity_jsonl: bool,
+    stream_events_jsonl: bool,
+    model_usage_jsonl: bool,
+}
+
+struct TaskTurnSources<'a> {
+    turn_id: uuid::Uuid,
+    model_source: &'a mut Option<ModelDecisionSource>,
+    task_decision_source: &'a mut Option<TaskDecisionSource>,
+    task_cancellation: Option<&'a AtomicBool>,
+    initial_selection: Option<crate::routing::RoutingSelection>,
+}
+
+struct TaskTurnRun {
+    turn_id: uuid::Uuid,
+    turn_results: Vec<GoalTurnResult>,
+    verified_report: Option<VerifiedTaskReport>,
+    paused_checkpoint: Option<PathBuf>,
+    actions_taken: usize,
+}
+
+fn run_task_turns(
+    session: &mut TaskSession,
+    mut reader: BufReader<&mut dyn Read>,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+    permission_gate: &mut ActionPermissionGate<'_>,
+    options: TaskTurnOptions<'_>,
+    sources: TaskTurnSources<'_>,
+) -> io::Result<TaskTurnRun> {
+    let TaskTurnOptions {
+        task_id,
+        goal,
+        max_actions,
+        verified,
+        verify_files,
+        checkpoint_out,
+        activity_jsonl,
+        stream_events_jsonl,
+        model_usage_jsonl,
+    } = options;
+    let TaskTurnSources {
+        mut turn_id,
+        model_source,
+        task_decision_source,
+        task_cancellation,
+        initial_selection: mut last_reported_selection,
+    } = sources;
+    let mut line = Vec::new();
+    let mut observation_number = 0;
+    let mut decisions = 0;
+    let mut stream_error = None;
+    let mut actions_taken = 0;
+    let mut turn_results = Vec::new();
+    let mut verified_report = None;
+    let mut correction_used = false;
+    let mut paused_checkpoint = None;
+    // The emitter's sequence is scoped to this CLI invocation, not TaskSession history.
+    let mut stream_event_sequence = 1_u64;
+    let mut last_stream_positions = Vec::new();
     loop {
         let mut displayed_observations = 0;
         let (result, stop_reason, reconcile_after_run, iteration_actions) = if verified {
@@ -1085,17 +1202,17 @@ where
                 error,
             };
             let mut batch = run_verified_turn(
-                &mut session,
+                session,
                 task_id,
                 turn_id,
-                &goal,
+                goal,
                 max_actions - actions_taken,
-                &verify_files,
+                verify_files,
                 !correction_used,
                 checkpoint_out.is_some(),
                 source,
                 &mut control,
-                &mut permission_gate,
+                permission_gate,
             )?;
             correction_used |= batch.correction_attempted;
             let stop_reason = batch.stop_reason;
@@ -1154,7 +1271,6 @@ where
                         }
 
                         if task_cancellation
-                            .as_ref()
                             .is_some_and(|cancellation| cancellation.load(Ordering::SeqCst))
                         {
                             return WorkspaceAction::Cancel;
@@ -1178,7 +1294,6 @@ where
                                 project_guidance,
                             );
                             if task_cancellation
-                                .as_ref()
                                 .is_some_and(|cancellation| cancellation.load(Ordering::SeqCst))
                             {
                                 return WorkspaceAction::Cancel;
@@ -1288,13 +1403,13 @@ where
                     },
                 };
                 run_goal_turn_with_budget_and_permission_gate(
-                    &mut session,
+                    session,
                     task_id,
                     turn_id,
-                    &goal,
+                    goal,
                     max_actions - actions_taken,
                     &mut decision_source,
-                    &mut permission_gate,
+                    permission_gate,
                 )
                 .map_err(io::Error::other)?
             };
@@ -1312,15 +1427,15 @@ where
                         .map_err(io::Error::other)?;
                 }
             }
-            reconcile_task_state(&mut session, task_id, stop_reason)?;
+            reconcile_task_state(session, task_id, stop_reason)?;
         }
         if activity_jsonl {
-            crate::streaming::write_activity_positions(&session, error)?;
+            crate::streaming::write_activity_positions(session, error)?;
         }
         if stream_events_jsonl {
             // Reuse the authoritative metadata-only snapshot. Do not project
             // raw model deltas, tool arguments, or workspace observations.
-            let positions = crate::streaming::snapshot_positions(&session);
+            let positions = crate::streaming::snapshot_positions(session);
             for position in &positions {
                 if last_stream_positions
                     .iter()
@@ -1357,12 +1472,7 @@ where
         }
         turn_results.push(result);
 
-        match advance_task_turn(
-            &mut session,
-            task_id,
-            stop_reason,
-            checkpoint_out.as_deref(),
-        )? {
+        match advance_task_turn(session, task_id, stop_reason, checkpoint_out)? {
             TaskTurnProgress::Next(next_turn_id) => turn_id = next_turn_id,
             TaskTurnProgress::Paused(path) => {
                 paused_checkpoint = Some(path);
@@ -1372,34 +1482,12 @@ where
         }
     }
 
-    let task_state = write_task_report(
-        output,
-        &session,
-        task_id,
+    Ok(TaskTurnRun {
         turn_id,
-        TaskReport {
-            turn_results: &turn_results,
-            paused_checkpoint: paused_checkpoint.as_deref(),
-            verified_report: verified_report.as_ref(),
-            actions_taken,
-            max_actions,
-        },
-    )?;
-    let succeeded = task_state == TaskState::Succeeded;
-    let cancelled = task_state == TaskState::Cancelled;
-
-    if fallback_task_id.is_some() && task_state != TaskState::Running {
-        if let Some(paths) = user_settings_paths() {
-            remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
-        }
-    }
-
-    Ok(if succeeded || paused_checkpoint.is_some() {
-        0
-    } else if cancelled {
-        130
-    } else {
-        1
+        turn_results,
+        verified_report,
+        paused_checkpoint,
+        actions_taken,
     })
 }
 
