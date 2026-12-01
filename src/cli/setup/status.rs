@@ -1,6 +1,6 @@
 use super::super::config::{ModelDefaults, RoutingMode};
 use super::super::model_catalog::{cache_path_for_user_settings, load_catalog, CatalogOrigin};
-use super::super::model_routing::ModelRoutingService;
+use super::super::model_routing::{ModelRoutingError, ModelRoutingService};
 use super::super::provider_profiles::load_provider_profiles;
 #[cfg(target_os = "linux")]
 use super::super::settings::load_offline_process_configuration;
@@ -82,9 +82,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
             return Ok(2);
         }
     };
-    let route: Option<
-        Result<crate::routing::RoutingSelection, super::model_routing::ModelRoutingError>,
-    > = defaults
+    let route: Option<Result<crate::routing::RoutingSelection, ModelRoutingError>> = defaults
         .as_ref()
         .map(|defaults| model_routing.configured_route(defaults));
 
