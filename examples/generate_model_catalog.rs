@@ -71,8 +71,8 @@ fn valid_upstream_revision(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn pretty_json(value: &impl Serialize) -> Result<Vec<u8>, String> {
-    let mut output = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+fn pretty_json(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
+    let mut output = serde_json::to_vec_pretty(value)?;
     output.push(b'\n');
     Ok(output)
 }
@@ -242,12 +242,86 @@ fn normalize(raw: &Value) -> Result<Vec<ModelRecord>, String> {
     Ok(records_from_contribution(contribution))
 }
 
-fn generate_from_upstream(source: &[u8], metadata: &mut Value) -> Result<Vec<u8>, String> {
+#[derive(Debug)]
+enum CatalogValidationError {
+    Json(serde_json::Error),
+    Upstream(krypper::catalog_sources::CatalogError),
+    MetadataNotObject,
+    MissingUpstreamHash,
+    InvalidUpstreamHash,
+    MissingTrustedHash,
+    InvalidTrustedHash,
+    MissingSnapshotHash,
+    SnapshotHashMismatch,
+    GeneratorVersionMismatch,
+    TerminalControls,
+    NonCanonicalSnapshot,
+    ProviderCountMismatch,
+    ModelCountMismatch,
+    UnsortedModels,
+    RuntimeCountMismatch,
+    RuntimeMismatch,
+    MissingRevision,
+    InvalidRevision,
+    MissingSourceHash,
+    TrustedSourceMismatch,
+    RegeneratedMetadataMismatch,
+    RegeneratedSnapshotMismatch,
+}
+
+impl std::fmt::Display for CatalogValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Json(cause) => return std::fmt::Display::fmt(cause, formatter),
+            Self::Upstream(cause) => return std::fmt::Display::fmt(cause, formatter),
+            Self::MetadataNotObject => "metadata root must be an object",
+            Self::MissingUpstreamHash => "missing upstream sha256",
+            Self::InvalidUpstreamHash => "Invalid upstream SHA-256",
+            Self::MissingTrustedHash => "missing trusted upstream input sha256",
+            Self::InvalidTrustedHash => "Invalid trusted upstream input SHA-256",
+            Self::MissingSnapshotHash => "missing snapshot_sha256",
+            Self::SnapshotHashMismatch => "Slim snapshot SHA-256 mismatch",
+            Self::GeneratorVersionMismatch => "Snapshot generator version mismatch",
+            Self::TerminalControls => "Snapshot contains terminal control characters",
+            Self::NonCanonicalSnapshot => "Snapshot is not a canonical slim artifact",
+            Self::ProviderCountMismatch => "Snapshot provider count mismatch",
+            Self::ModelCountMismatch => "Snapshot model count mismatch",
+            Self::UnsortedModels => "Snapshot models are not sorted",
+            Self::RuntimeCountMismatch => "Catalog record count differs from the Rust runtime",
+            Self::RuntimeMismatch => "Catalog differs from the Rust runtime",
+            Self::MissingRevision => "missing upstream revision",
+            Self::InvalidRevision => "Invalid upstream revision",
+            Self::MissingSourceHash => "missing upstream sha256",
+            Self::TrustedSourceMismatch => "Trusted upstream input SHA-256 mismatch",
+            Self::RegeneratedMetadataMismatch => {
+                "Catalog metadata differs from trusted upstream input"
+            }
+            Self::RegeneratedSnapshotMismatch => {
+                "Runtime snapshot differs from trusted upstream input"
+            }
+        })
+    }
+}
+
+impl std::error::Error for CatalogValidationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Json(cause) => Some(cause),
+            Self::Upstream(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+fn generate_from_upstream(
+    source: &[u8],
+    metadata: &mut Value,
+) -> Result<Vec<u8>, CatalogValidationError> {
     let contribution = ModelsDevSource
         .parse(source, 0)
-        .map_err(|error| error.to_string())?;
+        .map_err(CatalogValidationError::Upstream)?;
     let records = records_from_contribution(contribution);
-    let snapshot = pretty_json(&records)?;
+    let snapshot = pretty_json(&records).map_err(CatalogValidationError::Json)?;
     let providers = records
         .iter()
         .map(|record| record.provider.as_str())
@@ -256,7 +330,7 @@ fn generate_from_upstream(source: &[u8], metadata: &mut Value) -> Result<Vec<u8>
 
     let fields = metadata
         .as_object_mut()
-        .ok_or("metadata root must be an object")?;
+        .ok_or(CatalogValidationError::MetadataNotObject)?;
     let input_hash = sha256(source);
     if fields.get("trusted_input_sha256").and_then(Value::as_str) != Some(input_hash.as_str()) {
         fields.remove("upstream_revision");
@@ -272,44 +346,47 @@ fn generate_from_upstream(source: &[u8], metadata: &mut Value) -> Result<Vec<u8>
     Ok(snapshot)
 }
 
-fn validate_slim_snapshot(source: &[u8], metadata: &Value) -> Result<Vec<ModelRecord>, String> {
+fn validate_slim_snapshot(
+    source: &[u8],
+    metadata: &Value,
+) -> Result<Vec<ModelRecord>, CatalogValidationError> {
     let upstream_hash = metadata
         .get("sha256")
         .and_then(Value::as_str)
-        .ok_or("missing upstream sha256")?;
+        .ok_or(CatalogValidationError::MissingUpstreamHash)?;
     if !valid_sha256(upstream_hash) {
-        return Err("Invalid upstream SHA-256".into());
+        return Err(CatalogValidationError::InvalidUpstreamHash);
     }
     let trusted_input_hash = metadata
         .get("trusted_input_sha256")
         .and_then(Value::as_str)
-        .ok_or("missing trusted upstream input sha256")?;
+        .ok_or(CatalogValidationError::MissingTrustedHash)?;
     if !valid_sha256(trusted_input_hash) {
-        return Err("Invalid trusted upstream input SHA-256".into());
+        return Err(CatalogValidationError::InvalidTrustedHash);
     }
     let expected_hash = metadata
         .get("snapshot_sha256")
         .and_then(Value::as_str)
-        .ok_or("missing snapshot_sha256")?;
+        .ok_or(CatalogValidationError::MissingSnapshotHash)?;
     if sha256(source) != expected_hash {
-        return Err("Slim snapshot SHA-256 mismatch".into());
+        return Err(CatalogValidationError::SnapshotHashMismatch);
     }
     if metadata.get("generator_version").and_then(Value::as_str) != Some(GENERATOR_VERSION) {
-        return Err("Snapshot generator version mismatch".into());
+        return Err(CatalogValidationError::GeneratorVersionMismatch);
     }
 
     let records: Vec<ModelRecord> =
-        serde_json::from_slice(source).map_err(|error| error.to_string())?;
+        serde_json::from_slice(source).map_err(CatalogValidationError::Json)?;
     if records.iter().any(|record| {
         has_terminal_controls(&record.provider)
             || has_terminal_controls(&record.id)
             || has_terminal_controls(&record.name)
             || record.status.as_deref().is_some_and(has_terminal_controls)
     }) {
-        return Err("Snapshot contains terminal control characters".into());
+        return Err(CatalogValidationError::TerminalControls);
     }
-    if pretty_json(&records)? != source {
-        return Err("Snapshot is not a canonical slim artifact".into());
+    if pretty_json(&records).map_err(CatalogValidationError::Json)? != source {
+        return Err(CatalogValidationError::NonCanonicalSnapshot);
     }
     let providers = records
         .iter()
@@ -317,24 +394,24 @@ fn validate_slim_snapshot(source: &[u8], metadata: &Value) -> Result<Vec<ModelRe
         .collect::<BTreeSet<_>>()
         .len() as u64;
     if metadata.get("provider_count").and_then(Value::as_u64) != Some(providers) {
-        return Err("Snapshot provider count mismatch".into());
+        return Err(CatalogValidationError::ProviderCountMismatch);
     }
     if metadata.get("model_count").and_then(Value::as_u64) != Some(records.len() as u64) {
-        return Err("Snapshot model count mismatch".into());
+        return Err(CatalogValidationError::ModelCountMismatch);
     }
     if records
         .windows(2)
         .any(|pair| (&pair[0].provider, &pair[0].id) > (&pair[1].provider, &pair[1].id))
     {
-        return Err("Snapshot models are not sorted".into());
+        return Err(CatalogValidationError::UnsortedModels);
     }
     Ok(records)
 }
 
-fn verify_runtime(records: &[ModelRecord]) -> Result<(), String> {
-    let runtime = krypper::catalog_data::models().map_err(|error| error.to_string())?;
+fn verify_runtime(records: &[ModelRecord]) -> Result<(), CatalogValidationError> {
+    let runtime = krypper::catalog_data::models().map_err(CatalogValidationError::Json)?;
     if records.len() != runtime.len() {
-        return Err("Catalog record count differs from the Rust runtime".into());
+        return Err(CatalogValidationError::RuntimeCountMismatch);
     }
     for (record, model) in records.iter().zip(runtime.iter()) {
         if record.provider != model.provider
@@ -347,7 +424,7 @@ fn verify_runtime(records: &[ModelRecord]) -> Result<(), String> {
             || record.modalities != model.modalities
             || record.status != model.status
         {
-            return Err("Catalog differs from the Rust runtime".into());
+            return Err(CatalogValidationError::RuntimeMismatch);
         }
     }
     Ok(())
@@ -357,28 +434,28 @@ fn verify_trusted_upstream(
     source: &[u8],
     snapshot: &[u8],
     metadata: &Value,
-) -> Result<Vec<ModelRecord>, String> {
+) -> Result<Vec<ModelRecord>, CatalogValidationError> {
     let upstream_revision = metadata
         .get("upstream_revision")
         .and_then(Value::as_str)
-        .ok_or("missing upstream revision")?;
+        .ok_or(CatalogValidationError::MissingRevision)?;
     if !valid_upstream_revision(upstream_revision) {
-        return Err("Invalid upstream revision".into());
+        return Err(CatalogValidationError::InvalidRevision);
     }
     let expected_source_hash = metadata
         .get("trusted_input_sha256")
         .and_then(Value::as_str)
-        .ok_or("missing upstream sha256")?;
+        .ok_or(CatalogValidationError::MissingSourceHash)?;
     if sha256(source) != expected_source_hash {
-        return Err("Trusted upstream input SHA-256 mismatch".into());
+        return Err(CatalogValidationError::TrustedSourceMismatch);
     }
     let mut regenerated_metadata = metadata.clone();
     let regenerated_snapshot = generate_from_upstream(source, &mut regenerated_metadata)?;
     if regenerated_metadata != *metadata {
-        return Err("Catalog metadata differs from trusted upstream input".into());
+        return Err(CatalogValidationError::RegeneratedMetadataMismatch);
     }
     if regenerated_snapshot != snapshot {
-        return Err("Runtime snapshot differs from trusted upstream input".into());
+        return Err(CatalogValidationError::RegeneratedSnapshotMismatch);
     }
     validate_slim_snapshot(snapshot, metadata)
 }
@@ -415,8 +492,9 @@ fn run() -> Result<(), String> {
                 return Err("input is the slim snapshot; provide original upstream bytes".into());
             }
             metadata["sha256"] = Value::String(source_hash);
-            let snapshot = generate_from_upstream(&source, &mut metadata)?;
-            let metadata_bytes = pretty_json(&metadata)?;
+            let snapshot = generate_from_upstream(&source, &mut metadata)
+                .map_err(|error| error.to_string())?;
+            let metadata_bytes = pretty_json(&metadata).map_err(|error| error.to_string())?;
             write_catalog_files_atomically(
                 &snapshot_path,
                 &snapshot,
@@ -428,19 +506,20 @@ fn run() -> Result<(), String> {
         }
 
         let checked_snapshot = fs::read(&snapshot_path).map_err(|error| error.to_string())?;
-        let records = verify_trusted_upstream(&source, &checked_snapshot, &metadata)?;
-        verify_runtime(&records)?;
+        let records = verify_trusted_upstream(&source, &checked_snapshot, &metadata)
+            .map_err(|error| error.to_string())?;
+        verify_runtime(&records).map_err(|error| error.to_string())?;
         println!("Verified trusted upstream input and runtime catalog parity");
         return Ok(());
     }
 
     let source = fs::read(&snapshot_path).map_err(|error| error.to_string())?;
-    let records = validate_slim_snapshot(&source, &metadata)?;
+    let records = validate_slim_snapshot(&source, &metadata).map_err(|error| error.to_string())?;
     if mode.0 == "check" {
-        verify_runtime(&records)?;
+        verify_runtime(&records).map_err(|error| error.to_string())?;
         println!("Verified {} catalog records", records.len());
     } else {
-        let runtime_snapshot = pretty_json(&records)?;
+        let runtime_snapshot = pretty_json(&records).map_err(|error| error.to_string())?;
         if runtime_snapshot != source {
             return Err("Runtime snapshot is not canonical".into());
         }
@@ -511,7 +590,7 @@ mod tests {
                     "upstream_revision": "cca439751cc0559abd8b39bf8a266d41f49e03f2"
                 })
             )
-            .unwrap_err(),
+            .unwrap_err().to_string(),
             "Trusted upstream input SHA-256 mismatch"
         );
     }
@@ -539,7 +618,9 @@ mod tests {
             "model_count": 1
         });
         assert_eq!(
-            validate_slim_snapshot(&bytes, &metadata).unwrap_err(),
+            validate_slim_snapshot(&bytes, &metadata)
+                .unwrap_err()
+                .to_string(),
             "Snapshot contains terminal control characters"
         );
     }
@@ -604,7 +685,9 @@ mod tests {
             "model_count": 1
         });
         assert_eq!(
-            validate_slim_snapshot(b"[]", &metadata).unwrap_err(),
+            validate_slim_snapshot(b"[]", &metadata)
+                .unwrap_err()
+                .to_string(),
             "Slim snapshot SHA-256 mismatch"
         );
     }
