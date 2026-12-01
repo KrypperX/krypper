@@ -1051,14 +1051,14 @@ struct ModelConfiguration<'a> {
 pub(super) fn save_credentials(
     path: &Path,
     credentials: &mut CredentialStore,
-) -> Result<(), String> {
+) -> Result<(), CredentialStoreError> {
     save_credentials_with_legacy_replacement(path, credentials, false)
 }
 
 pub(super) fn save_credentials_after_approved_migration(
     path: &Path,
     credentials: &mut CredentialStore,
-) -> Result<(), String> {
+) -> Result<(), CredentialStoreError> {
     save_credentials_with_legacy_replacement(path, credentials, true)
 }
 
@@ -1066,7 +1066,7 @@ fn save_credentials_with_legacy_replacement(
     path: &Path,
     credentials: &mut CredentialStore,
     allow_legacy_replacement: bool,
-) -> Result<(), String> {
+) -> Result<(), CredentialStoreError> {
     let key_store = credential_vault::default_master_key_store();
     save_credentials_using(
         path,
@@ -1075,7 +1075,6 @@ fn save_credentials_with_legacy_replacement(
         &PrivateCredentialFileWriter,
         allow_legacy_replacement,
     )
-    .map_err(|error| error.to_string())
 }
 
 fn save_credentials_using(
