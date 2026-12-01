@@ -1081,6 +1081,22 @@ fn task_without_verified_mode_keeps_the_existing_caller_directed_flow() {
     assert_eq!(code, 0, "{error}");
     assert!(output.contains("Task outcome: succeeded"));
     assert!(output.contains("Actions: 2/2"));
+    let report_sections = [
+        "Task state:",
+        "Task outcome:",
+        "Turn state:",
+        "Turn outcome:",
+        "Actions: 2/2",
+        "Task lifecycle history (metadata only):",
+        "Turn lifecycle history (metadata only):",
+        "Activity history (metadata only):",
+    ];
+    let positions = report_sections.map(|section| {
+        output
+            .find(section)
+            .unwrap_or_else(|| panic!("missing {section} in {output}"))
+    });
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(!output.contains("Verification:"));
     assert_eq!(
         fs::read(fixture.path().join("output.txt")).unwrap(),

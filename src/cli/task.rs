@@ -35,7 +35,7 @@ use crate::harness::context::{
 };
 use crate::harness::execution::{
     run_goal_turn_with_budget_and_permission_gate, workspace_action_name, ActionPermissionGate,
-    ProcessInterruptRegistrar,
+    GoalTurnResult, ProcessInterruptRegistrar,
 };
 use crate::harness::recovery::{
     prepare_checkpoint_for_pause, prepare_resumed_session, ResumeError,
@@ -1441,6 +1441,59 @@ where
         }
     }
 
+    let task_state = write_task_report(
+        output,
+        &session,
+        task_id,
+        turn_id,
+        TaskReport {
+            turn_results: &turn_results,
+            paused_checkpoint: paused_checkpoint.as_deref(),
+            verified_report: verified_report.as_ref(),
+            actions_taken,
+            max_actions,
+        },
+    )?;
+    let succeeded = task_state == TaskState::Succeeded;
+    let cancelled = task_state == TaskState::Cancelled;
+
+    if fallback_task_id.is_some() && task_state != TaskState::Running {
+        if let Some(paths) = user_settings_paths() {
+            remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
+        }
+    }
+
+    Ok(if succeeded || paused_checkpoint.is_some() {
+        0
+    } else if cancelled {
+        130
+    } else {
+        1
+    })
+}
+
+struct TaskReport<'a> {
+    turn_results: &'a [GoalTurnResult],
+    paused_checkpoint: Option<&'a Path>,
+    verified_report: Option<&'a VerifiedTaskReport>,
+    actions_taken: usize,
+    max_actions: usize,
+}
+
+fn write_task_report(
+    output: &mut dyn Write,
+    session: &TaskSession,
+    task_id: uuid::Uuid,
+    turn_id: uuid::Uuid,
+    report: TaskReport<'_>,
+) -> io::Result<TaskState> {
+    let TaskReport {
+        turn_results,
+        paused_checkpoint,
+        verified_report,
+        actions_taken,
+        max_actions,
+    } = report;
     let task = session
         .get_task(task_id)
         .ok_or_else(|| io::Error::other("task was not found in its session"))?;
@@ -1450,9 +1503,7 @@ where
     let turn = task
         .get_turn(turn_id)
         .ok_or_else(|| io::Error::other("turn was not found in its task"))?;
-    let (task_state, turn_state) = snapshot_task_and_turn_state(&session, task_id, turn_id)?;
-    let succeeded = task_state == TaskState::Succeeded;
-    let cancelled = task_state == TaskState::Cancelled;
+    let (task_state, turn_state) = snapshot_task_and_turn_state(session, task_id, turn_id)?;
 
     if turn_results.len() > 1 {
         writeln!(output, "Turn results (in order):")?;
@@ -1483,13 +1534,13 @@ where
         }
     };
     writeln!(output, "Task outcome: {task_outcome}")?;
-    if let Some(path) = paused_checkpoint.as_deref() {
+    if let Some(path) = paused_checkpoint {
         writeln!(output, "Checkpoint saved: {}", path.display())?;
     }
     writeln!(output, "Turn state: {turn_state}")?;
     write_turn_outcome(output, "Turn outcome: ", result.outcome())?;
     writeln!(output, "Actions: {actions_taken}/{max_actions}")?;
-    if let Some(report) = verified_report.as_ref() {
+    if let Some(report) = verified_report {
         writeln!(output, "Verification: {:?}", report.verification.status)?;
         if let Some(status) = report.test_verification {
             writeln!(output, "Test verification: {status:?}")?;
@@ -1555,19 +1606,7 @@ where
         }
     }
 
-    if fallback_task_id.is_some() && task_state != TaskState::Running {
-        if let Some(paths) = user_settings_paths() {
-            remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
-        }
-    }
-
-    Ok(if succeeded || paused_checkpoint.is_some() {
-        0
-    } else if cancelled {
-        130
-    } else {
-        1
-    })
+    Ok(task_state)
 }
 
 trait ReadWrite: Read + Write {}
