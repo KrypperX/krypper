@@ -1378,7 +1378,6 @@ mod tests {
         snapshot
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn required_setup_input_distinguishes_eof_invalid_value_and_io() {
         let mut output = Vec::new();
@@ -1403,6 +1402,7 @@ mod tests {
         assert_eq!(cause.kind(), io::ErrorKind::InvalidData);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn offline_process_setup_saves_private_roots_without_installing_and_status_reads_them() {
         let _environment_lock = lock_environment();
