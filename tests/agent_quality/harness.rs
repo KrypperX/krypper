@@ -715,7 +715,7 @@ pub fn build_report(
             .iter()
             .find(|entry| entry.fixture == *id)
             .cloned()
-            .ok_or_else(|| HarnessError::MissingFollowUp(*id))?;
+            .ok_or(HarnessError::MissingFollowUp(*id))?;
 
         let min_successes = usize::from(baseline_values.iter().all(|value| value.success));
         let max_cost_units = baseline_values
