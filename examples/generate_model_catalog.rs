@@ -10,9 +10,7 @@ use std::env;
 #[cfg(unix)]
 use std::fs::File;
 use std::fs::{self, OpenOptions};
-#[cfg(not(unix))]
-use std::io;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -86,15 +84,48 @@ fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), id))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+#[derive(Debug)]
+enum CatalogWriteError {
+    NotRegularFile(PathBuf),
+    Prepare(io::Error),
+    Replace(io::Error),
+    #[cfg(unix)]
+    DirectorySync(io::Error),
+}
+
+impl std::fmt::Display for CatalogWriteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRegularFile(path) => {
+                write!(formatter, "{} is not a regular file", path.display())
+            }
+            Self::Prepare(cause) | Self::Replace(cause) => std::fmt::Display::fmt(cause, formatter),
+            #[cfg(unix)]
+            Self::DirectorySync(cause) => std::fmt::Display::fmt(cause, formatter),
+        }
+    }
+}
+
+impl std::error::Error for CatalogWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotRegularFile(_) => None,
+            Self::Prepare(cause) | Self::Replace(cause) => Some(cause),
+            #[cfg(unix)]
+            Self::DirectorySync(cause) => Some(cause),
+        }
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CatalogWriteError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    fs::create_dir_all(parent).map_err(CatalogWriteError::Prepare)?;
     if let Ok(metadata) = fs::symlink_metadata(path) {
         if !metadata.file_type().is_file() {
-            return Err(format!("{} is not a regular file", path.display()));
+            return Err(CatalogWriteError::NotRegularFile(path.to_owned()));
         }
     }
 
@@ -103,10 +134,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(&temporary)
-        .map_err(|error| error.to_string())?;
+        .map_err(CatalogWriteError::Prepare)?;
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
+        return Err(CatalogWriteError::Prepare(error));
     }
     drop(file);
 
@@ -117,13 +148,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
     if let Err(error) = replace_result {
         let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
+        return Err(CatalogWriteError::Replace(error));
     }
 
     #[cfg(unix)]
     File::open(parent)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| error.to_string())?;
+        .map_err(CatalogWriteError::DirectorySync)?;
     Ok(())
 }
 
@@ -142,12 +173,69 @@ fn replace_with_rollback(temporary: &Path, destination: &Path) -> io::Result<()>
     Ok(())
 }
 
+#[derive(Debug)]
+enum CatalogPublicationError {
+    Read(io::Error),
+    Metadata(serde_json::Error),
+    Validation(CatalogValidationError),
+    WrittenContentsMismatch,
+    Write {
+        cause: CatalogWriteError,
+        rollback: Option<CatalogWriteError>,
+    },
+    PostWrite {
+        cause: Box<CatalogPublicationError>,
+        rollback: Option<CatalogWriteError>,
+    },
+}
+
+impl std::fmt::Display for CatalogPublicationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rollback = match self {
+            Self::Read(cause) => return std::fmt::Display::fmt(cause, formatter),
+            Self::Metadata(cause) => return std::fmt::Display::fmt(cause, formatter),
+            Self::Validation(cause) => return std::fmt::Display::fmt(cause, formatter),
+            Self::WrittenContentsMismatch => {
+                return formatter.write_str("catalog files differ from the staged contents")
+            }
+            Self::Write { cause, rollback } => {
+                write!(formatter, "{cause}")?;
+                rollback
+            }
+            Self::PostWrite { cause, rollback } => {
+                write!(
+                    formatter,
+                    "catalog files failed post-write consistency checks: {cause}"
+                )?;
+                rollback
+            }
+        };
+        if let Some(cause) = rollback {
+            write!(formatter, "; rollback failed: {cause}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for CatalogPublicationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read(cause) => Some(cause),
+            Self::Metadata(cause) => Some(cause),
+            Self::Validation(cause) => Some(cause),
+            Self::Write { cause, .. } => Some(cause),
+            Self::PostWrite { cause, .. } => Some(cause.as_ref()),
+            Self::WrittenContentsMismatch => None,
+        }
+    }
+}
+
 fn rollback_catalog_files(
     snapshot_path: &Path,
     metadata_path: &Path,
     old_snapshot: &[u8],
     old_metadata: &[u8],
-) -> Result<(), String> {
+) -> Result<(), CatalogWriteError> {
     atomic_write(snapshot_path, old_snapshot)?;
     atomic_write(metadata_path, old_metadata)
 }
@@ -157,55 +245,38 @@ fn write_catalog_files_atomically(
     snapshot: &[u8],
     metadata_path: &Path,
     metadata: &[u8],
-) -> Result<(), String> {
-    let metadata_value: Value =
-        serde_json::from_slice(metadata).map_err(|error| error.to_string())?;
-    validate_slim_snapshot(snapshot, &metadata_value).map_err(|error| error.to_string())?;
-    let old_snapshot = fs::read(snapshot_path).map_err(|error| error.to_string())?;
-    let old_metadata = fs::read(metadata_path).map_err(|error| error.to_string())?;
+) -> Result<(), CatalogPublicationError> {
+    use CatalogPublicationError as Error;
 
-    if let Err(error) = atomic_write(snapshot_path, snapshot) {
-        return match rollback_catalog_files(
-            snapshot_path,
-            metadata_path,
-            &old_snapshot,
-            &old_metadata,
-        ) {
-            Ok(()) => Err(error),
-            Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
-        };
-    }
-    if let Err(error) = atomic_write(metadata_path, metadata) {
-        return match rollback_catalog_files(
-            snapshot_path,
-            metadata_path,
-            &old_snapshot,
-            &old_metadata,
-        ) {
-            Ok(()) => Err(error),
-            Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
-        };
-    }
+    let metadata_value: Value = serde_json::from_slice(metadata).map_err(Error::Metadata)?;
+    validate_slim_snapshot(snapshot, &metadata_value).map_err(Error::Validation)?;
+    let old_snapshot = fs::read(snapshot_path).map_err(Error::Read)?;
+    let old_metadata = fs::read(metadata_path).map_err(Error::Read)?;
+    let rollback =
+        || rollback_catalog_files(snapshot_path, metadata_path, &old_snapshot, &old_metadata).err();
+    atomic_write(snapshot_path, snapshot)
+        .and_then(|()| atomic_write(metadata_path, metadata))
+        .map_err(|cause| Error::Write {
+            cause,
+            rollback: rollback(),
+        })?;
 
     let post_write_check = (|| {
-        let written_snapshot = fs::read(snapshot_path).map_err(|error| error.to_string())?;
-        let written_metadata = fs::read(metadata_path).map_err(|error| error.to_string())?;
+        let written_snapshot = fs::read(snapshot_path).map_err(Error::Read)?;
+        let written_metadata = fs::read(metadata_path).map_err(Error::Read)?;
         let written_metadata_value: Value =
-            serde_json::from_slice(&written_metadata).map_err(|error| error.to_string())?;
+            serde_json::from_slice(&written_metadata).map_err(Error::Metadata)?;
         if written_snapshot != snapshot || written_metadata != metadata {
-            return Err("catalog files differ from the staged contents".to_owned());
+            return Err(Error::WrittenContentsMismatch);
         }
         validate_slim_snapshot(&written_snapshot, &written_metadata_value)
-            .map_err(|error| error.to_string())?;
+            .map_err(Error::Validation)?;
         Ok(())
     })();
-    if let Err(check_error) = post_write_check {
-        return match rollback_catalog_files(snapshot_path, metadata_path, &old_snapshot, &old_metadata) {
-            Ok(()) => Err(format!("catalog files failed post-write consistency checks: {check_error}")),
-            Err(error) => Err(format!("catalog files failed post-write consistency checks: {check_error}; rollback failed: {error}")),
-        };
-    }
-    Ok(())
+    post_write_check.map_err(|cause| Error::PostWrite {
+        cause: Box::new(cause),
+        rollback: rollback(),
+    })
 }
 
 /// Keep the generated slim snapshot aligned with the runtime source adapter.
@@ -501,7 +572,8 @@ fn run() -> Result<(), String> {
                 &snapshot,
                 &metadata_path,
                 &metadata_bytes,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             println!("Runtime model snapshot and metadata generated atomically");
             return Ok(());
         }
@@ -524,7 +596,7 @@ fn run() -> Result<(), String> {
         if runtime_snapshot != source {
             return Err("Runtime snapshot is not canonical".into());
         }
-        atomic_write(&snapshot_path, &runtime_snapshot)?;
+        atomic_write(&snapshot_path, &runtime_snapshot).map_err(|error| error.to_string())?;
         println!("Runtime model catalog generated");
     }
     Ok(())
