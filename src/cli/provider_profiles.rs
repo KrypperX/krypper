@@ -305,7 +305,7 @@ pub(super) fn remove_profile(
         .map_err(|error| error.to_string())?
         .unwrap_or_else(CredentialStore::empty);
     credentials.remove(&credential_name(id));
-    save_credentials(credential_path, &mut credentials)?;
+    save_credentials(credential_path, &mut credentials).map_err(|error| error.to_string())?;
     profiles.remove(index);
     save_provider_profiles(profile_path, &profiles)
 }

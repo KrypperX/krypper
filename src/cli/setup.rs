@@ -791,7 +791,7 @@ fn configure(
         save_credentials(&paths.credentials, &mut credentials)
     };
     if let Err(message) = save_result {
-        return usage_error(error, Some("setup"), &message);
+        return usage_error(error, Some("setup"), &message.to_string());
     }
     let routing = existing_defaults.as_ref();
     if let Err(message) = save_model_configuration(
