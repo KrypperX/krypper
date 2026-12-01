@@ -4,12 +4,14 @@ mod options;
 mod permissions;
 mod report;
 mod repository_context;
+mod selection;
 mod session;
 mod turns;
 
 use options::{parse_task_arguments, TaskArguments};
 use permissions::{confirm_full_access_for_task, OfflinePermissionPrompter};
 use report::{write_task_report, TaskReport};
+#[cfg(test)]
 use repository_context::read_repository_context_json;
 #[cfg(test)]
 use repository_context::RepositoryContextReadError;
@@ -17,32 +19,27 @@ use session::{prepare_task_session, PreparedTaskSession, TaskSessionSetupError};
 use turns::{run_task_turns, TaskTurnOptions, TaskTurnRun, TaskTurnSources};
 
 use super::checkpoint_files::validate_checkpoint_output_path;
-use super::config::{ModelDefaults, RoutingMode};
+use super::config::ModelDefaults;
 use super::fallback_runtime::{CliFallbackRuntime, CliFallbackRuntimeConfig, TaskDecisionSource};
 use super::help::{contains_help_before_terminator, usage_error, write_task_help};
-use super::model_routing::ModelRoutingService;
-use super::model_selection::{
-    configured_model_defaults, parse_provider_selection, prepare_model_source_for_selection,
-    ProviderSelection,
-};
-use super::settings::{
-    load_offline_process_configuration, load_permission_mode, user_settings_paths,
-};
+use super::model_selection::configured_model_defaults;
+use super::settings::user_settings_paths;
 use super::task_routing_state::{
     enabled_fallback_policy, has_task_routing_state, remove_task_routing_state,
+};
+use selection::{
+    prepare_model_source, report_task_option_error, resolve_task_options, ResolvedTaskOptions,
 };
 #[path = "verified_task.rs"]
 mod verified_task;
 use crate::agent_loop::WorkspaceAction;
-use crate::brain::{ModelProvider, OLLAMA_ADDRESS};
+use crate::brain::OLLAMA_ADDRESS;
 use crate::harness::execution::{ActionPermissionGate, ProcessInterruptRegistrar};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use crate::tools::permission_policy::PermissionMode;
 use std::ffi::OsString;
 use std::io::{self, BufReader, Read, Write};
 use std::net::SocketAddr;
-#[cfg(target_os = "linux")]
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -97,7 +94,7 @@ fn run_task_with_selection_loader<F>(
     error: &mut dyn Write,
     model_endpoint: SocketAddr,
     use_config: bool,
-    mut load_configured_selection: F,
+    load_configured_selection: F,
 ) -> io::Result<i32>
 where
     F: FnMut(
@@ -112,255 +109,17 @@ where
         return Ok(0);
     }
 
-    let TaskArguments {
-        goal,
-        max_actions,
-        mut model,
-        mut provider,
-        requested_permission_mode,
-        sandbox_profile_offline,
-        workspace,
-        checkpoint_out,
-        resume,
-        no_config,
-        activity_jsonl,
-        stream_events_jsonl,
-        model_usage_jsonl,
-        repository_context_json,
-        observation_context_budget_bytes,
-        verified,
-        verify_files,
-    } = match parse_task_arguments(arguments) {
+    let arguments = match parse_task_arguments(arguments) {
         Ok(arguments) => arguments,
         Err(error_message) => return usage_error(error, Some("task"), &error_message),
     };
-
-    let (offline_process_configuration, offline_process_settings_path) = if sandbox_profile_offline
-    {
-        if !cfg!(target_os = "linux") {
-            return usage_error(
-                error,
-                Some("task"),
-                "the offline sandbox profile is currently available only on Linux; no task was started",
-            );
-        }
-        let Some(paths) = user_settings_paths() else {
-            return usage_error(
-                error,
-                Some("task"),
-                "the offline sandbox profile needs a per-user settings directory; configure HOME or XDG_CONFIG_HOME",
-            );
+    let resolved =
+        match resolve_task_options(arguments, use_config, error, load_configured_selection) {
+            Ok(options) => options,
+            Err(cause) => return report_task_option_error(cause, error),
         };
-        let configuration = match load_offline_process_configuration(&paths.offline_process) {
-            Ok(Some(configuration)) => configuration,
-            Ok(None) => {
-                return usage_error(
-                    error,
-                    Some("task"),
-                    "the offline sandbox profile is not configured; run `krypper setup --offline-process --toolchain-root PATH --registry-root PATH`",
-                );
-            }
-            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
-        };
-        (Some(configuration), Some(paths.offline_process))
-    } else {
-        (None, None)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let _ = &offline_process_settings_path;
-    #[cfg(target_os = "linux")]
-    if let (Some(configuration), Some(settings_path)) = (
-        offline_process_configuration.as_ref(),
-        offline_process_settings_path.as_deref(),
-    ) {
-        if let Err(message) = configuration
-            .policy
-            .validate_profile_settings_outside_workspace_path(
-                workspace.as_deref().unwrap_or_else(|| Path::new(".")),
-                settings_path,
-            )
-        {
-            return usage_error(error, Some("task"), message);
-        }
-    }
 
-    let permission_mode = match requested_permission_mode {
-        Some(mode) => mode,
-        None if use_config && !no_config => {
-            match user_settings_paths().map(|paths| load_permission_mode(&paths.permission_mode)) {
-                Some(Ok(mode)) => mode,
-                Some(Err(cause)) => return usage_error(error, Some("task"), &cause.to_string()),
-                None => PermissionMode::Ask,
-            }
-        }
-        None => PermissionMode::Ask,
-    };
-
-    let Some(max_actions) = max_actions else {
-        return usage_error(
-            error,
-            Some("task"),
-            "the following argument is required: --max-actions",
-        );
-    };
-    if resume.is_some() && goal.is_some() {
-        return usage_error(
-            error,
-            Some("task"),
-            "--goal cannot be used with --resume; the checkpoint stores the task description",
-        );
-    }
-    if repository_context_json.is_some() && (resume.is_some() || checkpoint_out.is_some()) {
-        return usage_error(
-            error,
-            Some("task"),
-            "--repository-context-json cannot be combined with --resume or --checkpoint-out",
-        );
-    }
-    if resume.is_none() {
-        let Some(goal) = goal.as_deref() else {
-            return usage_error(
-                error,
-                Some("task"),
-                "the following argument is required: --goal",
-            );
-        };
-        if goal.trim().is_empty() {
-            return usage_error(error, Some("task"), "goal must not be empty");
-        }
-    }
-    if verified {
-        if verify_files.is_empty() {
-            return usage_error(
-                error,
-                Some("task"),
-                "--verified requires at least one --verify-file PATH",
-            );
-        }
-        if max_actions < 2 {
-            return usage_error(
-                error,
-                Some("task"),
-                "--verified requires --max-actions of at least 2 for a plan and task control",
-            );
-        }
-    } else if !verify_files.is_empty() {
-        return usage_error(error, Some("task"), "--verify-file requires --verified");
-    }
-    // A command-line selection is a deliberate manual override, even when the
-    // saved user default enables automatic routing.
-    let explicitly_selected = model.is_some() || provider.is_some();
-    let mut configured_defaults = None;
-    if use_config && !no_config && !explicitly_selected {
-        match load_configured_selection(error) {
-            Ok(Some(defaults)) => {
-                model = Some(defaults.model.clone());
-                if let Some(name) = defaults.provider.as_deref() {
-                    let Some(selection) = parse_provider_selection(name) else {
-                        return usage_error(
-                            error,
-                            Some("task"),
-                            "unsupported provider or invalid profile ID in saved defaults",
-                        );
-                    };
-                    provider = Some(selection);
-                }
-                configured_defaults = Some(defaults);
-            }
-            Ok(None) => {}
-            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
-        }
-    }
-    if verified && model.is_none() {
-        return usage_error(
-            error,
-            Some("task"),
-            "--verified requires --model or a saved Ollama model default",
-        );
-    }
-    if verified
-        && provider
-            .as_ref()
-            .is_some_and(|provider| provider != &ProviderSelection::BuiltIn(ModelProvider::Ollama))
-    {
-        return usage_error(
-            error,
-            Some("task"),
-            "--verified requires the local Ollama provider",
-        );
-    }
-
-    if verified
-        && configured_defaults
-            .as_ref()
-            .is_some_and(|defaults| defaults.routing_mode == RoutingMode::Automatic)
-    {
-        return usage_error(error, Some("task"), "--verified requires manual routing");
-    }
-
-    if verified && observation_context_budget_bytes.is_some() {
-        return usage_error(
-            error,
-            Some("task"),
-            "--observation-context-budget-bytes is not supported with --verified",
-        );
-    }
-
-    let repository_context = if let Some(path) = repository_context_json.as_deref() {
-        match read_repository_context_json(path) {
-            Ok(context) => Some(context),
-            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
-        }
-    } else {
-        None
-    };
-    let mut automatic_resolution = None;
-    let automatic_defaults = configured_defaults.as_ref().filter(|defaults| {
-        !explicitly_selected && !verified && defaults.routing_mode == RoutingMode::Automatic
-    });
-    if let Some(defaults) = automatic_defaults {
-        let Some(model_routing) = ModelRoutingService::for_current_user() else {
-            return usage_error(
-                error,
-                Some("task"),
-                "automatic routing needs a per-user settings directory",
-            );
-        };
-        let resolution = match model_routing.resolve_for_task(
-            defaults,
-            repository_context_json.is_some() || model_usage_jsonl,
-            true,
-        ) {
-            Ok(resolution) => resolution,
-            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
-        };
-        let Some(provider_name) = resolution.selection.provider.as_deref() else {
-            return usage_error(
-                error,
-                Some("task"),
-                "automatic routing selected no provider",
-            );
-        };
-        let Some(selected_provider) = parse_provider_selection(provider_name) else {
-            return usage_error(
-                error,
-                Some("task"),
-                "automatic routing selected an unknown provider",
-            );
-        };
-        writeln!(
-            error,
-            "krypper: selected route {}/{} ({})",
-            provider_name,
-            resolution.selection.model,
-            resolution.selection.reason.as_str()
-        )?;
-        model = Some(resolution.selection.model.clone());
-        provider = Some(selected_provider);
-        automatic_resolution = Some(resolution);
-    }
-
-    let full_access_confirmed = if permission_mode == PermissionMode::FullAccess {
+    let full_access_confirmed = if resolved.permission_mode == PermissionMode::FullAccess {
         if !cfg!(target_os = "linux") {
             return usage_error(
                 error,
@@ -391,59 +150,37 @@ where
         false
     };
 
-    let mut model_source = match prepare_model_source_for_selection(
-        model,
-        provider,
-        max_actions,
-        model_endpoint,
-        use_config && !no_config,
-    ) {
+    let mut model_source = match prepare_model_source(&resolved, model_endpoint) {
         Ok(source) => source,
-        Err(message) => return usage_error(error, Some("task"), message),
+        Err(cause) => return report_task_option_error(cause, error),
     };
-    if let Some(budget_bytes) = observation_context_budget_bytes {
-        let Some(source) = model_source.as_mut() else {
-            return usage_error(
-                error,
-                Some("task"),
-                "--observation-context-budget-bytes requires a model-backed task",
-            );
-        };
-        if let Err(message) = source.set_observation_context_budget(budget_bytes) {
-            return usage_error(error, Some("task"), message);
-        }
-    }
-    if let Some(context) = repository_context.as_ref() {
-        let Some(source) = model_source.as_mut() else {
-            return usage_error(
-                error,
-                Some("task"),
-                "--repository-context-json requires an OpenAI-compatible model provider",
-            );
-        };
-        if let Err(message) = source.set_repository_context(context.clone()) {
-            return usage_error(error, Some("task"), message);
-        }
-    }
-    if model_usage_jsonl {
-        match model_source.as_ref() {
-            None => {
-                return usage_error(
-                    error,
-                    Some("task"),
-                    "--model-usage-jsonl requires a model-backed compatible provider",
-                );
-            }
-            Some(source) if !source.supports_token_usage() => {
-                return usage_error(
-                    error,
-                    Some("task"),
-                    "--model-usage-jsonl is supported by OpenAI-compatible providers",
-                );
-            }
-            Some(_) => {}
-        }
-    }
+    let ResolvedTaskOptions {
+        arguments:
+            TaskArguments {
+                goal,
+                workspace,
+                checkpoint_out,
+                resume,
+                activity_jsonl,
+                stream_events_jsonl,
+                model_usage_jsonl,
+                observation_context_budget_bytes,
+                verified,
+                verify_files,
+                ..
+            },
+        max_actions,
+        permission_mode,
+        offline_process_configuration,
+        offline_process_settings_path,
+        repository_context,
+        configured_defaults,
+        mut automatic_resolution,
+        ..
+    } = resolved;
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = &offline_process_settings_path;
 
     if let Some(path) = checkpoint_out.as_deref() {
         if let Err(cause) = validate_checkpoint_output_path(path) {
