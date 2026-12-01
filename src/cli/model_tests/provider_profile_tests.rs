@@ -199,7 +199,11 @@ fn custom_profile_defaults_are_rejected_from_krypper_config_overrides() {
     let mut error = Vec::new();
     let failure =
         configured_model_selection(&mut error).expect_err("reject workspace profile default");
-    assert!(failure.contains("not from KRYPPER_CONFIG"));
+    assert!(matches!(
+        failure,
+        crate::cli::model_selection::ConfiguredModelSelectionError::ProfileFromOverride
+    ));
+    assert!(failure.to_string().contains("not from KRYPPER_CONFIG"));
     assert!(error.is_empty());
 
     fs::write(

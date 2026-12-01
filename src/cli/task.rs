@@ -213,7 +213,12 @@ fn run_task_with_selection_loader<F>(
     mut load_configured_selection: F,
 ) -> io::Result<i32>
 where
-    F: FnMut(&mut dyn Write) -> Result<Option<ModelDefaults>, String>,
+    F: FnMut(
+        &mut dyn Write,
+    ) -> Result<
+        Option<ModelDefaults>,
+        super::model_selection::ConfiguredModelSelectionError,
+    >,
 {
     if contains_help_before_terminator(arguments) {
         write_task_help(output)?;
@@ -710,7 +715,7 @@ where
                 configured_defaults = Some(defaults);
             }
             Ok(None) => {}
-            Err(message) => return usage_error(error, Some("task"), &message),
+            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
         }
     }
     if verified && model.is_none() {

@@ -1035,7 +1035,7 @@ fn verified_cli_rejects_configured_hosted_provider_before_credential_lookup() {
         true,
         |stderr| {
             let Some(defaults) = super::super::config::load_model_defaults(&config_path)
-                .map_err(|cause| cause.to_string())?
+                .map_err(super::super::model_selection::ConfiguredModelSelectionError::Config)?
             else {
                 return Ok(None);
             };
@@ -1044,7 +1044,7 @@ fn verified_cli_rejects_configured_hosted_provider_before_credential_lookup() {
                 "using model defaults from {}",
                 defaults.path.display()
             )
-            .map_err(|cause| cause.to_string())?;
+            .expect("write fixture diagnostic");
             Ok(Some(defaults))
         },
     )
@@ -1152,7 +1152,7 @@ fn offline_profile_ignores_project_config_and_fails_before_model_selection() {
         true,
         |_| {
             selection_calls.set(selection_calls.get() + 1);
-            Err("model selection must not run before offline profile preflight".to_owned())
+            Err(super::super::model_selection::ConfiguredModelSelectionError::ProfileFromOverride)
         },
     )
     .expect("missing host profile should be a CLI usage error");
@@ -1211,7 +1211,7 @@ fn offline_profile_rejects_a_workspace_that_contains_its_private_settings_file()
         true,
         |_| {
             selection_calls.set(selection_calls.get() + 1);
-            Err("model/provider selection must not run for an overlapping settings file".to_owned())
+            Err(super::super::model_selection::ConfiguredModelSelectionError::ProfileFromOverride)
         },
     )
     .expect("overlapping settings file should be a CLI usage error");
