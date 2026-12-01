@@ -532,71 +532,106 @@ fn verify_trusted_upstream(
     validate_slim_snapshot(snapshot, metadata)
 }
 
-fn run() -> Result<(), String> {
+#[derive(Debug)]
+enum CatalogCommandError {
+    Usage,
+    SlimInput,
+    NonCanonicalSnapshot,
+    Read(std::io::Error),
+    Json(serde_json::Error),
+    Validation(CatalogValidationError),
+    Publication(CatalogPublicationError),
+    Write(CatalogWriteError),
+}
+
+impl std::fmt::Display for CatalogCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage => formatter.write_str("usage: cargo run --example generate_model_catalog -- [--check | --check-upstream <raw-upstream-json> | --from-upstream <raw-upstream-json>]"),
+            Self::SlimInput => formatter.write_str("input is the slim snapshot; provide original upstream bytes"),
+            Self::NonCanonicalSnapshot => formatter.write_str("Runtime snapshot is not canonical"),
+            Self::Read(error) => error.fmt(formatter),
+            Self::Json(error) => error.fmt(formatter),
+            Self::Validation(error) => error.fmt(formatter),
+            Self::Publication(error) => error.fmt(formatter),
+            Self::Write(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CatalogCommandError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Usage | Self::SlimInput | Self::NonCanonicalSnapshot => None,
+            Self::Read(error) => Some(error),
+            Self::Json(error) => Some(error),
+            Self::Validation(error) => Some(error),
+            Self::Publication(error) => Some(error),
+            Self::Write(error) => Some(error),
+        }
+    }
+}
+
+fn run() -> Result<(), CatalogCommandError> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mode = match args.as_slice() {
         [] => ("generate", None),
         [arg] if arg == "--check" => ("check", None),
-        [flag, path] if flag == "--from-upstream" => {
-            ("from-upstream", Some(PathBuf::from(path)))
-        }
-        [flag, path] if flag == "--check-upstream" => {
-            ("check-upstream", Some(PathBuf::from(path)))
-        }
-        _ => {
-            return Err("usage: cargo run --example generate_model_catalog -- [--check | --check-upstream <raw-upstream-json> | --from-upstream <raw-upstream-json>]".into())
-        }
+        [flag, path] if flag == "--from-upstream" => ("from-upstream", Some(PathBuf::from(path))),
+        [flag, path] if flag == "--check-upstream" => ("check-upstream", Some(PathBuf::from(path))),
+        _ => return Err(CatalogCommandError::Usage),
     };
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let snapshot_path = root.join("snapshots/models-dev/api.json");
     let metadata_path = root.join("snapshots/models-dev/metadata.json");
     let mut metadata: Value =
-        serde_json::from_slice(&fs::read(&metadata_path).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
+        serde_json::from_slice(&fs::read(&metadata_path).map_err(CatalogCommandError::Read)?)
+            .map_err(CatalogCommandError::Json)?;
 
     if let Some(upstream_path) = mode.1 {
-        let source = fs::read(upstream_path).map_err(|error| error.to_string())?;
+        let source = fs::read(upstream_path).map_err(CatalogCommandError::Read)?;
         if mode.0 == "from-upstream" {
             let source_hash = sha256(&source);
             if metadata.get("snapshot_sha256").and_then(Value::as_str) == Some(source_hash.as_str())
             {
-                return Err("input is the slim snapshot; provide original upstream bytes".into());
+                return Err(CatalogCommandError::SlimInput);
             }
             metadata["sha256"] = Value::String(source_hash);
             let snapshot = generate_from_upstream(&source, &mut metadata)
-                .map_err(|error| error.to_string())?;
-            let metadata_bytes = pretty_json(&metadata).map_err(|error| error.to_string())?;
+                .map_err(CatalogCommandError::Validation)?;
+            let metadata_bytes = pretty_json(&metadata).map_err(CatalogCommandError::Json)?;
             write_catalog_files_atomically(
                 &snapshot_path,
                 &snapshot,
                 &metadata_path,
                 &metadata_bytes,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(CatalogCommandError::Publication)?;
             println!("Runtime model snapshot and metadata generated atomically");
             return Ok(());
         }
 
-        let checked_snapshot = fs::read(&snapshot_path).map_err(|error| error.to_string())?;
+        let checked_snapshot = fs::read(&snapshot_path).map_err(CatalogCommandError::Read)?;
         let records = verify_trusted_upstream(&source, &checked_snapshot, &metadata)
-            .map_err(|error| error.to_string())?;
-        verify_runtime(&records).map_err(|error| error.to_string())?;
+            .map_err(CatalogCommandError::Validation)?;
+        verify_runtime(&records).map_err(CatalogCommandError::Validation)?;
         println!("Verified trusted upstream input and runtime catalog parity");
         return Ok(());
     }
 
-    let source = fs::read(&snapshot_path).map_err(|error| error.to_string())?;
-    let records = validate_slim_snapshot(&source, &metadata).map_err(|error| error.to_string())?;
+    let source = fs::read(&snapshot_path).map_err(CatalogCommandError::Read)?;
+    let records =
+        validate_slim_snapshot(&source, &metadata).map_err(CatalogCommandError::Validation)?;
     if mode.0 == "check" {
-        verify_runtime(&records).map_err(|error| error.to_string())?;
+        verify_runtime(&records).map_err(CatalogCommandError::Validation)?;
         println!("Verified {} catalog records", records.len());
     } else {
-        let runtime_snapshot = pretty_json(&records).map_err(|error| error.to_string())?;
+        let runtime_snapshot = pretty_json(&records).map_err(CatalogCommandError::Json)?;
         if runtime_snapshot != source {
-            return Err("Runtime snapshot is not canonical".into());
+            return Err(CatalogCommandError::NonCanonicalSnapshot);
         }
-        atomic_write(&snapshot_path, &runtime_snapshot).map_err(|error| error.to_string())?;
+        atomic_write(&snapshot_path, &runtime_snapshot).map_err(CatalogCommandError::Write)?;
         println!("Runtime model catalog generated");
     }
     Ok(())
