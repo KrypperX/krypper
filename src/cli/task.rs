@@ -41,6 +41,7 @@ use crate::tools::permission_policy::PermissionMode;
 use std::ffi::OsString;
 use std::io::{self, BufReader, Read, Write};
 use std::net::SocketAddr;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
