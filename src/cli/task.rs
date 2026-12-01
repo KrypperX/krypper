@@ -1448,15 +1448,8 @@ fn prepare_task_session(
                     path.display()
                 ))));
             }
-            Err(ResumeError::TaskCount(count)) => {
-                return Err(TaskSessionSetupError::Usage(Cow::Owned(format!(
-                    "checkpoint must contain exactly one task, found {count}"
-                ))));
-            }
-            Err(ResumeError::TaskNotRunning(state)) => {
-                return Err(TaskSessionSetupError::Usage(Cow::Owned(format!(
-                    "checkpoint task must be running, found {state}"
-                ))));
+            Err(cause @ (ResumeError::TaskCount(_) | ResumeError::TaskNotRunning(_))) => {
+                return Err(TaskSessionSetupError::Usage(Cow::Owned(cause.to_string())));
             }
             Err(ResumeError::SessionSetup(cause)) => return Err(TaskSessionSetupError::Io(cause)),
         };
