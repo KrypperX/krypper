@@ -1455,3 +1455,58 @@ fn task_completion_does_not_save_a_continue_checkpoint() {
     assert!(!output.contains("Checkpoint saved:"));
     assert!(!checkpoint.exists());
 }
+
+#[test]
+fn task_turn_output_failure_stops_before_checkpoint_and_report() {
+    struct RejectObservations(Vec<u8>);
+
+    impl Write for RejectObservations {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.starts_with(b"Observation ") {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "observation sink closed",
+                ));
+            }
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = TempWorkspace::new();
+    let checkpoint = fixture.root.join("unused.checkpoint");
+    let args = [
+        OsString::from("--goal"),
+        OsString::from("Create one output file"),
+        OsString::from("--max-actions"),
+        OsString::from("3"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--checkpoint-out"),
+        checkpoint.as_os_str().to_owned(),
+        OsString::from("--no-config"),
+    ];
+    let mut input = Cursor::new(b"create output.txt kept effect\ncontinue\n");
+    let mut output = RejectObservations(Vec::new());
+    let mut diagnostics = Vec::new();
+    let failure = run_task_with_endpoint(
+        &args,
+        &mut input,
+        &mut output,
+        &mut diagnostics,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .expect_err("the observation error reaches the caller");
+
+    assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(failure.to_string(), "observation sink closed");
+    assert_eq!(
+        fs::read(fixture.path().join("output.txt")).expect("completed action remains"),
+        b"kept effect"
+    );
+    assert!(!checkpoint.exists());
+    assert!(!String::from_utf8_lossy(&output.0).contains("Task outcome:"));
+}
