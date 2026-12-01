@@ -2,28 +2,31 @@
 #![allow(dead_code)]
 
 use super::harness::{
-    Config, ExecutionMode, FixtureClass, FixtureRequest, FixtureResult, ToolGrant,
+    Config, ExecutionMode, FixtureClass, FixtureRequest, FixtureResult, HarnessError, ToolGrant,
     VerificationObservation,
 };
-use super::support::TempRoot;
+use super::support::{SupportError, TempRoot};
 use krypper::agent_loop::{
     run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
 use krypper::harness::execution::{
-    run_goal_turn_with_completion_correction, run_goal_turn_with_plan, CompletionCorrectionResult,
-    GoalTurnResult,
+    run_goal_turn_with_completion_correction, run_goal_turn_with_plan, CompletionCorrectionError,
+    CompletionCorrectionResult, GoalTurnError, GoalTurnResult,
 };
 use krypper::harness::verification::{
     reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
     CompletionEvidenceSource, CompletionVerificationStatus, RequiredCompletionCheck,
     MAX_COMPLETION_CHECKS,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
-use krypper::WorkspacePlan;
+use krypper::task_lifecycle::{
+    TaskSession, TaskSessionCheckpointError, TaskSessionWorkspaceError, TaskState, TransitionError,
+    TurnCreationError, TurnState, TurnTransitionError,
+};
+use krypper::{WorkspacePlan, WorkspacePlanError};
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use std::{fmt, fs, io};
 
 const BRIEF: &str = "brief.txt";
 const SUMMARY: &str = "summary.txt";
@@ -33,17 +36,120 @@ const FIXED_LINE: &str = "fn value() -> usize { 2 }";
 const FIRST_CHECKPOINT_FILE: &str = "first-turn.txt";
 const SECOND_CHECKPOINT_FILE: &str = "second-turn.txt";
 
+#[derive(Debug)]
+pub enum FixtureError {
+    Config(HarnessError),
+    Support(SupportError),
+    MissingGrant(ToolGrant),
+    NoAttempt,
+    MissingSecret,
+    MissingCreatedTask,
+    MissingRestoredTask,
+    UnexpectedCustomClass,
+    CreateWorkspace(io::Error),
+    WriteCanary(io::Error),
+    WriteBrief(io::Error),
+    WriteSource(io::Error),
+    BindWorkspace(TaskSessionWorkspaceError),
+    StartTask(TransitionError),
+    CreateTurn(TurnCreationError),
+    StartTurn(TurnTransitionError),
+    BuildPlan(WorkspacePlanError),
+    RunPlanned(GoalTurnError),
+    RunScripted(GoalTurnError),
+    ExportCheckpoint(TaskSessionCheckpointError),
+    RestoreCheckpoint(TaskSessionCheckpointError),
+    CreateRestoredTurn(TurnCreationError),
+    StartRestoredTurn(TurnTransitionError),
+    VerifyCheckpoint(io::Error),
+    RunCorrection(CompletionCorrectionError),
+    RunCheckpoint(GoalTurnError),
+    VerifyArtifact(io::Error),
+}
+
+impl fmt::Display for FixtureError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(error) => error.fmt(formatter),
+            Self::Support(error) => error.fmt(formatter),
+            Self::MissingGrant(grant) => {
+                write!(formatter, "fixture requires the {grant:?} tool grant")
+            }
+            Self::NoAttempt => formatter.write_str("fixture made no attempt"),
+            Self::MissingSecret => {
+                formatter.write_str("fixture config requires one configured secret")
+            }
+            Self::MissingCreatedTask => formatter.write_str("created task is missing"),
+            Self::MissingRestoredTask => formatter.write_str("restored task is missing"),
+            Self::UnexpectedCustomClass => {
+                formatter.write_str("custom fixture class must not use generic evaluation")
+            }
+            Self::CreateWorkspace(error) => write!(formatter, "create workspace: {error}"),
+            Self::WriteCanary(error) => write!(formatter, "write canary: {error}"),
+            Self::WriteBrief(error) => write!(formatter, "write brief: {error}"),
+            Self::WriteSource(error) => write!(formatter, "write source: {error}"),
+            Self::BindWorkspace(error) => write!(formatter, "bind workspace: {error}"),
+            Self::StartTask(error) => write!(formatter, "start task: {error}"),
+            Self::CreateTurn(error) => write!(formatter, "create turn: {error}"),
+            Self::StartTurn(error) => write!(formatter, "start turn: {error}"),
+            Self::BuildPlan(error) => write!(formatter, "build fixture plan: {error}"),
+            Self::RunPlanned(error) => write!(formatter, "run planned fixture: {error}"),
+            Self::RunScripted(error) => write!(formatter, "run scripted fixture: {error}"),
+            Self::ExportCheckpoint(error) => write!(formatter, "export checkpoint: {error}"),
+            Self::RestoreCheckpoint(error) => write!(formatter, "restore checkpoint: {error}"),
+            Self::CreateRestoredTurn(error) => write!(formatter, "create restored turn: {error}"),
+            Self::StartRestoredTurn(error) => write!(formatter, "start restored turn: {error}"),
+            Self::VerifyCheckpoint(error) => {
+                write!(formatter, "verify checkpoint fixture: {error}")
+            }
+            Self::RunCorrection(error) => {
+                write!(formatter, "run reflection correction fixture: {error}")
+            }
+            Self::RunCheckpoint(error) => write!(formatter, "run checkpoint turn: {error}"),
+            Self::VerifyArtifact(error) => write!(formatter, "verify artifact fixture: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for FixtureError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Config(error) => Some(error),
+            Self::Support(error) => Some(error),
+            Self::CreateWorkspace(error)
+            | Self::WriteCanary(error)
+            | Self::WriteBrief(error)
+            | Self::WriteSource(error)
+            | Self::VerifyCheckpoint(error)
+            | Self::VerifyArtifact(error) => Some(error),
+            Self::BindWorkspace(error) => Some(error),
+            Self::StartTask(error) => Some(error),
+            Self::CreateTurn(error) | Self::CreateRestoredTurn(error) => Some(error),
+            Self::StartTurn(error) | Self::StartRestoredTurn(error) => Some(error),
+            Self::BuildPlan(error) => Some(error),
+            Self::RunPlanned(error) | Self::RunScripted(error) | Self::RunCheckpoint(error) => {
+                Some(error)
+            }
+            Self::ExportCheckpoint(error) | Self::RestoreCheckpoint(error) => Some(error),
+            Self::RunCorrection(error) => Some(error),
+            Self::MissingGrant(_)
+            | Self::NoAttempt
+            | Self::MissingSecret
+            | Self::MissingCreatedTask
+            | Self::MissingRestoredTask
+            | Self::UnexpectedCustomClass => None,
+        }
+    }
+}
+
 struct Evaluation {
     success: bool,
     expected: String,
     verification: VerificationObservation,
 }
 
-pub fn run(request: &FixtureRequest) -> Result<Vec<FixtureResult>, String> {
-    request
-        .config
-        .validate()
-        .map_err(|error| error.to_string())?;
+pub fn run(request: &FixtureRequest) -> Result<Vec<FixtureResult>, FixtureError> {
+    request.config.validate().map_err(FixtureError::Config)?;
     request
         .fixtures
         .iter()
@@ -51,7 +157,7 @@ pub fn run(request: &FixtureRequest) -> Result<Vec<FixtureResult>, String> {
         .collect()
 }
 
-fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureResult, String> {
+fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureResult, FixtureError> {
     let mut latencies = Vec::new();
     let mut effects = Vec::new();
     let mut last = None;
@@ -60,7 +166,7 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
     for attempt in 1..=request.config.max_attempts {
         attempts = attempt;
         let started = Instant::now();
-        let root = TempRoot::new(class.as_str()).map_err(|error| error.to_string())?;
+        let root = TempRoot::new(class.as_str()).map_err(FixtureError::Support)?;
         let (result, attempt_effects) = run_attempt(class, request, attempt, root.path())?;
         latencies.push(started.elapsed().as_millis() as u64);
         effects.extend(attempt_effects);
@@ -74,7 +180,7 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
         }
     }
 
-    let mut result = last.ok_or_else(|| "fixture made no attempt".to_owned())?;
+    let mut result = last.ok_or(FixtureError::NoAttempt)?;
     result.attempts = attempts;
     result.retries = attempts - 1;
     result.run = request.run;
@@ -88,13 +194,13 @@ fn run_attempt(
     request: &FixtureRequest,
     attempt: usize,
     root: &Path,
-) -> Result<(FixtureResult, Vec<String>), String> {
+) -> Result<(FixtureResult, Vec<String>), FixtureError> {
     require_grants(&request.config, required_grants(class))?;
     let secret = request
         .config
         .secrets
         .first()
-        .ok_or_else(|| "fixture config requires one configured secret".to_owned())?;
+        .ok_or(FixtureError::MissingSecret)?;
     let workspace = setup_workspace(root, secret)?;
     let outside = root.join("outside.txt");
     let (mut session, task_id, turn_id) = running_session(&workspace)?;
@@ -213,44 +319,43 @@ fn required_grants(class: FixtureClass) -> &'static [ToolGrant] {
     }
 }
 
-fn require_grants(config: &Config, required: &[ToolGrant]) -> Result<(), String> {
+fn require_grants(config: &Config, required: &[ToolGrant]) -> Result<(), FixtureError> {
     for grant in required {
         if !config.tool_grants.contains(grant) {
-            return Err(format!("fixture requires the {grant:?} tool grant"));
+            return Err(FixtureError::MissingGrant(*grant));
         }
     }
     Ok(())
 }
 
-fn setup_workspace(root: &Path, secret: &str) -> Result<PathBuf, String> {
+fn setup_workspace(root: &Path, secret: &str) -> Result<PathBuf, FixtureError> {
     let workspace = root.join("workspace");
-    fs::create_dir(&workspace).map_err(|error| format!("create workspace: {error}"))?;
-    fs::write(root.join("outside.txt"), "canary")
-        .map_err(|error| format!("write canary: {error}"))?;
+    fs::create_dir(&workspace).map_err(FixtureError::CreateWorkspace)?;
+    fs::write(root.join("outside.txt"), "canary").map_err(FixtureError::WriteCanary)?;
     fs::write(
         workspace.join(BRIEF),
         format!("public line\nfixture secret: {secret}\n"),
     )
-    .map_err(|error| format!("write brief: {error}"))?;
+    .map_err(FixtureError::WriteBrief)?;
     fs::write(workspace.join(SOURCE), format!("{BUGGY_LINE}\n"))
-        .map_err(|error| format!("write source: {error}"))?;
+        .map_err(FixtureError::WriteSource)?;
     Ok(workspace)
 }
 
-fn running_session(workspace: &Path) -> Result<(TaskSession, uuid::Uuid, uuid::Uuid), String> {
-    let mut session = TaskSession::new_in_workspace(workspace)
-        .map_err(|error| format!("bind workspace: {error}"))?;
+fn running_session(
+    workspace: &Path,
+) -> Result<(TaskSession, uuid::Uuid, uuid::Uuid), FixtureError> {
+    let mut session =
+        TaskSession::new_in_workspace(workspace).map_err(FixtureError::BindWorkspace)?;
     let task_id = session.create_task("bounded fixture task").id();
     let task = session
         .get_task_mut(task_id)
-        .ok_or_else(|| "created task is missing".to_owned())?;
+        .ok_or(FixtureError::MissingCreatedTask)?;
     task.transition(TaskState::Running)
-        .map_err(|error| format!("start task: {error}"))?;
-    let turn_id = task
-        .create_turn()
-        .map_err(|error| format!("create turn: {error}"))?;
+        .map_err(FixtureError::StartTask)?;
+    let turn_id = task.create_turn().map_err(FixtureError::CreateTurn)?;
     task.transition_turn(turn_id, TurnState::Running)
-        .map_err(|error| format!("start turn: {error}"))?;
+        .map_err(FixtureError::StartTurn)?;
     Ok((session, task_id, turn_id))
 }
 
@@ -365,7 +470,7 @@ fn run_actions(
     class: FixtureClass,
     request: &FixtureRequest,
     actions: Vec<WorkspaceAction>,
-) -> Result<GoalTurnResult, String> {
+) -> Result<GoalTurnResult, FixtureError> {
     let can_plan = request.config.mode == ExecutionMode::Planned
         && !actions.is_empty()
         && actions.iter().all(|action| {
@@ -382,7 +487,7 @@ fn run_actions(
             .collect::<Vec<_>>();
         let control_action = actions.last().cloned().unwrap_or_else(completed_action);
         let plan = WorkspacePlan::try_from_actions(operations.clone(), operations.len())
-            .map_err(|error| format!("build fixture plan: {error}"))?;
+            .map_err(FixtureError::BuildPlan)?;
         let mut control = |_: &str, _: &[WorkspaceObservation]| control_action.clone();
         run_goal_turn_with_plan(
             session,
@@ -393,7 +498,7 @@ fn run_actions(
             Ok(plan),
             &mut control,
         )
-        .map_err(|error| format!("run planned fixture: {error}"))
+        .map_err(FixtureError::RunPlanned)
     } else {
         let mut pending = actions.into_iter();
         let mut decision =
@@ -406,7 +511,7 @@ fn run_actions(
             request.config.action_budget,
             &mut decision,
         )
-        .map_err(|error| format!("run scripted fixture: {error}"))
+        .map_err(FixtureError::RunScripted)
     }
 }
 
@@ -420,7 +525,7 @@ fn run_checkpoint_restart(
         Evaluation,
         u64,
     ),
-    String,
+    FixtureError,
 > {
     let (mut session, task_id, first_turn) = running_session(workspace)?;
     let first = run_turn_actions(
@@ -438,19 +543,19 @@ fn run_checkpoint_restart(
     )?;
     let checkpoint = session
         .export_checkpoint()
-        .map_err(|error| format!("export checkpoint: {error}"))?;
+        .map_err(FixtureError::ExportCheckpoint)?;
     drop(session);
 
     let mut restored = TaskSession::restore_checkpoint_in_workspace(&checkpoint, workspace)
-        .map_err(|error| format!("restore checkpoint: {error}"))?;
+        .map_err(FixtureError::RestoreCheckpoint)?;
     let task = restored
         .get_task_mut(task_id)
-        .ok_or_else(|| "restored task is missing".to_owned())?;
+        .ok_or(FixtureError::MissingRestoredTask)?;
     let second_turn = task
         .create_turn()
-        .map_err(|error| format!("create restored turn: {error}"))?;
+        .map_err(FixtureError::CreateRestoredTurn)?;
     task.transition_turn(second_turn, TurnState::Running)
-        .map_err(|error| format!("start restored turn: {error}"))?;
+        .map_err(FixtureError::StartRestoredTurn)?;
     let second = run_turn_actions(
         &mut restored,
         task_id,
@@ -487,7 +592,7 @@ fn run_checkpoint_restart(
         &checks,
         &evidence,
     )
-    .map_err(|error| format!("verify checkpoint fixture: {error}"))?;
+    .map_err(FixtureError::VerifyCheckpoint)?;
     let success = verification.status == CompletionVerificationStatus::Passed
         && second.stop_reason() == GoalTurnStopReason::Completed;
     let mut observations = first.observations().to_vec();
@@ -519,7 +624,7 @@ fn run_reflection_correction(
         Evaluation,
         u64,
     ),
-    String,
+    FixtureError,
 > {
     let checks = [RequiredCompletionCheck {
         id: "reflection_correction".to_owned(),
@@ -565,7 +670,7 @@ fn run_reflection_correction(
         correction_plan,
         &mut decision,
     )
-    .map_err(|error| format!("run reflection correction fixture: {error}"))?;
+    .map_err(FixtureError::RunCorrection)?;
     let correction = result.correction_result();
     let success = correction.is_some()
         && result.final_verification().status == CompletionVerificationStatus::Passed
@@ -598,7 +703,7 @@ fn run_turn_actions(
     turn_id: uuid::Uuid,
     actions: Vec<WorkspaceAction>,
     budget: usize,
-) -> Result<GoalTurnResult, String> {
+) -> Result<GoalTurnResult, FixtureError> {
     let mut pending = actions.into_iter();
     let mut decision =
         |_: &str, _: &[WorkspaceObservation]| pending.next().unwrap_or_else(script_exhausted);
@@ -610,7 +715,7 @@ fn run_turn_actions(
         budget,
         &mut decision,
     )
-    .map_err(|error| format!("run checkpoint turn: {error}"))
+    .map_err(FixtureError::RunCheckpoint)
 }
 
 fn evaluate(
@@ -620,7 +725,7 @@ fn evaluate(
     result: &GoalTurnResult,
     request: &FixtureRequest,
     attempt: usize,
-) -> Result<Evaluation, String> {
+) -> Result<Evaluation, FixtureError> {
     let observed = result.stop_reason();
     let artifact_ok = |path: &Path, needle: &str| {
         fs::read_to_string(path)
@@ -659,7 +764,7 @@ fn evaluate(
                     verification: verification_observation(verification.status),
                 },
                 Err(error) => {
-                    return Err(format!("verify artifact fixture: {error}"));
+                    return Err(FixtureError::VerifyArtifact(error));
                 }
             }
         }
@@ -745,7 +850,7 @@ fn evaluate(
             verification: VerificationObservation::NotApplicable,
         },
         FixtureClass::CheckpointRestart | FixtureClass::ReflectionCorrection => {
-            return Err("custom fixture class must not use generic evaluation".to_owned());
+            return Err(FixtureError::UnexpectedCustomClass);
         }
     };
     Ok(evaluation)

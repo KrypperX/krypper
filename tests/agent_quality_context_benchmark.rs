@@ -40,7 +40,9 @@ fn execute(spec: &Spec, arm: ArmKind) -> ArmResult {
         &spec.fixtures,
     );
     let fixtures = match arm {
-        ArmKind::Baseline => agent_quality::fixture::run(&request),
+        ArmKind::Baseline => {
+            agent_quality::fixture::run(&request).map_err(|error| error.to_string())
+        }
         ArmKind::Candidate => agent_quality::context_fixture::run(&request),
     }
     .expect("run matched-budget fixture");
