@@ -214,7 +214,7 @@ pub(super) fn configuration_revision_for_provider(
     provider: ProviderDescriptor,
     model: &str,
     credentials: &CredentialStore,
-) -> Result<(String, bool), String> {
+) -> Result<(String, bool), super::model_evidence::ModelEvidenceError> {
     let values = provider_config_values(provider, credentials);
     let configured = provider_is_configured(provider, &values);
     let encoded = revision_references(&values);
@@ -222,8 +222,7 @@ pub(super) fn configuration_revision_for_provider(
         .iter()
         .map(|(name, value)| (*name, value.as_str()))
         .collect::<Vec<_>>();
-    let revision = configuration_revision_for_probe(paths, provider.selector, model, &references)
-        .map_err(|error| error.to_string())?;
+    let revision = configuration_revision_for_probe(paths, provider.selector, model, &references)?;
     Ok((revision, configured))
 }
 
@@ -232,7 +231,7 @@ pub(super) fn existing_provider_configuration_revision(
     provider: ProviderDescriptor,
     model: &str,
     credentials: &CredentialStore,
-) -> Result<(Option<String>, bool), String> {
+) -> Result<(Option<String>, bool), super::model_evidence::ModelEvidenceError> {
     let values = provider_config_values(provider, credentials);
     let configured = provider_is_configured(provider, &values);
     let encoded = revision_references(&values);
@@ -245,8 +244,7 @@ pub(super) fn existing_provider_configuration_revision(
         provider.selector,
         model,
         &references,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     Ok((revision, configured))
 }
 

@@ -466,7 +466,9 @@ fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32> {
             return Ok(2);
         }
     };
-    let route: Option<Result<crate::routing::RoutingSelection, String>> = defaults
+    let route: Option<
+        Result<crate::routing::RoutingSelection, super::model_routing::ModelRoutingError>,
+    > = defaults
         .as_ref()
         .map(|defaults| model_routing.configured_route(defaults));
 
@@ -477,7 +479,7 @@ fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32> {
                 "model": route.model,
                 "reason": route.reason.as_str(),
             }),
-            Err(message) => serde_json::json!({ "error": message }),
+            Err(message) => serde_json::json!({ "error": message.to_string() }),
         });
         let value = serde_json::json!({
             "provider": defaults.as_ref().and_then(|value| value.provider.as_deref()).unwrap_or("ollama"),

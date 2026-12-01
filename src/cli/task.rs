@@ -774,7 +774,7 @@ where
             true,
         ) {
             Ok(resolution) => resolution,
-            Err(message) => return usage_error(error, Some("task"), &message),
+            Err(message) => return usage_error(error, Some("task"), &message.to_string()),
         };
         let Some(provider_name) = resolution.selection.provider.as_deref() else {
             return usage_error(
