@@ -1407,3 +1407,14 @@ fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
         assert!(error.ends_with(&format!("krypper task: error: {message}\n")));
     }
 }
+
+#[test]
+fn task_session_setup_reports_a_missing_checkpoint_as_usage_error() {
+    let fixture = TempWorkspace::new();
+    let path = fixture.path().join("missing.checkpoint");
+    let result = super::prepare_task_session(None, Some(fixture.path()), Some(path.as_path()));
+    let Err(super::TaskSessionSetupError::Usage(message)) = result else {
+        panic!("missing checkpoint should be reported as a usage error");
+    };
+    assert!(message.starts_with(&format!("cannot read checkpoint '{}': ", path.display())));
+}
