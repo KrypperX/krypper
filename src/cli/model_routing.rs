@@ -24,6 +24,47 @@ use crate::routing::{
     RoutingCandidate, RoutingDecision, RoutingRequest, RoutingSelection, SelectionPreference,
 };
 
+#[derive(Debug)]
+pub(super) enum ModelRoutingError {
+    Catalog(super::model_catalog::ModelCatalogError),
+    Credentials(super::settings::CredentialStoreError),
+    Profiles(super::provider_profiles::ProviderProfilesLoadError),
+    Evidence(super::model_evidence::ModelEvidenceError),
+    NoCandidate {
+        decision: crate::routing::NoCandidate,
+        origin: super::model_catalog::CatalogOrigin,
+        stale: bool,
+    },
+}
+
+impl std::fmt::Display for ModelRoutingError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Catalog(cause) => std::fmt::Display::fmt(cause, formatter),
+            Self::Credentials(cause) => std::fmt::Display::fmt(cause, formatter),
+            Self::Profiles(cause) => std::fmt::Display::fmt(cause, formatter),
+            Self::Evidence(cause) => std::fmt::Display::fmt(cause, formatter),
+            Self::NoCandidate {
+                decision,
+                origin,
+                stale,
+            } => formatter.write_str(&format_no_candidate(decision, origin, *stale)),
+        }
+    }
+}
+
+impl std::error::Error for ModelRoutingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Catalog(cause) => Some(cause),
+            Self::Credentials(cause) => Some(cause),
+            Self::Profiles(cause) => Some(cause),
+            Self::Evidence(cause) => Some(cause),
+            Self::NoCandidate { .. } => None,
+        }
+    }
+}
+
 pub(super) struct RouteResolution {
     pub(super) selection: RoutingSelection,
     pub(super) request: AutomaticRoutingRequest,
@@ -62,15 +103,17 @@ impl ModelRoutingService {
     }
 
     /// Reads the user's non-secret model and routing preferences.
-    pub(crate) fn load_user_defaults(&self) -> Result<Option<ModelDefaults>, String> {
-        load_model_defaults(&self.paths.model).map_err(|cause| cause.to_string())
+    pub(super) fn load_user_defaults(
+        &self,
+    ) -> Result<Option<ModelDefaults>, super::config::ConfigLoadError> {
+        load_model_defaults(&self.paths.model)
     }
 
     /// Resolves the route shown by setup/status and future frontends.
-    pub(crate) fn configured_route(
+    pub(super) fn configured_route(
         &self,
         defaults: &ModelDefaults,
-    ) -> Result<RoutingSelection, String> {
+    ) -> Result<RoutingSelection, ModelRoutingError> {
         if defaults.routing_mode == RoutingMode::Manual {
             return Ok(manual_route(defaults));
         }
@@ -78,10 +121,10 @@ impl ModelRoutingService {
             .map(|resolution| resolution.selection)
     }
 
-    pub(crate) fn provider_readiness_for_default(
+    pub(super) fn provider_readiness_for_default(
         &self,
         defaults: &ModelDefaults,
-    ) -> Result<Option<crate::routing::ProviderReadiness>, String> {
+    ) -> Result<Option<crate::routing::ProviderReadiness>, ModelRoutingError> {
         provider_readiness_for_default(&self.paths, defaults)
     }
 
@@ -90,7 +133,7 @@ impl ModelRoutingService {
         defaults: &ModelDefaults,
         compatible_only: bool,
         create_revision_key: bool,
-    ) -> Result<RouteResolution, String> {
+    ) -> Result<RouteResolution, ModelRoutingError> {
         self.resolve(defaults, compatible_only, create_revision_key)
     }
 
@@ -99,7 +142,7 @@ impl ModelRoutingService {
         defaults: &ModelDefaults,
         compatible_only: bool,
         create_revision_key: bool,
-    ) -> Result<RouteResolution, String> {
+    ) -> Result<RouteResolution, ModelRoutingError> {
         resolve_automatic_route(defaults, &self.paths, compatible_only, create_revision_key)
     }
 }
@@ -117,13 +160,13 @@ fn resolve_automatic_route(
     paths: &UserSettingsPaths,
     compatible_only: bool,
     create_revision_key: bool,
-) -> Result<RouteResolution, String> {
+) -> Result<RouteResolution, ModelRoutingError> {
     let catalog = load_catalog(Some(&cache_path_for_user_settings(&paths.model)))
-        .map_err(|error| error.to_string())?;
+        .map_err(ModelRoutingError::Catalog)?;
     let credentials = load_credentials(&paths.credentials)
-        .map_err(|error| error.to_string())?
+        .map_err(ModelRoutingError::Credentials)?
         .unwrap_or_else(CredentialStore::empty);
-    let evidence_records = records(&paths.model_evidence).map_err(|error| error.to_string())?;
+    let evidence_records = records(&paths.model_evidence).map_err(ModelRoutingError::Evidence)?;
     let request = AutomaticRoutingRequest {
         required_capabilities: vec![CapabilityName::DecisionRequest, CapabilityName::ToolCalling],
         minimum_context_window_tokens: Some(1),
@@ -148,7 +191,11 @@ fn resolve_automatic_route(
     let selection = match decision {
         RoutingDecision::Selected(selection) => selection,
         RoutingDecision::NoCandidate(reason) => {
-            return Err(format_no_candidate(reason, &catalog));
+            return Err(ModelRoutingError::NoCandidate {
+                decision: reason,
+                origin: catalog.origin,
+                stale: catalog.stale,
+            });
         }
     };
     Ok(RouteResolution {
@@ -161,14 +208,14 @@ fn resolve_automatic_route(
 fn provider_readiness_for_default(
     paths: &UserSettingsPaths,
     defaults: &ModelDefaults,
-) -> Result<Option<crate::routing::ProviderReadiness>, String> {
+) -> Result<Option<crate::routing::ProviderReadiness>, ModelRoutingError> {
     let provider = defaults.provider.as_deref().unwrap_or("ollama");
     let credentials = load_credentials(&paths.credentials)
-        .map_err(|error| error.to_string())?
+        .map_err(ModelRoutingError::Credentials)?
         .unwrap_or_else(CredentialStore::empty);
     let Some(descriptor) = crate::brain::provider_descriptor_by_selector(provider) else {
-        let profiles =
-            load_provider_profiles(&paths.provider_profiles).map_err(|error| error.to_string())?;
+        let profiles = load_provider_profiles(&paths.provider_profiles)
+            .map_err(ModelRoutingError::Profiles)?;
         let Some(profile) = profiles.iter().find(|profile| profile.id == provider) else {
             return Ok(None);
         };
@@ -191,13 +238,10 @@ fn provider_readiness_for_default(
             None,
         )));
     };
-    let (revision, configured) = existing_provider_configuration_revision(
-        paths,
-        *descriptor,
-        &defaults.model,
-        &credentials,
-    )?;
-    let store_records = records(&paths.model_evidence).map_err(|error| error.to_string())?;
+    let (revision, configured) =
+        existing_provider_configuration_revision(paths, *descriptor, &defaults.model, &credentials)
+            .map_err(ModelRoutingError::Evidence)?;
+    let store_records = records(&paths.model_evidence).map_err(ModelRoutingError::Evidence)?;
     let evidence = revision.as_ref().and_then(|revision| {
         store_records.iter().rev().find(|record| {
             record.provider == provider
@@ -225,7 +269,7 @@ fn provider_readiness_for_default(
 fn build_candidates(
     catalog: &LoadedCatalog,
     options: CandidateBuildOptions<'_>,
-) -> Result<Vec<RoutingCandidate>, String> {
+) -> Result<Vec<RoutingCandidate>, ModelRoutingError> {
     let CandidateBuildOptions {
         paths,
         credentials,
@@ -258,7 +302,8 @@ fn build_candidates(
                 descriptor,
                 &entry.model.id,
                 credentials,
-            )?;
+            )
+            .map_err(ModelRoutingError::Evidence)?;
             (Some(revision), configured)
         } else {
             existing_provider_configuration_revision(
@@ -266,7 +311,8 @@ fn build_candidates(
                 descriptor,
                 &entry.model.id,
                 credentials,
-            )?
+            )
+            .map_err(ModelRoutingError::Evidence)?
         };
         let Some(revision) = revision else {
             continue;
@@ -350,7 +396,11 @@ fn conservative_request_cost(entry: &crate::catalog_sources::CatalogModel) -> Op
         .then(|| micro_usd.ceil() as u64)
 }
 
-fn format_no_candidate(reason: crate::routing::NoCandidate, catalog: &LoadedCatalog) -> String {
+fn format_no_candidate(
+    reason: &crate::routing::NoCandidate,
+    origin: &super::model_catalog::CatalogOrigin,
+    stale: bool,
+) -> String {
     let details = if reason.rejected.is_empty() {
         "no model has a current successful provider probe for this configuration".to_owned()
     } else {
@@ -369,11 +419,11 @@ fn format_no_candidate(reason: crate::routing::NoCandidate, catalog: &LoadedCata
     };
     format!(
         "automatic routing found no eligible model: {details}; catalog {}{}; run `krypper setup` and accept its connection-test prompt for the model you want Krypper to verify",
-        match catalog.origin {
+        match origin {
             super::model_catalog::CatalogOrigin::Embedded => "embedded",
             super::model_catalog::CatalogOrigin::RefreshedCache => "refreshed",
         },
-        if catalog.stale { " (stale)" } else { "" }
+        if stale { " (stale)" } else { "" }
     )
 }
 
@@ -476,14 +526,73 @@ mod tests {
     }
 
     #[test]
+    fn routing_distinguishes_no_candidate_and_dependency_errors() {
+        use std::error::Error;
+
+        let directory = TempDir::new();
+        let paths = paths(&directory);
+        let defaults = ModelDefaults {
+            provider: Some("openai".to_owned()),
+            model: "gpt-4.1".to_owned(),
+            path: paths.model.clone(),
+            routing_mode: RoutingMode::Automatic,
+            allow_cross_provider_data_transfer: false,
+            fallback_budget_micro_usd: None,
+        };
+        let catalog = load_catalog(None).unwrap();
+        let Err(ModelRoutingError::NoCandidate {
+            decision,
+            origin,
+            stale,
+        }) = resolve_automatic_route(&defaults, &paths, false, false)
+        else {
+            panic!("expected structured no-candidate decision");
+        };
+        assert_eq!(decision.reason, NoCandidateReasonCode::NoCandidatesProvided);
+        assert!(decision.rejected.is_empty());
+        assert_eq!(origin, catalog.origin);
+        assert_eq!(stale, catalog.stale);
+
+        std::fs::create_dir(&paths.model_evidence).unwrap();
+        let Err(error) = resolve_automatic_route(&defaults, &paths, false, false) else {
+            panic!("expected invalid evidence file");
+        };
+        assert!(matches!(error, ModelRoutingError::Evidence(_)));
+        assert!(error
+            .source()
+            .unwrap()
+            .is::<super::super::model_evidence::ModelEvidenceError>());
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "provider evidence '{}' is not a regular file",
+                paths.model_evidence.display()
+            )
+        );
+
+        let profile_defaults = ModelDefaults {
+            provider: Some("example-profile".to_owned()),
+            ..defaults
+        };
+        std::fs::create_dir(&paths.provider_profiles).unwrap();
+        let error = provider_readiness_for_default(&paths, &profile_defaults).unwrap_err();
+        assert!(matches!(error, ModelRoutingError::Profiles(_)));
+        assert!(error
+            .source()
+            .unwrap()
+            .is::<super::super::provider_profiles::ProviderProfilesLoadError>());
+    }
+
+    #[test]
     fn automatic_route_error_points_to_the_interactive_probe_flow() {
         let catalog = load_catalog(None).unwrap();
         let message = format_no_candidate(
-            NoCandidate {
+            &NoCandidate {
                 reason: NoCandidateReasonCode::AllCandidatesRejected,
                 rejected: Vec::new(),
             },
-            &catalog,
+            &catalog.origin,
+            catalog.stale,
         );
         assert!(message.contains("run `krypper setup` and accept its connection-test prompt"));
         assert!(!message.contains("setup --test"));
