@@ -758,7 +758,7 @@ fn configure(
         return Ok(0);
     };
     if let Err(message) = collect_credentials(input, output, provider, &mut credentials) {
-        return usage_error(error, Some("setup"), &message);
+        return usage_error(error, Some("setup"), &message.to_string());
     }
 
     let selected_credential_count = provider
@@ -1107,12 +1107,58 @@ fn validate_model(provider: &str, model: &str) -> Result<String, &'static str> {
     Ok(model.to_owned())
 }
 
+#[derive(Debug)]
+enum SetupInputError {
+    DisplayGuidance(io::Error),
+    CredentialPreference(io::Error),
+    ReadInput(io::Error),
+    HiddenInput(io::Error),
+    DisplayPrompt(io::Error),
+    InvalidAccountId,
+    Cancelled,
+    InvalidGatewayId,
+    InvalidWorkspaceId,
+    InvalidApiKeyMetadata,
+    InvalidValue,
+}
+
+impl std::fmt::Display for SetupInputError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::DisplayGuidance(_) => "could not display setup guidance",
+            Self::CredentialPreference(_) => "could not read credential preference",
+            Self::ReadInput(_) => "could not read interactive input",
+            Self::HiddenInput(_) => "could not read hidden input; no credential was saved",
+            Self::DisplayPrompt(_) => "could not display setup prompt",
+            Self::InvalidAccountId => "invalid Cloudflare Account ID",
+            Self::Cancelled => "setup cancelled; no settings were changed",
+            Self::InvalidGatewayId => "invalid Cloudflare AI Gateway ID",
+            Self::InvalidWorkspaceId => "invalid Anthropic Workspace ID",
+            Self::InvalidApiKeyMetadata => "provider API key metadata is invalid",
+            Self::InvalidValue => "value must be nonempty and contain no control characters",
+        })
+    }
+}
+
+impl std::error::Error for SetupInputError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::DisplayGuidance(cause)
+            | Self::CredentialPreference(cause)
+            | Self::ReadInput(cause)
+            | Self::HiddenInput(cause)
+            | Self::DisplayPrompt(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
 fn collect_credentials(
     input: &mut dyn Read,
     output: &mut dyn Write,
     provider: ProviderDescriptor,
     credentials: &mut CredentialStore,
-) -> Result<(), String> {
+) -> Result<(), SetupInputError> {
     for field in provider.auth_fields {
         match field.role {
             AuthFieldRole::ApiKey if field.secret => {
@@ -1123,7 +1169,7 @@ fn collect_credentials(
                         "{} is set in the environment and overrides the saved credential while set.",
                         field.name
                     )
-                    .map_err(|_| "could not display setup guidance".to_owned())?;
+                    .map_err(SetupInputError::DisplayGuidance)?;
                 }
                 if saved
                     && prompt_yes_no(
@@ -1132,7 +1178,7 @@ fn collect_credentials(
                         &format!("Keep the saved {} credential? [Y/n] ", field.name),
                         true,
                     )
-                    .map_err(|_| "could not read credential preference".to_owned())?
+                    .map_err(SetupInputError::CredentialPreference)?
                 {
                     continue;
                 }
@@ -1144,48 +1190,47 @@ fn collect_credentials(
             AuthFieldRole::CloudflareAccountId => {
                 let account_id = prompt_required_line(input, output, field.setup_prompt)?;
                 CloudflareAccountId::try_from(account_id.as_str())
-                    .map_err(|_| "invalid Cloudflare Account ID".to_owned())?;
+                    .map_err(|_| SetupInputError::InvalidAccountId)?;
                 credentials.insert(field.name, account_id);
             }
             AuthFieldRole::CloudflareGatewayId => {
                 let gateway_id = prompt_line(input, output, field.setup_prompt)
-                    .map_err(|_| "could not read interactive input".to_owned())?
-                    .ok_or_else(|| "setup cancelled; no settings were changed".to_owned())?;
+                    .map_err(SetupInputError::ReadInput)?
+                    .ok_or(SetupInputError::Cancelled)?;
                 if gateway_id.trim().is_empty() {
                     credentials.remove(field.name);
                 } else {
                     let gateway_id = gateway_id.trim().to_owned();
                     CloudflareGatewayId::try_from(gateway_id.as_str())
-                        .map_err(|_| "invalid Cloudflare AI Gateway ID".to_owned())?;
+                        .map_err(|_| SetupInputError::InvalidGatewayId)?;
                     credentials.insert(field.name, gateway_id);
                 }
             }
             AuthFieldRole::AnthropicWorkspaceId => {
                 let workspace_id = prompt_line(input, output, field.setup_prompt)
-                    .map_err(|_| "could not read interactive input".to_owned())?
-                    .ok_or_else(|| "setup cancelled; no settings were changed".to_owned())?;
+                    .map_err(SetupInputError::ReadInput)?
+                    .ok_or(SetupInputError::Cancelled)?;
                 if workspace_id.trim().is_empty() {
                     credentials.remove(field.name);
                 } else {
                     let workspace_id = workspace_id.trim();
                     if AnthropicWorkspaceId::try_from(workspace_id).is_err() {
-                        return Err("invalid Anthropic Workspace ID".to_owned());
+                        return Err(SetupInputError::InvalidWorkspaceId);
                     }
                     credentials.insert(field.name, workspace_id.to_owned());
                 }
             }
             AuthFieldRole::ApiKey => {
-                return Err("provider API key metadata is invalid".to_owned());
+                return Err(SetupInputError::InvalidApiKeyMetadata);
             }
         }
     }
     Ok(())
 }
 
-fn prompt_required_secret(output: &mut dyn Write, prompt: &str) -> Result<String, String> {
+fn prompt_required_secret(output: &mut dyn Write, prompt: &str) -> Result<String, SetupInputError> {
     loop {
-        let value = rpassword::prompt_password(prompt)
-            .map_err(|_| "could not read hidden input; no credential was saved".to_owned())?;
+        let value = rpassword::prompt_password(prompt).map_err(SetupInputError::HiddenInput)?;
         if valid_credential(&value) {
             return Ok(value);
         }
@@ -1193,7 +1238,7 @@ fn prompt_required_secret(output: &mut dyn Write, prompt: &str) -> Result<String
             output,
             "Value must be nonempty and contain no surrounding whitespace or control characters."
         )
-        .map_err(|_| "could not display setup prompt".to_owned())?;
+        .map_err(SetupInputError::DisplayPrompt)?;
     }
 }
 
@@ -1201,13 +1246,13 @@ fn prompt_required_line(
     input: &mut dyn Read,
     output: &mut dyn Write,
     prompt: &str,
-) -> Result<String, String> {
+) -> Result<String, SetupInputError> {
     let value = prompt_line(input, output, prompt)
-        .map_err(|_| "could not read interactive input".to_owned())?
-        .ok_or_else(|| "setup cancelled; no settings were changed".to_owned())?;
+        .map_err(SetupInputError::ReadInput)?
+        .ok_or(SetupInputError::Cancelled)?;
     let value = value.trim().to_owned();
     if value.is_empty() || value.chars().any(char::is_control) {
-        return Err("value must be nonempty and contain no control characters".to_owned());
+        return Err(SetupInputError::InvalidValue);
     }
     Ok(value)
 }
@@ -1334,6 +1379,30 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn required_setup_input_distinguishes_eof_invalid_value_and_io() {
+        let mut output = Vec::new();
+        let cancelled = prompt_required_line(&mut &b""[..], &mut output, "> ").unwrap_err();
+        assert!(matches!(cancelled, SetupInputError::Cancelled));
+        assert_eq!(
+            cancelled.to_string(),
+            "setup cancelled; no settings were changed"
+        );
+        assert!(std::error::Error::source(&cancelled).is_none());
+
+        let invalid = prompt_required_line(&mut &b" \n"[..], &mut output, "> ").unwrap_err();
+        assert!(matches!(invalid, SetupInputError::InvalidValue));
+
+        let read = prompt_required_line(&mut &[0xff][..], &mut output, "> ").unwrap_err();
+        assert!(matches!(read, SetupInputError::ReadInput(_)));
+        assert_eq!(read.to_string(), "could not read interactive input");
+        let cause = std::error::Error::source(&read)
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .unwrap();
+        assert_eq!(cause.kind(), io::ErrorKind::InvalidData);
+    }
+
     #[test]
     fn offline_process_setup_saves_private_roots_without_installing_and_status_reads_them() {
         let _environment_lock = lock_environment();
