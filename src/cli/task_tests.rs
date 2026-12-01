@@ -1429,3 +1429,29 @@ fn task_session_setup_reports_a_missing_checkpoint_as_usage_error() {
         path.display()
     )));
 }
+
+#[test]
+fn task_completion_does_not_save_a_continue_checkpoint() {
+    let fixture = TempWorkspace::new();
+    let checkpoint = fixture.root.join("unused.checkpoint");
+    let args = [
+        OsString::from("--goal"),
+        OsString::from("Complete the task"),
+        OsString::from("--max-actions"),
+        OsString::from("1"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--checkpoint-out"),
+        checkpoint.as_os_str().to_owned(),
+        OsString::from("--no-config"),
+    ];
+    let (code, output, error) = run(
+        &args,
+        "complete finished\n",
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    );
+    assert_eq!(code, 0, "{error}");
+    assert!(output.contains("Task outcome: succeeded"));
+    assert!(!output.contains("Checkpoint saved:"));
+    assert!(!checkpoint.exists());
+}
