@@ -44,7 +44,7 @@ fn require_grant(config: &Config, grant: ToolGrant) -> Result<(), String> {
 
 fn run_bug_fix(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureResult, String> {
     let started = Instant::now();
-    let root = TempRoot::new(class.as_str())?;
+    let root = TempRoot::new(class.as_str()).map_err(|error| error.to_string())?;
     let workspace = root.path().join("workspace");
     let oversized = root.path().join("oversized");
     setup_workspace(&workspace)?;

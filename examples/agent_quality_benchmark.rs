@@ -40,7 +40,8 @@ fn canonical_sha(repo: &Path, sha: &str) -> Result<String, String> {
         return Err("spec SHAs must be full 40-character commit hashes".to_owned());
     }
     let revision = format!("{sha}^{{commit}}");
-    let resolved = git(repo, &["rev-parse", "--verify", &revision])?;
+    let resolved =
+        git(repo, &["rev-parse", "--verify", &revision]).map_err(|error| error.to_string())?;
     if !harness::is_full_sha(&resolved) {
         return Err("git did not resolve a commit SHA".to_owned());
     }
@@ -48,8 +49,10 @@ fn canonical_sha(repo: &Path, sha: &str) -> Result<String, String> {
 }
 
 fn tool_version() -> Result<String, String> {
-    let rustc = run_command(Command::new("rustc").arg("--version"))?;
-    let cargo = run_command(Command::new("cargo").arg("--version"))?;
+    let rustc =
+        run_command(Command::new("rustc").arg("--version")).map_err(|error| error.to_string())?;
+    let cargo =
+        run_command(Command::new("cargo").arg("--version")).map_err(|error| error.to_string())?;
     Ok(format!("{rustc} | {cargo}"))
 }
 
@@ -62,7 +65,7 @@ fn write_pinned_fixture_bundle(
     let mut context = digest::Context::new(&digest::SHA256);
     for path in FIXTURE_FILES {
         let object = format!("{revision}:{path}");
-        let bytes = git_bytes(repo, &["show", &object])?;
+        let bytes = git_bytes(repo, &["show", &object]).map_err(|error| error.to_string())?;
         context.update(path.as_bytes());
         context.update(&[0]);
         context.update(&bytes);
@@ -104,7 +107,8 @@ fn execute_arm(
     git(
         repo,
         &["worktree", "add", "--detach", worktree_arg.as_ref(), &sha],
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let worktree = Worktree {
         repo: repo.to_path_buf(),
         path: worktree_path,
@@ -148,7 +152,8 @@ fn execute_arm(
                 .current_dir(&worktree.path)
                 .env("CARGO_NET_OFFLINE", "true")
                 .env("CARGO_TERM_COLOR", "never"),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
 
         let fixtures = parse_fixture_results(&output_path)?;
         let run_result = harness::arm_result(&request, fixtures);
@@ -175,7 +180,7 @@ fn main() -> ExitCode {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let spec = Spec::load(&spec_path)?;
         let tool_version = tool_version()?;
-        let root = TempRoot::new("benchmark")?;
+        let root = TempRoot::new("benchmark").map_err(|error| error.to_string())?;
         let (baseline, baseline_digest) =
             execute_arm(&repo, root.path(), &spec, ArmKind::Baseline, &tool_version)?;
         let (candidate, candidate_digest) =
@@ -185,7 +190,7 @@ fn main() -> ExitCode {
         }
         let provenance = HarnessProvenance {
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            sha: git(&repo, &["rev-parse", "HEAD"])?,
+            sha: git(&repo, &["rev-parse", "HEAD"]).map_err(|error| error.to_string())?,
             tool_version,
             fixture_revision: spec.fixture_revision.clone(),
             fixture_digest: baseline_digest,

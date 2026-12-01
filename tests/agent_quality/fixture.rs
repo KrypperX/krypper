@@ -57,7 +57,7 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
     for attempt in 1..=request.config.max_attempts {
         attempts = attempt;
         let started = Instant::now();
-        let root = TempRoot::new(class.as_str())?;
+        let root = TempRoot::new(class.as_str()).map_err(|error| error.to_string())?;
         let (result, attempt_effects) = run_attempt(class, request, attempt, root.path())?;
         latencies.push(started.elapsed().as_millis() as u64);
         effects.extend(attempt_effects);
