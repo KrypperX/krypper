@@ -9,24 +9,24 @@ use crate::agent_loop::{
 use crate::brain::{AdapterId, ModelDecisionSource, ModelProvider};
 use crate::fallback::{
     FallbackCheckpoint, FallbackDecisionSource, FallbackProviderResponse, FallbackRuntime,
-    FallbackTaskState, ProviderCompletion,
+    FallbackStopReason, FallbackTaskState, ProviderCompletion,
 };
 use crate::harness::context::ObservationCompactionReport;
 use crate::routing::{AutomaticRoutingRequest, RoutingCandidate, RoutingSelection};
 use serde_json::Value;
 use std::error::Error;
-use std::fmt;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{fmt, io};
 use uuid::Uuid;
 
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 static TASK_CANCELLED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-static TASK_SIGNAL_HANDLER: OnceLock<Result<(), &'static str>> = OnceLock::new();
+static TASK_SIGNAL_HANDLER: OnceLock<io::Result<()>> = OnceLock::new();
 
 pub(super) struct CliFallbackRuntime {
     store: TaskRoutingStateStore,
@@ -45,14 +45,16 @@ pub(super) struct CliFallbackRuntime {
 #[derive(Debug)]
 pub(super) enum CliFallbackRuntimeError {
     TaskRoutingState(TaskRoutingStateError),
-    CancellationRegistration(String),
+    CancellationRegistration(&'static io::Error),
 }
 
 impl fmt::Display for CliFallbackRuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TaskRoutingState(error) => error.fmt(formatter),
-            Self::CancellationRegistration(message) => formatter.write_str(message),
+            Self::CancellationRegistration(_) => {
+                formatter.write_str("could not register task cancellation handler")
+            }
         }
     }
 }
@@ -61,7 +63,7 @@ impl Error for CliFallbackRuntimeError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::TaskRoutingState(error) => Some(error),
-            Self::CancellationRegistration(_) => None,
+            Self::CancellationRegistration(error) => Some(*error),
         }
     }
 }
@@ -272,20 +274,18 @@ impl FallbackRuntime for CliFallbackRuntime {
     }
 }
 
-fn task_cancellation_signal() -> Result<Arc<AtomicBool>, String> {
+fn task_cancellation_signal() -> Result<Arc<AtomicBool>, &'static io::Error> {
     let cancellation = Arc::clone(TASK_CANCELLED.get_or_init(|| Arc::new(AtomicBool::new(false))));
     let registration = TASK_SIGNAL_HANDLER.get_or_init(|| {
         signal_hook::flag::register_conditional_shutdown(
             signal_hook::consts::SIGINT,
             130,
             Arc::clone(&cancellation),
-        )
-        .map_err(|_| "could not register task cancellation handler")?;
+        )?;
         signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancellation))
             .map(|_| ())
-            .map_err(|_| "could not register task cancellation handler")
     });
-    registration.map_err(str::to_owned)?;
+    registration.as_ref()?;
     Ok(cancellation)
 }
 
@@ -310,6 +310,21 @@ pub(super) enum TaskDecisionSource {
     },
     Fallback(Box<FallbackDecisionSource<CliFallbackRuntime>>),
 }
+
+#[derive(Debug)]
+pub(super) struct FallbackReconciliationError(FallbackStopReason);
+
+impl fmt::Display for FallbackReconciliationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "fallback task state could not be reconciled: {:?}",
+            self.0
+        )
+    }
+}
+
+impl Error for FallbackReconciliationError {}
 
 impl TaskDecisionSource {
     pub(super) fn take_token_usage(&mut self) -> Option<crate::brain::ModelTokenUsage> {
@@ -336,16 +351,12 @@ impl TaskDecisionSource {
     pub(super) fn reconcile_completed_turn(
         &mut self,
         observations: &[WorkspaceObservation],
-    ) -> Result<(), String> {
+    ) -> Result<(), FallbackReconciliationError> {
         match self {
             Self::Single { .. } => Ok(()),
-            Self::Fallback(source) => {
-                source
-                    .reconcile_completed_turn(observations)
-                    .map_err(|reason| {
-                        format!("fallback task state could not be reconciled: {reason:?}")
-                    })
-            }
+            Self::Fallback(source) => source
+                .reconcile_completed_turn(observations)
+                .map_err(FallbackReconciliationError),
         }
     }
 }
@@ -550,9 +561,35 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_registration_error_is_an_exact_message_without_source() {
-        let error = CliFallbackRuntimeError::CancellationRegistration("probe message".to_owned());
-        assert_eq!(error.to_string(), "probe message");
-        assert!(error.source().is_none());
+    fn cancellation_registration_error_preserves_message_and_io_source() {
+        static REGISTRATION_FAILURE: OnceLock<io::Error> = OnceLock::new();
+        let cause = REGISTRATION_FAILURE.get_or_init(|| io::ErrorKind::PermissionDenied.into());
+        let error = CliFallbackRuntimeError::CancellationRegistration(cause);
+        assert_eq!(
+            error.to_string(),
+            "could not register task cancellation handler"
+        );
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn fallback_reconciliation_error_preserves_the_reason_and_message() {
+        let error = FallbackReconciliationError(FallbackStopReason::UnresolvedProviderRequest);
+        assert!(matches!(
+            error.0,
+            FallbackStopReason::UnresolvedProviderRequest
+        ));
+        assert_eq!(
+            error.to_string(),
+            "fallback task state could not be reconciled: UnresolvedProviderRequest"
+        );
     }
 }
