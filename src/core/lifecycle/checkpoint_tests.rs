@@ -395,3 +395,36 @@ fn version_one_process_evidence_requires_fresh_full_suite_verification() {
         Some(crate::harness::execution::ProcessTestVerificationStatus::Failed)
     );
 }
+
+#[test]
+fn restored_activity_history_requires_ordered_sequences() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task = session.create_task("record workspace activity");
+    task.transition(TaskState::Running).unwrap();
+    let task_id = task.id();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+    session
+        .complete_turn_with_activity(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "done".to_owned(),
+            },
+            &[TurnActivitySummary::FileCreated { bytes_written: 7 }],
+        )
+        .unwrap();
+
+    let bytes = session.export_checkpoint().unwrap();
+    TaskSession::restore_checkpoint_in_workspace(&bytes, workspace.0.path()).unwrap();
+
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    document["tasks"][0]["activity_history"][0]["sequence"] = serde_json::json!(2);
+    let inconsistent = serde_json::to_vec(&document).unwrap();
+    assert_eq!(
+        TaskSession::restore_checkpoint_in_workspace(&inconsistent, workspace.0.path())
+            .unwrap_err(),
+        TaskSessionCheckpointError::InvalidCheckpoint,
+    );
+}

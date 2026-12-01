@@ -1043,19 +1043,7 @@ fn validate_restored_task(task: &Task) -> Result<(), TaskSessionCheckpointError>
         return Err(TaskSessionCheckpointError::InvalidCheckpoint);
     }
 
-    let mut activity_by_turn: HashMap<Uuid, Vec<TurnActivitySummary>> = HashMap::new();
-    for (index, event) in task.activity_history.iter().enumerate() {
-        if event.task_id != task.id
-            || event.sequence != checkpoint_sequence(index)?
-            || !turns_by_id.contains_key(&event.turn_id)
-        {
-            return Err(TaskSessionCheckpointError::InvalidCheckpoint);
-        }
-        activity_by_turn
-            .entry(event.turn_id)
-            .or_default()
-            .push(event.summary);
-    }
+    let activity_by_turn = index_restored_activity_history(task, &turns_by_id)?;
 
     for turn in &task.turns {
         if turn.task_id != task.id
@@ -1100,6 +1088,26 @@ fn validate_restored_task(task: &Task) -> Result<(), TaskSessionCheckpointError>
         return Err(TaskSessionCheckpointError::InvalidCheckpoint);
     }
     Ok(())
+}
+
+fn index_restored_activity_history(
+    task: &Task,
+    turns_by_id: &HashMap<Uuid, &Turn>,
+) -> Result<HashMap<Uuid, Vec<TurnActivitySummary>>, TaskSessionCheckpointError> {
+    let mut activity_by_turn: HashMap<Uuid, Vec<TurnActivitySummary>> = HashMap::new();
+    for (index, event) in task.activity_history.iter().enumerate() {
+        if event.task_id != task.id
+            || event.sequence != checkpoint_sequence(index)?
+            || !turns_by_id.contains_key(&event.turn_id)
+        {
+            return Err(TaskSessionCheckpointError::InvalidCheckpoint);
+        }
+        activity_by_turn
+            .entry(event.turn_id)
+            .or_default()
+            .push(event.summary);
+    }
+    Ok(activity_by_turn)
 }
 
 #[cfg(test)]
