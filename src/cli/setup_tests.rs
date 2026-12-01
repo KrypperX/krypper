@@ -1,3 +1,4 @@
+use super::status::write_status;
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::test_support::{lock_environment, RestoreEnvironmentVariable, TempDir};
@@ -470,4 +471,28 @@ fn setup_review_hides_credential_values() {
     assert!(output.contains("gpt-4.1"));
     assert!(output.contains("values hidden"));
     assert!(!output.contains(secret));
+}
+
+#[test]
+fn setup_status_preserves_writer_errors() {
+    struct ClosedOutput;
+
+    impl Write for ClosedOutput {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "status output closed",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    let error = write_status(&mut ClosedOutput, None, 0, 0, &paths, false).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(error.to_string(), "status output closed");
 }
