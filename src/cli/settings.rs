@@ -58,6 +58,7 @@ pub(super) enum CredentialStoreError {
     SecureRandomUnavailable,
     AuthenticationFailed(PathBuf),
     TransactionInterrupted(PathBuf),
+    JournalWrite(PathBuf, PrivateFileWriteError),
     StaleStore(PathBuf),
 }
 
@@ -221,7 +222,7 @@ impl fmt::Display for CredentialStoreError {
                 "credential store '{}' failed authentication; saved credentials were not loaded",
                 path.display()
             ),
-            Self::TransactionInterrupted(path) => write!(
+            Self::TransactionInterrupted(path) | Self::JournalWrite(path, _) => write!(
                 formatter,
                 "credential storage at '{}' has an interrupted update; retry `krypper setup` when the system credential vault is available",
                 path.display()
@@ -235,7 +236,14 @@ impl fmt::Display for CredentialStoreError {
     }
 }
 
-impl std::error::Error for CredentialStoreError {}
+impl std::error::Error for CredentialStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::JournalWrite(_, cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 impl PermissionModeSettingsError {
     fn io(action: SettingsIoAction, path: &Path, source: io::Error) -> Self {
@@ -370,15 +378,15 @@ impl std::error::Error for PrivateFileWriteError {
 }
 
 trait CredentialFileWriter {
-    fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
+    fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError>;
     fn write_document(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError>;
 }
 
 struct PrivateCredentialFileWriter;
 
 impl CredentialFileWriter for PrivateCredentialFileWriter {
-    fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
-        write_private_file(path, bytes, "credential transaction journal")
+    fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+        persist_private_file(path, bytes, "credential transaction journal")
     }
 
     fn write_document(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
@@ -1442,7 +1450,7 @@ fn write_credential_journal(
         .map_err(|_| CredentialStoreError::TransactionInterrupted(path.to_owned()))?;
     writer
         .write_journal(&credential_journal_path(path), &bytes)
-        .map_err(|_| CredentialStoreError::TransactionInterrupted(path.to_owned()))
+        .map_err(|cause| CredentialStoreError::JournalWrite(path.to_owned(), cause))
 }
 
 fn read_credential_journal(
@@ -1610,26 +1618,13 @@ pub(super) fn valid_credential(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+#[cfg(test)]
 pub(super) fn write_private_file(
     path: &Path,
     bytes: &[u8],
     description: &str,
-) -> Result<(), String> {
-    write_private_file_with_directory_sync(path, bytes, description, sync_parent_directory)
-}
-
-fn write_private_file_with_directory_sync(
-    path: &Path,
-    bytes: &[u8],
-    description: &str,
-    sync_directory: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<(), String> {
-    write_private_file_with_outcome(path, bytes, description, sync_directory).map_err(|error| {
-        match error {
-            PrivateFileWriteError::BeforeCommit { message, .. }
-            | PrivateFileWriteError::AfterCommit { message, .. } => message,
-        }
-    })
+) -> Result<(), PrivateFileWriteError> {
+    persist_private_file(path, bytes, description)
 }
 
 pub(super) fn persist_private_file(
@@ -2024,7 +2019,7 @@ mod tests {
     struct FailBeforeCredentialReplace;
 
     impl CredentialFileWriter for FailBeforeCredentialReplace {
-        fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
             PrivateCredentialFileWriter.write_journal(path, bytes)
         }
 
@@ -2038,13 +2033,12 @@ mod tests {
     struct CommitThenReportSyncFailure;
 
     impl CredentialFileWriter for CommitThenReportSyncFailure {
-        fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
             PrivateCredentialFileWriter.write_journal(path, bytes)
         }
 
         fn write_document(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
-            write_private_file(path, bytes, "credential store")
-                .map_err(PrivateFileWriteError::before)?;
+            persist_private_file(path, bytes, "credential store")?;
             Err(PrivateFileWriteError::AfterCommit {
                 message: "simulated directory sync failure".to_owned(),
                 source: None,
@@ -3005,12 +2999,36 @@ mod tests {
     }
 
     #[test]
+    fn journal_write_failure_retains_the_private_write_outcome() {
+        let directory = TempDir::new();
+        let path = directory.path().join("credentials.json");
+        fs::create_dir(credential_journal_path(&path)).unwrap();
+        let journal = CredentialTransaction {
+            version: CREDENTIAL_TRANSACTION_VERSION,
+            old_key_reference: None,
+            new_key_reference: None,
+        };
+        let error =
+            write_credential_journal(&path, &journal, &PrivateCredentialFileWriter).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            CredentialStoreError::TransactionInterrupted(path.clone()).to_string()
+        );
+        assert!(matches!(
+            std::error::Error::source(&error)
+                .and_then(|cause| cause.downcast_ref::<PrivateFileWriteError>()),
+            Some(PrivateFileWriteError::BeforeCommit { .. })
+        ));
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn reports_a_directory_sync_failure_after_the_file_was_saved() {
         let directory = TempDir::new();
         let path = directory.path().join("krypper").join("config.toml");
         let mut sync_calls = 0;
 
-        let error = write_private_file_with_directory_sync(
+        let error = write_private_file_with_outcome(
             &path,
             b"saved contents",
             "model configuration",
@@ -3024,8 +3042,9 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(sync_calls, 1);
-        assert!(error.contains("saved"));
-        assert!(error.contains("sync"));
+        assert!(matches!(error, PrivateFileWriteError::AfterCommit { .. }));
+        assert!(error.to_string().contains("saved"));
+        assert!(error.to_string().contains("sync"));
         assert_eq!(fs::read(path).unwrap(), b"saved contents");
     }
 }

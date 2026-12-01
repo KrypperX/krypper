@@ -251,7 +251,7 @@ pub(super) fn save_provider_profiles(
             "provider profiles exceed {MAX_PROVIDER_PROFILE_BYTES} bytes"
         ));
     }
-    write_private_file(path, &bytes, "provider profiles")
+    write_private_file(path, &bytes, "provider profiles").map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
