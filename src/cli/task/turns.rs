@@ -1,0 +1,454 @@
+use super::super::checkpoint_files::write_task_checkpoint;
+use super::super::fallback_runtime::TaskDecisionSource;
+use super::super::outcome::write_observation;
+use super::super::task_args::parse_task_action;
+use super::verified_task::{run_verified_turn, VerifiedTaskControl, VerifiedTaskReport};
+use super::MAX_TASK_ACTION_LINE_BYTES;
+use crate::agent_loop::{
+    BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
+};
+use crate::brain::ModelDecisionSource;
+use crate::harness::execution::{
+    run_goal_turn_with_budget_and_permission_gate, workspace_action_name, ActionPermissionGate,
+    GoalTurnResult,
+};
+use crate::harness::recovery::prepare_checkpoint_for_pause;
+use crate::harness::verification::reconcile_task_state;
+use crate::task_lifecycle::{TaskSession, TurnState};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+pub(super) struct TaskTurnOptions<'a> {
+    pub(super) task_id: uuid::Uuid,
+    pub(super) goal: &'a str,
+    pub(super) max_actions: usize,
+    pub(super) verified: bool,
+    pub(super) verify_files: &'a [PathBuf],
+    pub(super) checkpoint_out: Option<&'a Path>,
+    pub(super) activity_jsonl: bool,
+    pub(super) stream_events_jsonl: bool,
+    pub(super) model_usage_jsonl: bool,
+}
+
+pub(super) struct TaskTurnSources<'a> {
+    pub(super) turn_id: uuid::Uuid,
+    pub(super) model_source: &'a mut Option<ModelDecisionSource>,
+    pub(super) task_decision_source: &'a mut Option<TaskDecisionSource>,
+    pub(super) task_cancellation: Option<&'a AtomicBool>,
+    pub(super) initial_selection: Option<crate::routing::RoutingSelection>,
+}
+
+pub(super) struct TaskTurnRun {
+    pub(super) turn_id: uuid::Uuid,
+    pub(super) turn_results: Vec<GoalTurnResult>,
+    pub(super) verified_report: Option<VerifiedTaskReport>,
+    pub(super) paused_checkpoint: Option<PathBuf>,
+    pub(super) actions_taken: usize,
+}
+
+pub(super) fn run_task_turns(
+    session: &mut TaskSession,
+    mut reader: BufReader<&mut dyn Read>,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+    permission_gate: &mut ActionPermissionGate<'_>,
+    options: TaskTurnOptions<'_>,
+    sources: TaskTurnSources<'_>,
+) -> io::Result<TaskTurnRun> {
+    let TaskTurnOptions {
+        task_id,
+        goal,
+        max_actions,
+        verified,
+        verify_files,
+        checkpoint_out,
+        activity_jsonl,
+        stream_events_jsonl,
+        model_usage_jsonl,
+    } = options;
+    let TaskTurnSources {
+        mut turn_id,
+        model_source,
+        task_decision_source,
+        task_cancellation,
+        initial_selection: mut last_reported_selection,
+    } = sources;
+    let mut line = Vec::new();
+    let mut observation_number = 0;
+    let mut decisions = 0;
+    let mut stream_error = None;
+    let mut actions_taken = 0;
+    let mut turn_results = Vec::new();
+    let mut verified_report = None;
+    let mut correction_used = false;
+    let mut paused_checkpoint = None;
+    // The emitter's sequence is scoped to this CLI invocation, not TaskSession history.
+    let mut stream_event_sequence = 1_u64;
+    let mut last_stream_positions = Vec::new();
+    loop {
+        let mut displayed_observations = 0;
+        let (result, stop_reason, reconcile_after_run, iteration_actions) = if verified {
+            let Some(source) = model_source
+                .as_mut()
+                .and_then(ModelDecisionSource::ollama_source_mut)
+            else {
+                return Err(io::Error::other(
+                    "verified mode requires a local Ollama model",
+                ));
+            };
+            let mut control = VerifiedTaskControl {
+                reader: &mut reader,
+                line: &mut line,
+                error,
+            };
+            let mut batch = run_verified_turn(
+                session,
+                task_id,
+                turn_id,
+                goal,
+                max_actions - actions_taken,
+                verify_files,
+                !correction_used,
+                checkpoint_out.is_some(),
+                source,
+                &mut control,
+                permission_gate,
+            )?;
+            correction_used |= batch.correction_attempted;
+            let stop_reason = batch.stop_reason;
+            let report = VerifiedTaskReport {
+                verification: batch.verification,
+                correction_status: batch.correction_status,
+                stop_reason,
+                test_verification: batch.test_verification,
+            };
+            let iteration_actions = batch.actions_taken;
+            let result = batch
+                .turns
+                .pop()
+                .ok_or_else(|| io::Error::other("verified task did not produce a turn result"))?;
+            for earlier_result in batch.turns {
+                for observation in earlier_result.observations() {
+                    write_observation(output, observation_number + 1, observation)?;
+                    observation_number += 1;
+                }
+                turn_results.push(earlier_result);
+            }
+            for observation in result.observations() {
+                write_observation(output, observation_number + 1, observation)?;
+                observation_number += 1;
+            }
+            displayed_observations = result.observations().len();
+            turn_id = result.turn_id();
+            verified_report = Some(report);
+            (result, stop_reason, false, iteration_actions)
+        } else {
+            let result = {
+                let mut decision_source = CliDecisionSource {
+                    needs_project_guidance: task_decision_source.is_some(),
+                    decide: |decision_goal: &str,
+                             observations: &[WorkspaceObservation],
+                             project_guidance: Option<&str>| {
+                        while displayed_observations < observations.len() {
+                            if let Err(cause) = write_observation(
+                                output,
+                                observation_number + 1,
+                                &observations[displayed_observations],
+                            ) {
+                                stream_error = Some(cause);
+                                return WorkspaceAction::Unsupported {
+                                    action: "unable to display action observation".to_owned(),
+                                };
+                            }
+                            displayed_observations += 1;
+                            observation_number += 1;
+                        }
+                        if let Err(cause) = output.flush() {
+                            stream_error = Some(cause);
+                            return WorkspaceAction::Unsupported {
+                                action: "unable to display action observation".to_owned(),
+                            };
+                        }
+
+                        if task_cancellation
+                            .is_some_and(|cancellation| cancellation.load(Ordering::SeqCst))
+                        {
+                            return WorkspaceAction::Cancel;
+                        }
+
+                        decisions += 1;
+                        if let Some(decision_source) = task_decision_source.as_mut() {
+                            if let Err(cause) =
+                                writeln!(error, "model decision {decisions}/{max_actions}")
+                                    .and_then(|()| error.flush())
+                            {
+                                stream_error = Some(cause);
+                                return WorkspaceAction::Unsupported {
+                                    action: "unable to display model decision progress".to_owned(),
+                                };
+                            }
+                            let model_started = Instant::now();
+                            let action = decision_source.choose_action_with_root_project_guidance(
+                                decision_goal,
+                                observations,
+                                project_guidance,
+                            );
+                            if task_cancellation
+                                .is_some_and(|cancellation| cancellation.load(Ordering::SeqCst))
+                            {
+                                return WorkspaceAction::Cancel;
+                            }
+                            if let Some(report) = decision_source.take_observation_compaction() {
+                                let event = serde_json::json!({
+                                    "type": "observation_context_compacted",
+                                    "decision": decisions,
+                                    "original_bytes": report.original_bytes,
+                                    "sent_bytes": report.sent_bytes,
+                                    "compacted_fields": report.compacted_fields,
+                                    "omitted_bytes": report.omitted_bytes,
+                                });
+                                if let Err(cause) =
+                                    writeln!(error, "KRYPPER_CONTEXT_COMPACTION {event}")
+                                        .and_then(|()| error.flush())
+                                {
+                                    stream_error = Some(cause);
+                                    return WorkspaceAction::Unsupported {
+                                        action: "unable to display context compaction report"
+                                            .to_owned(),
+                                    };
+                                }
+                            }
+                            if let Some(selection) = decision_source.current_selection() {
+                                if last_reported_selection.as_ref() != Some(&selection) {
+                                    let _ = writeln!(
+                                        error,
+                                        "krypper: selected route {}/{} ({})",
+                                        selection.provider.as_deref().unwrap_or("unknown"),
+                                        selection.model,
+                                        selection.reason.as_str()
+                                    );
+                                    last_reported_selection = Some(selection);
+                                }
+                            }
+                            if model_usage_jsonl {
+                                let elapsed_ms = model_started.elapsed().as_millis() as u64;
+                                let usage = decision_source.take_token_usage();
+                                let event = serde_json::json!({
+                                    "type": "model_token_usage",
+                                    "decision": decisions,
+                                    "elapsed_ms": elapsed_ms,
+                                    "prompt_tokens": usage.and_then(|value| value.prompt_tokens),
+                                    "completion_tokens": usage.and_then(|value| value.completion_tokens),
+                                    "total_tokens": usage.and_then(|value| value.total_tokens),
+                                });
+                                if let Err(cause) = writeln!(error, "KRYPPER_MODEL_USAGE {event}")
+                                    .and_then(|()| error.flush())
+                                {
+                                    stream_error = Some(cause);
+                                    return WorkspaceAction::Unsupported {
+                                        action: "unable to display model usage event".to_owned(),
+                                    };
+                                }
+                            }
+                            if let Err(cause) = writeln!(
+                                output,
+                                "Model selected action: {}",
+                                workspace_action_name(&action)
+                            ) {
+                                stream_error = Some(cause);
+                                return WorkspaceAction::Unsupported {
+                                    action: "unable to display model action".to_owned(),
+                                };
+                            }
+                            return action;
+                        }
+                        if let Err(cause) = if activity_jsonl {
+                            writeln!(error, "action {decisions}/{max_actions}> ")
+                        } else {
+                            write!(error, "action {decisions}/{max_actions}> ")
+                        }
+                        .and_then(|()| error.flush())
+                        {
+                            stream_error = Some(cause);
+                            return WorkspaceAction::Unsupported {
+                                action: "unable to display action prompt".to_owned(),
+                            };
+                        }
+
+                        line.clear();
+                        match (&mut reader)
+                            .take(MAX_TASK_ACTION_LINE_BYTES as u64 + 1)
+                            .read_until(b'\n', &mut line)
+                        {
+                            Ok(0) => WorkspaceAction::Unsupported {
+                                action: "end of input before the next action".to_owned(),
+                            },
+                            Ok(bytes_read) if bytes_read > MAX_TASK_ACTION_LINE_BYTES => {
+                                WorkspaceAction::Unsupported {
+                                    action: format!(
+                                "action line exceeds limit of {MAX_TASK_ACTION_LINE_BYTES} bytes"
+                            ),
+                                }
+                            }
+                            Ok(_) => match std::str::from_utf8(&line) {
+                                Ok(line) => parse_task_action(line),
+                                Err(cause) => WorkspaceAction::Unsupported {
+                                    action: format!("input error: {cause}"),
+                                },
+                            },
+                            Err(cause) => WorkspaceAction::Unsupported {
+                                action: format!("input error: {cause}"),
+                            },
+                        }
+                    },
+                };
+                run_goal_turn_with_budget_and_permission_gate(
+                    session,
+                    task_id,
+                    turn_id,
+                    goal,
+                    max_actions - actions_taken,
+                    &mut decision_source,
+                    permission_gate,
+                )
+                .map_err(io::Error::other)?
+            };
+            let stop_reason = result.stop_reason();
+            let iteration_actions = result.actions_taken();
+            (result, stop_reason, true, iteration_actions)
+        };
+        actions_taken += iteration_actions;
+
+        if reconcile_after_run {
+            if stop_reason != GoalTurnStopReason::Cancelled {
+                if let Some(decision_source) = task_decision_source.as_mut() {
+                    decision_source
+                        .reconcile_completed_turn(result.observations())
+                        .map_err(io::Error::other)?;
+                }
+            }
+            reconcile_task_state(session, task_id, stop_reason)?;
+        }
+        if activity_jsonl {
+            crate::streaming::write_activity_positions(session, error)?;
+        }
+        if stream_events_jsonl {
+            // Reuse the authoritative metadata-only snapshot. Do not project
+            // raw model deltas, tool arguments, or workspace observations.
+            let positions = crate::streaming::snapshot_positions(session);
+            for position in &positions {
+                if last_stream_positions
+                    .iter()
+                    .any(|old: &crate::streaming::ActivityPosition| old == position)
+                {
+                    continue;
+                }
+                let next = stream_event_sequence
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("stream event sequence exhausted"))?;
+                let envelope = crate::streaming::StreamEnvelope {
+                    version: 1,
+                    sequence: stream_event_sequence,
+                    event: crate::streaming::StreamEvent::ActivityPositionUpdated {
+                        task_id: position.task_id.clone(),
+                        lifecycle_position: position.lifecycle_position,
+                        activity_position: position.activity_position,
+                    },
+                };
+                serde_json::to_writer(&mut *error, &envelope).map_err(io::Error::other)?;
+                error.write_all(b"\n")?;
+                error.flush()?;
+                stream_event_sequence = next;
+            }
+            last_stream_positions = positions;
+        }
+
+        if let Some(cause) = stream_error.take() {
+            return Err(cause);
+        }
+        for observation in result.observations().iter().skip(displayed_observations) {
+            write_observation(output, observation_number + 1, observation)?;
+            observation_number += 1;
+        }
+        turn_results.push(result);
+
+        match advance_task_turn(session, task_id, stop_reason, checkpoint_out)? {
+            TaskTurnProgress::Next(next_turn_id) => turn_id = next_turn_id,
+            TaskTurnProgress::Paused(path) => {
+                paused_checkpoint = Some(path);
+                break;
+            }
+            TaskTurnProgress::Stopped => break,
+        }
+    }
+
+    Ok(TaskTurnRun {
+        turn_id,
+        turn_results,
+        verified_report,
+        paused_checkpoint,
+        actions_taken,
+    })
+}
+
+enum TaskTurnProgress {
+    Next(uuid::Uuid),
+    Paused(PathBuf),
+    Stopped,
+}
+
+fn advance_task_turn(
+    session: &mut TaskSession,
+    task_id: uuid::Uuid,
+    stop_reason: GoalTurnStopReason,
+    checkpoint_out: Option<&Path>,
+) -> io::Result<TaskTurnProgress> {
+    if stop_reason != GoalTurnStopReason::Continued {
+        return Ok(TaskTurnProgress::Stopped);
+    }
+    if let Some(path) = checkpoint_out {
+        let checkpoint = prepare_checkpoint_for_pause(session, task_id)?;
+        write_task_checkpoint(path, &checkpoint)?;
+        return Ok(TaskTurnProgress::Paused(path.to_path_buf()));
+    }
+    let task = session
+        .get_task_mut(task_id)
+        .ok_or_else(|| io::Error::other("task was not found in its session"))?;
+    let turn_id = task.create_turn().map_err(io::Error::other)?;
+    task.transition_turn(turn_id, TurnState::Running)
+        .map_err(io::Error::other)?;
+    Ok(TaskTurnProgress::Next(turn_id))
+}
+
+struct CliDecisionSource<F> {
+    needs_project_guidance: bool,
+    decide: F,
+}
+
+impl<F> BoundedDecisionSource for CliDecisionSource<F>
+where
+    F: FnMut(&str, &[WorkspaceObservation], Option<&str>) -> WorkspaceAction,
+{
+    fn choose_action(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        (self.decide)(goal, observations, None)
+    }
+
+    fn needs_root_project_guidance(&self) -> bool {
+        self.needs_project_guidance
+    }
+
+    fn choose_action_with_root_project_guidance(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+    ) -> WorkspaceAction {
+        (self.decide)(goal, observations, guidance)
+    }
+}
