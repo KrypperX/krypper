@@ -6,6 +6,7 @@ use crate::task_lifecycle::{TaskSession, TaskState, TurnActivitySummary, TurnOut
 #[cfg(target_os = "linux")]
 use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
@@ -1385,6 +1386,45 @@ fn verified_cli_rejects_non_utf8_verification_paths_before_model_request() {
     let (code, _, error) = run(&args, "", SocketAddr::from(([127, 0, 0, 1], 0)));
     assert_eq!(code, 2);
     assert!(error.contains("verification file paths must be valid UTF-8"));
+}
+
+#[test]
+fn task_requires_action_limit_before_loading_saved_selection() {
+    let args = [
+        "--permission-mode",
+        "ask",
+        "--goal",
+        "Create the requested output",
+        "--verified",
+        "--verify-file",
+        "expected.txt",
+    ]
+    .map(OsString::from);
+    let selection_loads = Cell::new(0);
+    let mut input = Cursor::new(Vec::<u8>::new());
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+
+    let code = run_task_with_selection_loader(
+        &args,
+        &mut input,
+        &mut output,
+        &mut error,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        true,
+        |_| {
+            selection_loads.set(selection_loads.get() + 1);
+            Ok(None)
+        },
+    )
+    .expect("report the missing action limit");
+
+    assert_eq!(code, 2);
+    assert!(output.is_empty());
+    assert!(String::from_utf8(error)
+        .unwrap()
+        .contains("the following argument is required: --max-actions"));
+    assert_eq!(selection_loads.get(), 0);
 }
 
 #[test]
