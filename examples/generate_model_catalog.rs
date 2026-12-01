@@ -160,7 +160,7 @@ fn write_catalog_files_atomically(
 ) -> Result<(), String> {
     let metadata_value: Value =
         serde_json::from_slice(metadata).map_err(|error| error.to_string())?;
-    validate_slim_snapshot(snapshot, &metadata_value)?;
+    validate_slim_snapshot(snapshot, &metadata_value).map_err(|error| error.to_string())?;
     let old_snapshot = fs::read(snapshot_path).map_err(|error| error.to_string())?;
     let old_metadata = fs::read(metadata_path).map_err(|error| error.to_string())?;
 
@@ -195,7 +195,8 @@ fn write_catalog_files_atomically(
         if written_snapshot != snapshot || written_metadata != metadata {
             return Err("catalog files differ from the staged contents".to_owned());
         }
-        validate_slim_snapshot(&written_snapshot, &written_metadata_value)?;
+        validate_slim_snapshot(&written_snapshot, &written_metadata_value)
+            .map_err(|error| error.to_string())?;
         Ok(())
     })();
     if let Err(check_error) = post_write_check {
