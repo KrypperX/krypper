@@ -406,16 +406,13 @@ fn restored_activity_history_requires_ordered_sequences() {
     let turn_id = task.create_turn().unwrap();
     task.transition_turn(turn_id, TurnState::Running).unwrap();
     session
-        .create_workspace_file(task_id, turn_id, Path::new("activity.txt"), "fixture")
-        .unwrap();
-    session
-        .get_task_mut(task_id)
-        .unwrap()
-        .complete_turn(
+        .complete_turn_with_activity(
+            task_id,
             turn_id,
             TurnOutcome::Success {
                 result: "done".to_owned(),
             },
+            &[TurnActivitySummary::FileCreated { bytes_written: 7 }],
         )
         .unwrap();
 
