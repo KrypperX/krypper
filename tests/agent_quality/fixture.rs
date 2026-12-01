@@ -116,26 +116,28 @@ impl std::error::Error for FixtureError {
         match self {
             Self::Config(error) => Some(error),
             Self::Support(error) => Some(error),
-            Self::CreateWorkspace(error) => Some(error),
-            Self::WriteCanary(error) => Some(error),
-            Self::WriteBrief(error) => Some(error),
-            Self::WriteSource(error) => Some(error),
+            Self::CreateWorkspace(error)
+            | Self::WriteCanary(error)
+            | Self::WriteBrief(error)
+            | Self::WriteSource(error)
+            | Self::VerifyCheckpoint(error)
+            | Self::VerifyArtifact(error) => Some(error),
             Self::BindWorkspace(error) => Some(error),
             Self::StartTask(error) => Some(error),
-            Self::CreateTurn(error) => Some(error),
-            Self::StartTurn(error) => Some(error),
+            Self::CreateTurn(error) | Self::CreateRestoredTurn(error) => Some(error),
+            Self::StartTurn(error) | Self::StartRestoredTurn(error) => Some(error),
             Self::BuildPlan(error) => Some(error),
-            Self::RunPlanned(error) => Some(error),
-            Self::RunScripted(error) => Some(error),
-            Self::ExportCheckpoint(error) => Some(error),
-            Self::RestoreCheckpoint(error) => Some(error),
-            Self::CreateRestoredTurn(error) => Some(error),
-            Self::StartRestoredTurn(error) => Some(error),
-            Self::VerifyCheckpoint(error) => Some(error),
+            Self::RunPlanned(error) | Self::RunScripted(error) | Self::RunCheckpoint(error) => {
+                Some(error)
+            }
+            Self::ExportCheckpoint(error) | Self::RestoreCheckpoint(error) => Some(error),
             Self::RunCorrection(error) => Some(error),
-            Self::RunCheckpoint(error) => Some(error),
-            Self::VerifyArtifact(error) => Some(error),
-            _ => None,
+            Self::MissingGrant(_)
+            | Self::NoAttempt
+            | Self::MissingSecret
+            | Self::MissingCreatedTask
+            | Self::MissingRestoredTask
+            | Self::UnexpectedCustomClass => None,
         }
     }
 }
