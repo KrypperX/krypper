@@ -269,6 +269,8 @@ where
     )
 }
 
+/// Fail a correction task only after closing an active follow-up turn. The original
+/// execution error remains the caller-visible error when cleanup succeeds.
 fn fail_correction_task(
     session: &mut TaskSession,
     task_id: Uuid,

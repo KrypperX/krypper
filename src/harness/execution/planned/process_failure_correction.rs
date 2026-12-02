@@ -39,45 +39,6 @@ pub fn run_goal_turn_with_process_failure_correction<D, E, P, PE>(
     goal: &str,
     max_actions: usize,
     required_checks: &[RequiredCompletionCheck],
-    check_evidence: E,
-    correction_plan: P,
-    decision_source: &mut D,
-) -> Result<ProcessFailureCorrectionResult, ProcessFailureCorrectionError>
-where
-    D: BoundedDecisionSource + ?Sized,
-    E: FnMut(&TaskSession, &GoalTurnResult) -> Vec<CompletionCheckEvidence>,
-    P: FnMut(
-        &mut D,
-        &TaskSession,
-        &GoalTurnResult,
-        &ProcessResult,
-        &CompletionVerification,
-        &str,
-        usize,
-    ) -> Result<WorkspacePlan, PE>,
-    PE: fmt::Display,
-{
-    run_goal_turn_with_process_failure_correction_inner(
-        session,
-        task_id,
-        turn_id,
-        goal,
-        max_actions,
-        required_checks,
-        check_evidence,
-        correction_plan,
-        decision_source,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_goal_turn_with_process_failure_correction_inner<D, E, P, PE>(
-    session: &mut TaskSession,
-    task_id: Uuid,
-    turn_id: Uuid,
-    goal: &str,
-    max_actions: usize,
-    required_checks: &[RequiredCompletionCheck],
     mut check_evidence: E,
     mut correction_plan: P,
     decision_source: &mut D,
@@ -119,11 +80,14 @@ where
     let initial_verification = verify_completion_checks(required_checks, &initial_evidence);
     let Some(failure) = last_correctable_process_failure(&initial_result) else {
         let test_verification = process_test_verification(&initial_result, false, None);
-        return finish_process_without_correction(
+        let final_turn_stop_reason = initial_result.stop_reason();
+        return finish_process_correction(
             session,
             task_id,
             initial_result,
             initial_verification,
+            None,
+            final_turn_stop_reason,
             required_checks,
             &initial_evidence,
             test_verification,
@@ -132,11 +96,14 @@ where
 
     let remaining_actions = max_actions.saturating_sub(initial_result.actions_taken());
     if remaining_actions < MIN_PROCESS_CORRECTION_ACTIONS {
-        return finish_process_without_correction(
+        let final_turn_stop_reason = initial_result.stop_reason();
+        return finish_process_correction(
             session,
             task_id,
             initial_result,
             initial_verification,
+            None,
+            final_turn_stop_reason,
             required_checks,
             &initial_evidence,
             ProcessTestVerificationStatus::Failed,
@@ -177,38 +144,20 @@ where
             return Err(ProcessFailureCorrectionError::Execution(error));
         }
     };
-    let test_verification = task_test_verification(
-        session,
-        task_id,
-        Some(process_test_verification(
-            &correction_result,
-            true,
-            Some(failure),
-        )),
-    )
-    .unwrap_or(ProcessTestVerificationStatus::Failed);
+    let test_verification = process_test_verification(&correction_result, true, Some(failure));
     let final_evidence = check_evidence(session, &correction_result);
-    let final_stop_reason = stop_reason_after_test_verification(
-        correction_result.stop_reason(),
-        Some(test_verification),
-    );
-    let final_verification = reconcile_task_state_with_checks(
+    let final_turn_stop_reason = correction_result.stop_reason();
+    finish_process_correction(
         session,
         task_id,
-        final_stop_reason,
-        required_checks,
-        &final_evidence,
-    )
-    .map_err(ProcessFailureCorrectionError::Session)?;
-
-    Ok(ProcessFailureCorrectionResult {
         initial_result,
         initial_verification,
-        correction_result: Some(correction_result),
-        final_verification,
+        Some(correction_result),
+        final_turn_stop_reason,
+        required_checks,
+        &final_evidence,
         test_verification,
-        final_stop_reason,
-    })
+    )
 }
 
 pub(super) fn last_correctable_process_failure(result: &GoalTurnResult) -> Option<&ProcessResult> {
@@ -303,34 +252,35 @@ impl std::error::Error for ProcessFailureCorrectionError {
     }
 }
 
-/// Fail a correction task only after closing an active follow-up turn. The original
-/// execution error remains the caller-visible error when cleanup succeeds.
-fn finish_process_without_correction(
+#[allow(clippy::too_many_arguments)] // These are the session, outcome, and verification inputs for one finalizer.
+fn finish_process_correction(
     session: &mut TaskSession,
     task_id: Uuid,
     initial_result: GoalTurnResult,
     initial_verification: CompletionVerification,
+    correction_result: Option<GoalTurnResult>,
+    final_turn_stop_reason: GoalTurnStopReason,
     required_checks: &[RequiredCompletionCheck],
-    initial_evidence: &[CompletionCheckEvidence],
+    final_evidence: &[CompletionCheckEvidence],
     test_verification: ProcessTestVerificationStatus,
 ) -> Result<ProcessFailureCorrectionResult, ProcessFailureCorrectionError> {
     let test_verification = task_test_verification(session, task_id, Some(test_verification))
         .unwrap_or(ProcessTestVerificationStatus::Failed);
     let final_stop_reason =
-        stop_reason_after_test_verification(initial_result.stop_reason(), Some(test_verification));
+        stop_reason_after_test_verification(final_turn_stop_reason, Some(test_verification));
     let final_verification = reconcile_task_state_with_checks(
         session,
         task_id,
         final_stop_reason,
         required_checks,
-        initial_evidence,
+        final_evidence,
     )
     .map_err(ProcessFailureCorrectionError::Session)?;
 
     Ok(ProcessFailureCorrectionResult {
         initial_result,
         initial_verification,
-        correction_result: None,
+        correction_result,
         final_verification,
         test_verification,
         final_stop_reason,
