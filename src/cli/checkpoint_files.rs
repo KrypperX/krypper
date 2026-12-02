@@ -1,5 +1,5 @@
 use crate::task_lifecycle::MAX_TASK_SESSION_CHECKPOINT_BYTES;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -34,10 +34,7 @@ pub(super) fn validate_checkpoint_output_path(path: &Path) -> io::Result<()> {
         Err(cause) if cause.kind() == io::ErrorKind::NotFound => {}
         Err(cause) => return Err(cause),
     }
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = checkpoint_parent(path);
     if !fs::metadata(parent)?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
@@ -54,17 +51,42 @@ pub(super) fn write_task_checkpoint(path: &Path, bytes: &[u8]) -> io::Result<()>
             format!("checkpoint exceeds {MAX_TASK_SESSION_CHECKPOINT_BYTES} bytes"),
         ));
     }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)
+    write_new_checkpoint(path, |file| file.write_all(bytes))
+}
+
+fn checkpoint_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn write_new_checkpoint(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    // Stage in the destination directory for same-filesystem publication.
+    // A failed write never exposes a partial checkpoint at the requested path.
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".krypper-checkpoint-")
+        .tempfile_in(checkpoint_parent(path))?;
+    write(temporary.as_file_mut())?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|failure| failure.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{read_task_checkpoint, validate_checkpoint_output_path, write_task_checkpoint};
+    use super::{
+        read_task_checkpoint, validate_checkpoint_output_path, write_new_checkpoint,
+        write_task_checkpoint,
+    };
     use crate::task_lifecycle::MAX_TASK_SESSION_CHECKPOINT_BYTES;
     use crate::test_support::TempDir;
     use std::fs;
-    use std::io;
+    use std::io::{self, Write};
     use std::path::Path;
 
     struct FixtureDirectory(TempDir);
@@ -154,6 +176,24 @@ mod tests {
             fs::read(&path).expect("read existing checkpoint"),
             b"first checkpoint"
         );
+    }
+
+    #[test]
+    fn failed_checkpoint_write_leaves_no_final_or_staging_file() {
+        let fixture = FixtureDirectory::new();
+        let path = fixture.path().join("checkpoint.json");
+        let error = write_new_checkpoint(&path, |file| {
+            file.write_all(b"partial checkpoint")?;
+            assert!(!path.exists());
+            Err(io::Error::other("injected checkpoint write failure"))
+        })
+        .expect_err("partial write must fail");
+        assert_eq!(error.to_string(), "injected checkpoint write failure");
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 0);
+
+        write_task_checkpoint(&path, b"successful retry").expect("retry at the original path");
+        assert_eq!(read_task_checkpoint(&path).unwrap(), b"successful retry");
     }
 
     #[test]

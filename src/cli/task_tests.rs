@@ -975,6 +975,90 @@ fn verified_cli_checkpoint_after_correction_keeps_the_invocation_allowance_used(
 }
 
 #[test]
+fn verified_json_pause_can_resume_after_observation_delivery_fails() {
+    #[derive(Default)]
+    struct DisconnectedObservationWriter {
+        prior_output: Vec<u8>,
+    }
+
+    impl Write for DisconnectedObservationWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.starts_with(b"Observation ")
+                && self.prior_output.ends_with(b"continue, or cancel: ")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "verified observation consumer disconnected",
+                ));
+            }
+            self.prior_output.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = TempWorkspace::new();
+    let checkpoint = fixture.root.join("verified-pause.json");
+    let path = fixture.path().join("expected.txt");
+    let (address, server) = mock_server(vec![model_tool(
+        "create_file",
+        json!({"path":"expected.txt","contents":"first action"}),
+    )]);
+    let mut args = verified_args(fixture.path(), "3", "expected.txt");
+    args.extend([
+        OsString::from("--json"),
+        OsString::from("--checkpoint-out"),
+        checkpoint.as_os_str().to_owned(),
+    ]);
+
+    let mut events = Vec::new();
+    let error = run_task_with_endpoint(
+        &args,
+        &mut Cursor::new(b"continue\n"),
+        &mut events,
+        &mut DisconnectedObservationWriter::default(),
+        address,
+    )
+    .expect_err("broken human-output sink must still be reported");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(server.join().unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "first action");
+
+    let saved: Value = serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    let task_id = saved["tasks"][0]["id"].as_str().expect("saved task ID");
+    let paused_event: Value = serde_json::from_slice(&events).expect("one JSONL event");
+    assert_eq!(paused_event["task_id"], task_id);
+
+    // A replay of the first action must not replace the current file.
+    fs::write(&path, "changed before resume").unwrap();
+    let resume_args = [
+        OsString::from("--json"),
+        OsString::from("--resume"),
+        checkpoint.into_os_string(),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--max-actions"),
+        OsString::from("3"),
+    ];
+    let (code, resumed, diagnostics) = run(
+        &resume_args,
+        "read expected.txt\ncreate next.txt resumed\ncomplete done\n",
+        address,
+    );
+    assert_eq!(code, 0, "{diagnostics}");
+    let resumed: Value = serde_json::from_str(&resumed).expect("one resumed JSONL event");
+    assert_eq!(resumed["task_id"], task_id);
+    assert!(diagnostics.contains("changed before resume"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "changed before resume");
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("next.txt")).unwrap(),
+        "resumed",
+    );
+}
+
+#[test]
 fn verified_cli_rejects_hosted_provider_before_credential_lookup() {
     let fixture = TempWorkspace::new();
     let args = [
