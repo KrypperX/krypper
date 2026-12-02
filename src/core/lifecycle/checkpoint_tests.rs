@@ -188,6 +188,83 @@ fn checkpoint_restore_does_not_restore_full_access_confirmation_or_mode() {
     assert!(restored.permission_modes.lock().unwrap().is_empty());
 }
 
+#[test]
+fn restore_rejects_turn_state_with_inconsistent_outcome() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task = session.create_task("reject inconsistent turn outcome");
+    task.transition(TaskState::Running).unwrap();
+    let task_id = task.id();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+    session
+        .complete_turn(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "completed".to_owned(),
+            },
+        )
+        .unwrap();
+
+    let bytes = session.export_checkpoint().unwrap();
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    document["tasks"][0]["turns"][0]["outcome"] = serde_json::json!({
+        "kind": "failure",
+        "detail": "inconsistent with succeeded state",
+    });
+    let inconsistent = serde_json::to_vec(&document).unwrap();
+
+    assert_eq!(
+        TaskSession::restore_checkpoint_in_workspace(&inconsistent, workspace.0.path())
+            .unwrap_err(),
+        TaskSessionCheckpointError::InvalidCheckpoint,
+    );
+}
+
+#[test]
+fn restore_reports_consistent_active_running_turn() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task = session.create_task("report active running turn");
+    task.transition(TaskState::Running).unwrap();
+    let task_id = task.id();
+    let turn_id = task.create_turn().unwrap();
+
+    let bytes = session.export_checkpoint().unwrap();
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let task_id_string = task_id.to_string();
+    let turn_id_string = turn_id.to_string();
+    document["tasks"][0]["turns"][0]["state"] = serde_json::json!("running");
+    document["tasks"][0]["turns"][0]["events"] = serde_json::json!([{
+        "task_id": task_id_string,
+        "turn_id": turn_id_string,
+        "sequence": 1,
+        "previous_state": "pending",
+        "new_state": "running",
+    }]);
+    document["tasks"][0]["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "task_id": task_id_string,
+            "sequence": 3,
+            "transition": {
+                "kind": "turn",
+                "turn_id": turn_id_string,
+                "previous_state": "pending",
+                "new_state": "running",
+            },
+        }));
+    let consistent_running_turn = serde_json::to_vec(&document).unwrap();
+
+    assert_eq!(
+        TaskSession::restore_checkpoint_in_workspace(&consistent_running_turn, workspace.0.path(),)
+            .unwrap_err(),
+        TaskSessionCheckpointError::RunningTurn { task_id, turn_id },
+    );
+}
+
 fn checkpoint_description() -> impl Strategy<Value = String> {
     prop::collection::vec(any::<char>(), 0..32)
         .prop_map(|characters| characters.into_iter().collect())
