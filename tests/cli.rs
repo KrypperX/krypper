@@ -2643,14 +2643,30 @@ fn task_json_keeps_stdout_parseable_across_checkpoint_and_resume() {
             .collect();
         assert_eq!(records.len(), 1, "{stdout}");
         let event = &records[0];
-        assert_eq!(event["version"], 1);
-        assert_eq!(event["sequence"], 1);
-        assert_eq!(event["type"], "activity_position_updated");
         assert!(event["task_id"].is_string());
         records.into_iter().next().unwrap()
     };
     let saved = events(&saved);
     let resumed = events(&resumed);
+    let snapshot = |event: &serde_json::Value| {
+        let mut normalized = event.clone();
+        normalized["task_id"] = serde_json::json!("<task-id>");
+        for field in ["lifecycle_position", "activity_position"] {
+            assert!(normalized[field].as_u64().is_some());
+            normalized[field] = serde_json::json!("<position>");
+        }
+        normalized
+    };
+    let expected_snapshot = serde_json::json!({
+        "version": 1,
+        "sequence": 1,
+        "type": "activity_position_updated",
+        "task_id": "<task-id>",
+        "lifecycle_position": "<position>",
+        "activity_position": "<position>",
+    });
+    assert_eq!(snapshot(&saved), expected_snapshot);
+    assert_eq!(snapshot(&resumed), expected_snapshot);
     assert_eq!(saved["task_id"], resumed["task_id"]);
     for field in ["lifecycle_position", "activity_position"] {
         assert!(resumed[field].as_u64().unwrap() > saved[field].as_u64().unwrap());
@@ -2681,7 +2697,7 @@ fn task_json_is_opt_in_and_legacy_event_destination_is_unchanged() {
     }
 
     let args = [body.as_slice(), &["--json", "--stream-events-jsonl"]].concat();
-    let invalid = run_with_input(workspace.path(), &args, b"complete done\n");
+    let invalid = run_with_input(workspace.path(), &args, b"");
     assert_eq!(invalid.status.code(), Some(2));
     assert!(invalid.stdout.is_empty());
     assert!(stderr(&invalid).contains("--json cannot be combined"));
