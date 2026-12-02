@@ -3,11 +3,7 @@
 //! `TaskSession` owns task creation order, the captured workspace root and per-task process
 //! grants. Snapshots are immutable views used by readers and checkpoints.
 
-use super::errors::{
-    TaskSessionWorkspaceError, WorkspaceCreateDirectoryError, WorkspaceGuidanceReadError,
-    WorkspaceListError, WorkspaceReadError, WorkspaceReplaceError, WorkspaceSearchError,
-    WorkspaceSearchLocation, WorkspaceWriteError,
-};
+use super::errors::{TaskSessionWorkspaceError, WorkspaceReadError};
 use super::process_authorization::{
     launch_command_matches_intent, start_if_authorized, GrantExpiry, GrantMode, GrantScope,
     ProcessGrant, ProcessGrantState, ProcessIntent, ProcessStartError,
@@ -16,20 +12,15 @@ use crate::core::task::{
     Task, TaskActivityEvent, TaskHistoryEvent, TaskState, TransitionError, TurnActivitySummary,
     TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
 };
-use crate::tools::{
-    apply_patch_file_at_with_revision, capture_workspace_root,
-    capture_workspace_root_at_with_error, create_directory_at, create_text_file_at,
-    list_task_directory_names_at, read_project_guidance_at, read_root_agents_md_at,
-    read_text_file_at, replace_text_file_at_with_revision, search_text_files_at,
-    search_tree_text_files_at, FileIdentity, PatchEvidence, WorkspaceRoot,
-};
+use crate::tools::{capture_workspace_root, capture_workspace_root_at_with_error, WorkspaceRoot};
 use krypper_sandbox::{SpawnAuthorizationGate, SpawnGateError};
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLockWriteGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
+
+mod workspace;
 
 /// A creation-ordered collection of tasks with a stable session identifier.
 #[derive(Debug)]
@@ -398,49 +389,9 @@ impl TaskSession {
         self.tasks.iter().find(|task| task.id == task_id)
     }
 
-    /// Returns the exact captured workspace root for trusted in-crate preflight checks.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn task_workspace_root(
-        &self,
-        task_id: Uuid,
-    ) -> Result<&WorkspaceRoot, &'static str> {
-        let task = self.get_task(task_id).ok_or("task not found")?;
-        task.workspace_root
-            .as_ref()
-            .map(Arc::as_ref)
-            .map_err(|_| "task workspace is unavailable")
-    }
-
     /// Returns a mutable task in this session by identifier.
     pub fn get_task_mut(&mut self, task_id: Uuid) -> Option<&mut Task> {
         self.tasks.iter_mut().find(|task| task.id == task_id)
-    }
-
-    pub(crate) fn read_root_project_guidance(
-        &self,
-        task_id: Uuid,
-    ) -> Result<Option<String>, WorkspaceGuidanceReadError> {
-        let root = self
-            .get_task(task_id)
-            .ok_or(WorkspaceGuidanceReadError::WorkspaceUnavailable)?
-            .workspace_root
-            .as_ref()
-            .map_err(|_| WorkspaceGuidanceReadError::WorkspaceUnavailable)?;
-        read_root_agents_md_at(root).map_err(Into::into)
-    }
-
-    pub(crate) fn read_project_guidance_for_targets(
-        &self,
-        task_id: Uuid,
-        targets: &[PathBuf],
-    ) -> Result<Option<String>, WorkspaceGuidanceReadError> {
-        let root = self
-            .get_task(task_id)
-            .ok_or(WorkspaceGuidanceReadError::WorkspaceUnavailable)?
-            .workspace_root
-            .as_ref()
-            .map_err(|_| WorkspaceGuidanceReadError::WorkspaceUnavailable)?;
-        read_project_guidance_at(root, targets).map_err(Into::into)
     }
 
     /// Completes a running turn owned by the requested task in this session.
@@ -548,117 +499,6 @@ impl TaskSession {
         }
         task.record_activity(turn_index, activity);
         task.cancel().map_err(TurnCompletionError::TaskTransition)
-    }
-
-    fn running_workspace_task(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-    ) -> Result<&Task, WorkspaceReadError> {
-        let task = self
-            .get_task(task_id)
-            .ok_or(WorkspaceReadError::TaskNotFound { task_id })?;
-        let turn = match task.get_turn(turn_id) {
-            Some(turn) => turn,
-            None => {
-                let owner_task_id = self
-                    .tasks
-                    .iter()
-                    .find(|candidate| candidate.get_turn(turn_id).is_some())
-                    .map(Task::id);
-                return match owner_task_id {
-                    Some(owner_task_id) => Err(WorkspaceReadError::ForeignTurn {
-                        task_id,
-                        turn_id,
-                        owner_task_id,
-                    }),
-                    None => Err(WorkspaceReadError::TurnNotFound { task_id, turn_id }),
-                };
-            }
-        };
-        if turn.state() != TurnState::Running {
-            return Err(WorkspaceReadError::TurnNotRunning {
-                turn_id,
-                state: turn.state(),
-            });
-        }
-        Ok(task)
-    }
-
-    /// Checks task ownership and running-turn state without performing a workspace operation.
-    pub(crate) fn validate_running_turn(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-    ) -> Result<(), WorkspaceReadError> {
-        self.running_workspace_task(task_id, turn_id).map(|_| ())
-    }
-
-    /// Captures the current managed revision for an approved registered extension effect.
-    pub(crate) fn extension_workspace_snapshot(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-    ) -> Result<(FileIdentity, u64), WorkspaceReadError> {
-        let task = self.running_workspace_task(task_id, turn_id)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceReadError::File {
-                message: error.message().to_owned(),
-            })?;
-        if !workspace_revision_fence_is_registered_for_root(&task.workspace_revision, root) {
-            return Err(WorkspaceReadError::File {
-                message: "workspace revision state is unavailable".into(),
-            });
-        }
-        let (_read_lease, revision) =
-            task.workspace_revision
-                .begin_read()
-                .map_err(|_| WorkspaceReadError::File {
-                    message: "workspace revision state is unavailable".into(),
-                })?;
-        let identity = root.identity().map_err(|error| WorkspaceReadError::File {
-            message: error.to_string(),
-        })?;
-        Ok((identity, revision))
-    }
-
-    /// Runs one effect only while the captured workspace identity and revision are still current.
-    /// The read lease stays held for the full synchronous effect, excluding managed writers.
-    pub(crate) fn with_extension_workspace_snapshot<T>(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        expected_identity: FileIdentity,
-        expected_revision: u64,
-        effect: impl FnOnce() -> T,
-    ) -> Result<Option<T>, WorkspaceReadError> {
-        let task = self.running_workspace_task(task_id, turn_id)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceReadError::File {
-                message: error.message().to_owned(),
-            })?;
-        if !workspace_revision_fence_is_registered_for_root(&task.workspace_revision, root) {
-            return Err(WorkspaceReadError::File {
-                message: "workspace revision state is unavailable".into(),
-            });
-        }
-        let (_read_lease, current_revision) =
-            task.workspace_revision
-                .begin_read()
-                .map_err(|_| WorkspaceReadError::File {
-                    message: "workspace revision state is unavailable".into(),
-                })?;
-        let current_identity = root.identity().map_err(|error| WorkspaceReadError::File {
-            message: error.to_string(),
-        })?;
-        if current_identity != expected_identity || current_revision != expected_revision {
-            return Ok(None);
-        }
-        Ok(Some(effect()))
     }
 
     /// Grants this task the fixed offline Cargo profile for the TaskSession lifetime.
@@ -1282,316 +1122,6 @@ impl TaskSession {
             .unwrap_or_default()
     }
 
-    /// Reads one UTF-8 file for a currently running turn owned by this session.
-    ///
-    /// The relative path is resolved from this task's creation directory and follows the same
-    /// workspace boundary, symlink, regular-file, and 1 MiB policies as the `show` command.
-    /// This operation borrows the session immutably and does not change lifecycle state or history.
-    pub fn read_workspace_file(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-    ) -> Result<String, WorkspaceReadError> {
-        let task = self.running_workspace_task(task_id, turn_id)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceReadError::File {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        read_text_file_at(root, path.as_os_str()).map_err(|error| WorkspaceReadError::File {
-            message: error.message().to_owned(),
-        })
-    }
-
-    /// Lists immediate filesystem-native entry names for a currently running owned turn.
-    ///
-    /// The relative path is resolved from this task's creation directory and follows the same
-    /// workspace boundary, symlink, missing-path, and directory policies as the `list` command.
-    /// Names use the same deterministic order as `list` and can be used directly as path
-    /// components. At most 1,024 immediate names are returned; larger directories fail without a
-    /// partial result. This operation borrows the session immutably and does not change lifecycle
-    /// state or history.
-    pub fn list_workspace_directory(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-    ) -> Result<Vec<OsString>, WorkspaceListError> {
-        let task = self
-            .running_workspace_task(task_id, turn_id)
-            .map_err(WorkspaceListError::from)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceListError::Directory {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        list_task_directory_names_at(root, path.as_os_str()).map_err(|error| {
-            WorkspaceListError::Directory {
-                message: error.message().to_owned(),
-            }
-        })
-    }
-
-    /// Searches immediate regular UTF-8 files in one workspace directory for a literal query.
-    ///
-    /// Paths are relative to the task's captured workspace. Entry symlinks and non-regular files
-    /// are skipped; directory traversal is not recursive. Queries, total bytes scanned, and
-    /// returned file-line locations are bounded to 4 KiB, 16 MiB, and 10,000 locations. Each
-    /// file remains limited to 1 MiB, and directories use the existing 1,024-entry limit. Query
-    /// and file contents are not retained in task activity history.
-    pub fn search_workspace_text(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        directory: &Path,
-        query: &str,
-    ) -> Result<Vec<WorkspaceSearchLocation>, WorkspaceSearchError> {
-        let task = self
-            .running_workspace_task(task_id, turn_id)
-            .map_err(WorkspaceSearchError::from)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceSearchError::Search {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        search_text_files_at(root, directory.as_os_str(), query)
-            .map(|matches| {
-                matches
-                    .into_iter()
-                    .map(|(path, line)| WorkspaceSearchLocation { path, line })
-                    .collect()
-            })
-            .map_err(|error| WorkspaceSearchError::Search {
-                message: error.message().to_owned(),
-            })
-    }
-
-    /// Creates exactly one directory for a currently running turn owned by this session.
-    ///
-    /// The relative path is resolved from this task's captured workspace. Its parent must already
-    /// exist; symlink components, escaping paths, and existing targets are rejected. Creation uses
-    /// the process umask and does not change lifecycle state or history.
-    pub fn create_workspace_directory(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-    ) -> Result<(), WorkspaceCreateDirectoryError> {
-        let task = self
-            .running_workspace_task(task_id, turn_id)
-            .map_err(WorkspaceCreateDirectoryError::from)?;
-        let root = task.workspace_root.as_ref().map_err(|error| {
-            WorkspaceCreateDirectoryError::Directory {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            }
-        })?;
-        let _mutation =
-            begin_managed_workspace_mutation(&task.workspace_revision, root).map_err(|_| {
-                WorkspaceCreateDirectoryError::Directory {
-                    message: "workspace revision state is unavailable".into(),
-                }
-            })?;
-        create_directory_at(root, path.as_os_str()).map_err(|error| {
-            WorkspaceCreateDirectoryError::Directory {
-                message: error.message().to_owned(),
-            }
-        })
-    }
-
-    /// Searches regular UTF-8 files recursively under one workspace directory for a literal query.
-    ///
-    /// Paths are relative to the task's captured workspace. Entry symlinks and non-regular files
-    /// are skipped; hidden entries are included. Queries, files, cumulative bytes, locations,
-    /// traversal depth, and directory entries are bounded to 4 KiB, 1 MiB, 16 MiB, 10,000,
-    /// 16 levels, and 4,096 entries. Query and file contents are not retained in activity history.
-    pub fn search_workspace_tree_text(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        directory: &Path,
-        query: &str,
-    ) -> Result<Vec<WorkspaceSearchLocation>, WorkspaceSearchError> {
-        let task = self
-            .running_workspace_task(task_id, turn_id)
-            .map_err(WorkspaceSearchError::from)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceSearchError::Search {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        search_tree_text_files_at(root, directory.as_os_str(), query)
-            .map(|matches| {
-                matches
-                    .into_iter()
-                    .map(|(path, line)| WorkspaceSearchLocation { path, line })
-                    .collect()
-            })
-            .map_err(|error| WorkspaceSearchError::Search {
-                message: error.message().to_owned(),
-            })
-    }
-
-    /// Creates one UTF-8 file for a currently running turn owned by this session.
-    ///
-    /// The relative path is resolved from this task's creation directory and follows the same
-    /// workspace boundary, symlink, parent-directory, create-only, and 1 MiB policies as the
-    /// `write` command. This operation borrows the session immutably and does not change lifecycle
-    /// state or history.
-    pub fn create_workspace_file(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-        text: &str,
-    ) -> Result<(), WorkspaceWriteError> {
-        let task = self
-            .get_task(task_id)
-            .ok_or(WorkspaceWriteError::TaskNotFound { task_id })?;
-        let turn = match task.get_turn(turn_id) {
-            Some(turn) => turn,
-            None => {
-                let owner_task_id = self
-                    .tasks
-                    .iter()
-                    .find(|candidate| candidate.get_turn(turn_id).is_some())
-                    .map(Task::id);
-                return match owner_task_id {
-                    Some(owner_task_id) => Err(WorkspaceWriteError::ForeignTurn {
-                        task_id,
-                        turn_id,
-                        owner_task_id,
-                    }),
-                    None => Err(WorkspaceWriteError::TurnNotFound { task_id, turn_id }),
-                };
-            }
-        };
-        if turn.state() != TurnState::Running {
-            return Err(WorkspaceWriteError::TurnNotRunning {
-                turn_id,
-                state: turn.state(),
-            });
-        }
-
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceWriteError::File {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        let _mutation =
-            begin_managed_workspace_mutation(&task.workspace_revision, root).map_err(|_| {
-                WorkspaceWriteError::File {
-                    message: "workspace revision state is unavailable".into(),
-                }
-            })?;
-        create_text_file_at(root, path.as_os_str(), text).map_err(|error| {
-            WorkspaceWriteError::File {
-                message: error.message().to_owned(),
-            }
-        })
-    }
-
-    /// Replaces one unique exact text match in an existing UTF-8 file for a running task turn.
-    ///
-    /// The path is resolved beneath the task's captured workspace. Symlink path components,
-    /// non-regular files, missing parents, and content over 1 MiB are rejected. The replacement
-    /// is staged beside the original and committed with an atomic rename; this operation does not
-    /// change lifecycle state or retain either text value in task history. Returns the resulting
-    /// file size in bytes.
-    pub fn replace_workspace_text(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-        match_text: &str,
-        replacement_text: &str,
-    ) -> Result<usize, WorkspaceReplaceError> {
-        self.replace_workspace_text_with_revision(
-            task_id,
-            turn_id,
-            path,
-            match_text,
-            replacement_text,
-            None,
-        )
-    }
-
-    pub(crate) fn replace_workspace_text_with_revision(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-        match_text: &str,
-        replacement_text: &str,
-        expected_revision: Option<&str>,
-    ) -> Result<usize, WorkspaceReplaceError> {
-        let task = self
-            .running_workspace_task(task_id, turn_id)
-            .map_err(WorkspaceReplaceError::from)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceReplaceError::File {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        let _mutation =
-            begin_managed_workspace_mutation(&task.workspace_revision, root).map_err(|_| {
-                WorkspaceReplaceError::File {
-                    message: "workspace revision state is unavailable".into(),
-                }
-            })?;
-        replace_text_file_at_with_revision(
-            root,
-            path.as_os_str(),
-            match_text,
-            replacement_text,
-            expected_revision,
-        )
-        .map_err(|error| WorkspaceReplaceError::File {
-            message: error.message().to_owned(),
-        })
-    }
-
-    /// Applies one context-checked unified diff to an existing UTF-8 file in a running task.
-    ///
-    /// The patch is resolved beneath the task's captured workspace. It preserves the file's line
-    /// endings and supported permission bits, and succeeds only after atomic replacement and
-    /// exact readback verification.
-    pub(crate) fn apply_workspace_patch_with_revision(
-        &self,
-        task_id: Uuid,
-        turn_id: Uuid,
-        path: &Path,
-        patch: &str,
-        expected_revision: Option<&str>,
-    ) -> Result<PatchEvidence, WorkspaceReplaceError> {
-        let task = self
-            .running_workspace_task(task_id, turn_id)
-            .map_err(WorkspaceReplaceError::from)?;
-        let root = task
-            .workspace_root
-            .as_ref()
-            .map_err(|error| WorkspaceReplaceError::File {
-                message: format!("task workspace could not be resolved: {}", error.message()),
-            })?;
-        let _mutation =
-            begin_managed_workspace_mutation(&task.workspace_revision, root).map_err(|_| {
-                WorkspaceReplaceError::File {
-                    message: "workspace revision state is unavailable".into(),
-                }
-            })?;
-        apply_patch_file_at_with_revision(root, path.as_os_str(), patch, expected_revision).map_err(
-            |error| WorkspaceReplaceError::File {
-                message: error.message().to_owned(),
-            },
-        )
-    }
-
     /// Returns the tasks in creation order as a read-only slice.
     pub fn list_tasks(&self) -> &[Task] {
         &self.tasks
@@ -1632,16 +1162,6 @@ fn workspace_revision_fence_is_registered_for_root(
         return false;
     };
     WorkspaceRevisionFence::is_registered_for_identity(revision, identity)
-}
-
-fn begin_managed_workspace_mutation<'a>(
-    revision: &'a Arc<WorkspaceRevisionFence>,
-    root: &WorkspaceRoot,
-) -> Result<RwLockWriteGuard<'a, ()>, ()> {
-    if !workspace_revision_fence_is_registered_for_root(revision, root) {
-        return Err(());
-    }
-    revision.begin_mutation()
 }
 
 struct ProcessSpawnGateContext {
