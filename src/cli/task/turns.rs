@@ -124,6 +124,7 @@ pub(super) fn run_task_turns(
     let mut last_stream_positions = Vec::new();
     loop {
         let mut displayed_observations = 0;
+        let mut preceding_turns = Vec::new();
         let (result, stop_reason, reconcile_after_run, iteration_actions) = if verified {
             let Some(source) = model_source
                 .as_mut()
@@ -164,18 +165,7 @@ pub(super) fn run_task_turns(
                 .turns
                 .pop()
                 .ok_or_else(|| io::Error::other("verified task did not produce a turn result"))?;
-            for earlier_result in batch.turns {
-                for observation in earlier_result.observations() {
-                    write_observation(writers.human(), observation_number + 1, observation)?;
-                    observation_number += 1;
-                }
-                turn_results.push(earlier_result);
-            }
-            for observation in result.observations() {
-                write_observation(writers.human(), observation_number + 1, observation)?;
-                observation_number += 1;
-            }
-            displayed_observations = result.observations().len();
+            preceding_turns = batch.turns;
             turn_id = result.turn_id();
             verified_report = Some(report);
             (result, stop_reason, false, iteration_actions)
@@ -371,9 +361,8 @@ pub(super) fn run_task_turns(
             }
             reconcile_task_state(session, task_id, stop_reason)?;
         }
-        // A requested pause is durable before event delivery. A disconnected
-        // consumer must not leave the completed workspace action without its
-        // checkpoint, while the event write still reports its own failure.
+        // Save an accepted pause before writing reports or events. Disconnecting
+        // an output consumer must not discard the checkpoint.
         let pause_progress =
             if checkpoint_out.is_some() && stop_reason == GoalTurnStopReason::Continued {
                 Some(advance_task_turn(
@@ -385,6 +374,24 @@ pub(super) fn run_task_turns(
             } else {
                 None
             };
+        if verified {
+            let observations = preceding_turns
+                .iter()
+                .chain(std::iter::once(&result))
+                .flat_map(|turn| turn.observations());
+            for observation in observations {
+                if let Err(cause) =
+                    write_observation(writers.human(), observation_number + 1, observation)
+                {
+                    if pause_progress.is_none() {
+                        return Err(cause);
+                    }
+                    record_output_error(&mut output_error, cause);
+                    break;
+                }
+                observation_number += 1;
+            }
+        }
         if activity_jsonl {
             if let Err(cause) =
                 crate::streaming::write_activity_positions(session, writers.diagnostic())
@@ -447,10 +454,13 @@ pub(super) fn run_task_turns(
         if let Some(cause) = output_error.take() {
             return Err(cause);
         }
-        for observation in result.observations().iter().skip(displayed_observations) {
-            write_observation(writers.human(), observation_number + 1, observation)?;
-            observation_number += 1;
+        if !verified {
+            for observation in result.observations().iter().skip(displayed_observations) {
+                write_observation(writers.human(), observation_number + 1, observation)?;
+                observation_number += 1;
+            }
         }
+        turn_results.extend(preceding_turns);
         turn_results.push(result);
 
         let progress = match pause_progress {

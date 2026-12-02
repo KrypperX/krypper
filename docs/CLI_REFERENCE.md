@@ -289,8 +289,11 @@ existing syntax; only the path is decoded as a token.
 turn completes with `continue`, Krypper writes a checkpoint at the safe turn
 boundary and reports `Task state: running` and `Task outcome: paused (still running)`.
 It does not report task success. The output path must name a new
-file; Krypper refuses to overwrite an existing file. If the turn completes the
-task or fails, no checkpoint is written.
+file; Krypper refuses to overwrite an existing file. A failed checkpoint write
+does not publish a partial file at that path. Once a requested pause reaches its
+save boundary, output delivery can fail without removing the saved checkpoint.
+If the turn completes the task or fails before that boundary, no checkpoint is
+written.
 
 The turn must complete with `continue` to reach that save boundary. A failed or
 interrupted turn may already have changed workspace files while leaving the
