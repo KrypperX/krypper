@@ -48,7 +48,7 @@ pub fn run() -> i32 {
     ) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("krypper: error: {error}");
+            let _ = writeln!(io::stderr().lock(), "krypper: error: {error}");
             1
         }
     }
