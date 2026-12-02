@@ -1006,6 +1006,10 @@ mod extension_tests;
 mod permission_tests;
 
 #[cfg(test)]
+#[path = "turn/workspace_action_tests.rs"]
+mod workspace_action_tests;
+
+#[cfg(test)]
 mod process_result_summary_tests {
     use super::process_result_summary;
     use crate::contracts::process_execution::{
