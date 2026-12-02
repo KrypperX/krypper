@@ -4,6 +4,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+# Supersede only runs for the same PR; preserve every main push, schedule,
+# and manual run as independent verification evidence.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 jobs:
@@ -15,7 +21,8 @@ jobs:
         include:
           - os: ubuntu-latest
             run_catalog: true
-          - os: macos-latest
+          # Pin the standard ARM64 image; this does not reserve runner capacity.
+          - os: macos-15
             run_catalog: false
           - os: windows-latest
             run_catalog: false
@@ -77,4 +84,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require all platform checks to pass
-        run: test "${{ needs.verify-platforms.result }}" = "success"
+        env:
+          PLATFORM_RESULT: ${{ needs.verify-platforms.result }}
+        run: |
+          printf '### Platform verification: %s\n' "$PLATFORM_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PLATFORM_RESULT" != "success" ]; then
+            echo "::error::Platform checks did not all succeed ($PLATFORM_RESULT). Inspect individual jobs for test failures, cancellations, or runner provisioning problems. Rerun affected jobs only when appropriate."
+            exit 1
+          fi

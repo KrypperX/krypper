@@ -8,6 +8,12 @@ on:
   schedule:
     - cron: "17 3 * * 1"
 
+# Supersede only runs for the same PR; preserve every main push, schedule,
+# and manual run as independent verification evidence.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
