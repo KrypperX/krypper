@@ -20,6 +20,42 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+pub(super) struct TaskOutput<'a> {
+    stdout: &'a mut dyn Write,
+    stderr: &'a mut dyn Write,
+    json: bool,
+}
+
+impl<'a> TaskOutput<'a> {
+    pub(super) fn new(stdout: &'a mut dyn Write, stderr: &'a mut dyn Write, json: bool) -> Self {
+        Self {
+            stdout,
+            stderr,
+            json,
+        }
+    }
+
+    pub(super) fn human(&mut self) -> &mut dyn Write {
+        if self.json {
+            self.stderr
+        } else {
+            self.stdout
+        }
+    }
+
+    fn diagnostic(&mut self) -> &mut dyn Write {
+        self.stderr
+    }
+
+    fn events(&mut self) -> &mut dyn Write {
+        if self.json {
+            self.stdout
+        } else {
+            self.stderr
+        }
+    }
+}
+
 pub(super) struct TaskTurnOptions<'a> {
     pub(super) task_id: uuid::Uuid,
     pub(super) goal: &'a str,
@@ -51,8 +87,7 @@ pub(super) struct TaskTurnRun {
 pub(super) fn run_task_turns(
     session: &mut TaskSession,
     mut reader: BufReader<&mut dyn Read>,
-    output: &mut dyn Write,
-    error: &mut dyn Write,
+    writers: &mut TaskOutput<'_>,
     permission_gate: &mut ActionPermissionGate<'_>,
     options: TaskTurnOptions<'_>,
     sources: TaskTurnSources<'_>,
@@ -78,7 +113,7 @@ pub(super) fn run_task_turns(
     let mut line = Vec::new();
     let mut observation_number = 0;
     let mut decisions = 0;
-    let mut stream_error = None;
+    let mut output_error = None;
     let mut actions_taken = 0;
     let mut turn_results = Vec::new();
     let mut verified_report = None;
@@ -101,7 +136,7 @@ pub(super) fn run_task_turns(
             let mut control = VerifiedTaskControl {
                 reader: &mut reader,
                 line: &mut line,
-                error,
+                error: writers.diagnostic(),
             };
             let mut batch = run_verified_turn(
                 session,
@@ -131,13 +166,13 @@ pub(super) fn run_task_turns(
                 .ok_or_else(|| io::Error::other("verified task did not produce a turn result"))?;
             for earlier_result in batch.turns {
                 for observation in earlier_result.observations() {
-                    write_observation(output, observation_number + 1, observation)?;
+                    write_observation(writers.human(), observation_number + 1, observation)?;
                     observation_number += 1;
                 }
                 turn_results.push(earlier_result);
             }
             for observation in result.observations() {
-                write_observation(output, observation_number + 1, observation)?;
+                write_observation(writers.human(), observation_number + 1, observation)?;
                 observation_number += 1;
             }
             displayed_observations = result.observations().len();
@@ -153,11 +188,11 @@ pub(super) fn run_task_turns(
                              project_guidance: Option<&str>| {
                         while displayed_observations < observations.len() {
                             if let Err(cause) = write_observation(
-                                output,
+                                writers.human(),
                                 observation_number + 1,
                                 &observations[displayed_observations],
                             ) {
-                                stream_error = Some(cause);
+                                record_output_error(&mut output_error, cause);
                                 return WorkspaceAction::Unsupported {
                                     action: "unable to display action observation".to_owned(),
                                 };
@@ -165,8 +200,8 @@ pub(super) fn run_task_turns(
                             displayed_observations += 1;
                             observation_number += 1;
                         }
-                        if let Err(cause) = output.flush() {
-                            stream_error = Some(cause);
+                        if let Err(cause) = writers.human().flush() {
+                            record_output_error(&mut output_error, cause);
                             return WorkspaceAction::Unsupported {
                                 action: "unable to display action observation".to_owned(),
                             };
@@ -180,11 +215,13 @@ pub(super) fn run_task_turns(
 
                         decisions += 1;
                         if let Some(decision_source) = task_decision_source.as_mut() {
-                            if let Err(cause) =
-                                writeln!(error, "model decision {decisions}/{max_actions}")
-                                    .and_then(|()| error.flush())
+                            if let Err(cause) = writeln!(
+                                writers.diagnostic(),
+                                "model decision {decisions}/{max_actions}"
+                            )
+                            .and_then(|()| writers.diagnostic().flush())
                             {
-                                stream_error = Some(cause);
+                                record_output_error(&mut output_error, cause);
                                 return WorkspaceAction::Unsupported {
                                     action: "unable to display model decision progress".to_owned(),
                                 };
@@ -209,11 +246,13 @@ pub(super) fn run_task_turns(
                                     "compacted_fields": report.compacted_fields,
                                     "omitted_bytes": report.omitted_bytes,
                                 });
-                                if let Err(cause) =
-                                    writeln!(error, "KRYPPER_CONTEXT_COMPACTION {event}")
-                                        .and_then(|()| error.flush())
+                                if let Err(cause) = writeln!(
+                                    writers.diagnostic(),
+                                    "KRYPPER_CONTEXT_COMPACTION {event}"
+                                )
+                                .and_then(|()| writers.diagnostic().flush())
                                 {
-                                    stream_error = Some(cause);
+                                    record_output_error(&mut output_error, cause);
                                     return WorkspaceAction::Unsupported {
                                         action: "unable to display context compaction report"
                                             .to_owned(),
@@ -223,7 +262,7 @@ pub(super) fn run_task_turns(
                             if let Some(selection) = decision_source.current_selection() {
                                 if last_reported_selection.as_ref() != Some(&selection) {
                                     let _ = writeln!(
-                                        error,
+                                        writers.diagnostic(),
                                         "krypper: selected route {}/{} ({})",
                                         selection.provider.as_deref().unwrap_or("unknown"),
                                         selection.model,
@@ -243,21 +282,22 @@ pub(super) fn run_task_turns(
                                     "completion_tokens": usage.and_then(|value| value.completion_tokens),
                                     "total_tokens": usage.and_then(|value| value.total_tokens),
                                 });
-                                if let Err(cause) = writeln!(error, "KRYPPER_MODEL_USAGE {event}")
-                                    .and_then(|()| error.flush())
+                                if let Err(cause) =
+                                    writeln!(writers.diagnostic(), "KRYPPER_MODEL_USAGE {event}")
+                                        .and_then(|()| writers.diagnostic().flush())
                                 {
-                                    stream_error = Some(cause);
+                                    record_output_error(&mut output_error, cause);
                                     return WorkspaceAction::Unsupported {
                                         action: "unable to display model usage event".to_owned(),
                                     };
                                 }
                             }
                             if let Err(cause) = writeln!(
-                                output,
+                                writers.human(),
                                 "Model selected action: {}",
                                 workspace_action_name(&action)
                             ) {
-                                stream_error = Some(cause);
+                                record_output_error(&mut output_error, cause);
                                 return WorkspaceAction::Unsupported {
                                     action: "unable to display model action".to_owned(),
                                 };
@@ -265,13 +305,13 @@ pub(super) fn run_task_turns(
                             return action;
                         }
                         if let Err(cause) = if activity_jsonl {
-                            writeln!(error, "action {decisions}/{max_actions}> ")
+                            writeln!(writers.diagnostic(), "action {decisions}/{max_actions}> ")
                         } else {
-                            write!(error, "action {decisions}/{max_actions}> ")
+                            write!(writers.diagnostic(), "action {decisions}/{max_actions}> ")
                         }
-                        .and_then(|()| error.flush())
+                        .and_then(|()| writers.diagnostic().flush())
                         {
-                            stream_error = Some(cause);
+                            record_output_error(&mut output_error, cause);
                             return WorkspaceAction::Unsupported {
                                 action: "unable to display action prompt".to_owned(),
                             };
@@ -331,8 +371,26 @@ pub(super) fn run_task_turns(
             }
             reconcile_task_state(session, task_id, stop_reason)?;
         }
+        // A requested pause is durable before event delivery. A disconnected
+        // consumer must not leave the completed workspace action without its
+        // checkpoint, while the event write still reports its own failure.
+        let pause_progress =
+            if checkpoint_out.is_some() && stop_reason == GoalTurnStopReason::Continued {
+                Some(advance_task_turn(
+                    session,
+                    task_id,
+                    stop_reason,
+                    checkpoint_out,
+                ))
+            } else {
+                None
+            };
         if activity_jsonl {
-            crate::streaming::write_activity_positions(session, error)?;
+            if let Err(cause) =
+                crate::streaming::write_activity_positions(session, writers.diagnostic())
+            {
+                record_output_error(&mut output_error, cause);
+            }
         }
         if stream_events_jsonl {
             // Reuse the authoritative metadata-only snapshot. Do not project
@@ -357,24 +415,49 @@ pub(super) fn run_task_turns(
                         activity_position: position.activity_position,
                     },
                 };
-                serde_json::to_writer(&mut *error, &envelope).map_err(io::Error::other)?;
-                error.write_all(b"\n")?;
-                error.flush()?;
-                stream_event_sequence = next;
+                let write_result = (|| {
+                    let events = writers.events();
+                    serde_json::to_writer(&mut *events, &envelope).map_err(io::Error::other)?;
+                    events.write_all(b"\n")?;
+                    events.flush()
+                })();
+                match write_result {
+                    Ok(()) => stream_event_sequence = next,
+                    Err(cause) => {
+                        record_output_error(&mut output_error, cause);
+                        break;
+                    }
+                }
             }
             last_stream_positions = positions;
         }
 
-        if let Some(cause) = stream_error.take() {
+        let pause_progress = match pause_progress {
+            Some(Ok(progress)) => Some(progress),
+            Some(Err(checkpoint_error)) => {
+                return match output_error.take() {
+                    Some(output_error) => Err(io::Error::other(format!(
+                        "pause checkpoint write failed: {checkpoint_error}; output delivery also failed: {output_error}"
+                    ))),
+                    None => Err(checkpoint_error),
+                };
+            }
+            None => None,
+        };
+        if let Some(cause) = output_error.take() {
             return Err(cause);
         }
         for observation in result.observations().iter().skip(displayed_observations) {
-            write_observation(output, observation_number + 1, observation)?;
+            write_observation(writers.human(), observation_number + 1, observation)?;
             observation_number += 1;
         }
         turn_results.push(result);
 
-        match advance_task_turn(session, task_id, stop_reason, checkpoint_out)? {
+        let progress = match pause_progress {
+            Some(progress) => progress,
+            None => advance_task_turn(session, task_id, stop_reason, checkpoint_out)?,
+        };
+        match progress {
             TaskTurnProgress::Next(next_turn_id) => turn_id = next_turn_id,
             TaskTurnProgress::Paused(path) => {
                 paused_checkpoint = Some(path);
@@ -391,6 +474,15 @@ pub(super) fn run_task_turns(
         paused_checkpoint,
         actions_taken,
     })
+}
+
+fn record_output_error(output_error: &mut Option<io::Error>, cause: io::Error) {
+    *output_error = Some(match output_error.take() {
+        Some(previous) => {
+            io::Error::other(format!("{previous}; additional output failure: {cause}"))
+        }
+        None => cause,
+    });
 }
 
 enum TaskTurnProgress {

@@ -16,7 +16,7 @@ use repository_context::read_repository_context_json;
 #[cfg(test)]
 use repository_context::RepositoryContextReadError;
 use session::{prepare_task_session, PreparedTaskSession, TaskSessionSetupError};
-use turns::{run_task_turns, TaskTurnOptions, TaskTurnRun, TaskTurnSources};
+use turns::{run_task_turns, TaskOutput, TaskTurnOptions, TaskTurnRun, TaskTurnSources};
 
 use super::checkpoint_files::validate_checkpoint_output_path;
 use super::config::ModelDefaults;
@@ -163,6 +163,7 @@ where
                 resume,
                 activity_jsonl,
                 stream_events_jsonl,
+                json,
                 model_usage_jsonl,
                 observation_context_budget_bytes,
                 verified,
@@ -352,14 +353,15 @@ where
         .with_process_interrupt_registrar(&mut offline_interrupt_registrar),
         None => ActionPermissionGate::new(permission_mode, false, None),
     };
+    let mut writers = TaskOutput::new(output, error, json);
     writeln!(
-        output,
+        writers.human(),
         "Permission mode: {}",
         permission_mode.display_name()
     )?;
     if full_access_confirmed {
         writeln!(
-            output,
+            writers.human(),
             "Full Access: confirmed for this task; direct host processes run without Krypper sandbox, workspace boundary, or egress restriction"
         )?;
     }
@@ -372,8 +374,7 @@ where
     } = run_task_turns(
         &mut session,
         reader,
-        output,
-        error,
+        &mut writers,
         &mut permission_gate,
         TaskTurnOptions {
             task_id,
@@ -383,7 +384,7 @@ where
             verify_files: &verify_files,
             checkpoint_out: checkpoint_out.as_deref(),
             activity_jsonl,
-            stream_events_jsonl,
+            stream_events_jsonl: stream_events_jsonl || json,
             model_usage_jsonl,
         },
         TaskTurnSources {
@@ -398,7 +399,7 @@ where
     )?;
 
     let task_state = write_task_report(
-        output,
+        writers.human(),
         &session,
         task_id,
         turn_id,
