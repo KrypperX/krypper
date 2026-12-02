@@ -2570,6 +2570,124 @@ fn task_checkpoint_out_pauses_after_a_completed_turn_and_resume_does_not_replay_
 }
 
 #[test]
+fn task_json_keeps_stdout_parseable_across_checkpoint_and_resume() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("checkpoint.json");
+    let checkpoint = checkpoint.to_str().unwrap();
+
+    let saved = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--json",
+            "--no-config",
+            "--goal",
+            "private-goal-sentinel",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            checkpoint,
+        ],
+        b"create first.txt private-content-sentinel\ncontinue\n",
+    );
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    let saved_stderr = stderr(&saved);
+    assert!(saved_stderr.contains("action 1/3>"));
+    assert!(saved_stderr.contains("Task outcome: paused (still running)"));
+    assert!(!saved_stderr.contains("activity_position_updated"));
+    assert_eq!(
+        fs::read_to_string(workspace.join("first.txt")).unwrap(),
+        "private-content-sentinel"
+    );
+
+    // Distinguish a fresh workspace read from replay or reapplying the create.
+    fs::write(workspace.join("first.txt"), "changed between invocations").unwrap();
+    let resumed = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--json",
+            "--no-config",
+            "--resume",
+            checkpoint,
+            "--max-actions",
+            "3",
+        ],
+        b"read first.txt\ncreate second.txt after resume\ncomplete done\n",
+    );
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    let resumed_stderr = stderr(&resumed);
+    assert!(resumed_stderr.contains("action 1/3>"));
+    assert!(resumed_stderr.contains("Task outcome: succeeded"));
+    assert!(resumed_stderr.contains("changed between invocations"));
+    assert!(!resumed_stderr.contains("activity_position_updated"));
+    assert_eq!(
+        fs::read_to_string(workspace.join("first.txt")).unwrap(),
+        "changed between invocations"
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("second.txt")).unwrap(),
+        "after resume"
+    );
+
+    let events = |output: &Output| {
+        let stdout = stdout(output);
+        assert!(!stdout.contains("private-goal-sentinel"));
+        assert!(!stdout.contains("private-content-sentinel"));
+        assert!(!stdout.contains("changed between invocations"));
+        let records: Vec<serde_json::Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("every stdout line is a JSON event"))
+            .collect();
+        assert_eq!(records.len(), 1, "{stdout}");
+        let event = &records[0];
+        assert_eq!(event["version"], 1);
+        assert_eq!(event["sequence"], 1);
+        assert_eq!(event["type"], "activity_position_updated");
+        assert!(event["task_id"].is_string());
+        records.into_iter().next().unwrap()
+    };
+    let saved = events(&saved);
+    let resumed = events(&resumed);
+    assert_eq!(saved["task_id"], resumed["task_id"]);
+    for field in ["lifecycle_position", "activity_position"] {
+        assert!(resumed[field].as_u64().unwrap() > saved[field].as_u64().unwrap());
+    }
+}
+
+#[test]
+fn task_json_is_opt_in_and_legacy_event_destination_is_unchanged() {
+    let workspace = TempDir::new();
+    let body = &[
+        "task",
+        "--no-config",
+        "--goal",
+        "Sample task",
+        "--max-actions",
+        "1",
+    ];
+    for extra in [vec![], vec!["--stream-events-jsonl"]] {
+        let args = [body.as_slice(), &extra].concat();
+        let output = run_with_input(workspace.path(), &args, b"complete done\n");
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stdout(&output).contains("Task outcome: succeeded"));
+        assert!(!stdout(&output).contains("activity_position_updated"));
+        assert_eq!(
+            stderr(&output).contains("activity_position_updated"),
+            !extra.is_empty()
+        );
+    }
+
+    let args = [body.as_slice(), &["--json", "--stream-events-jsonl"]].concat();
+    let invalid = run_with_input(workspace.path(), &args, b"complete done\n");
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    assert!(stderr(&invalid).contains("--json cannot be combined"));
+}
+
+#[test]
 fn task_checkpoint_out_failure_keeps_completed_workspace_actions_without_saving_checkpoint() {
     let temporary = TempDir::new();
     let workspace = temporary.path().join("task workspace");

@@ -224,6 +224,15 @@ increasing sequence numbers and deduplicated activity-position updates. This
 CLI option exports task metadata; it does not stream model response text or
 tool output. Use `--model-usage-jsonl` separately for provider usage records.
 
+For scripts, use `krypper task --json` (with the usual task arguments). While
+running a task, stdout contains only versioned event JSONL, one JSON object
+per line; prompts, observations, summaries, and diagnostics go to stderr.
+The events are the same metadata-only projection as `--stream-events-jsonl`.
+That flag retains its existing stderr destination and cannot be combined
+with `--json`. Event sequences start again for each invocation, including
+resume, and are not replay cursors. Use the command's exit status and, when
+needed, its stderr summary to interpret the result. `--help` remains plain text.
+
 ### Observation context compaction
 
 Model-backed tasks can opt in to a smaller serialized observation payload:
