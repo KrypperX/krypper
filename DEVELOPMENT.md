@@ -157,10 +157,12 @@ file contents. Task control remains with the caller through `complete`,
 `continue`, or `cancel`. The CLI's
 `--max-actions` counts Harness workspace and task-control actions, not Ollama
 requests. A correction is eligible only after a normally completed turn with
-failed or unknown checks and at least three actions remaining. The threshold
-lets the bounded correction planner reserve two decision slots and still allow
-at least one planned operation; its model requests are not added to the
-displayed Harness action count. One correction is allowed per CLI invocation.
+failed or unknown checks and at least five Harness action slots remaining. A
+confirmed offline test failure requires at least six slots so the correction
+can rerun tests after its edits. These CLI thresholds reserve the reflection
+and plan requests, room for impact review, and the required workspace actions;
+model requests are not added to the displayed Harness action count. One
+correction is allowed per CLI invocation.
 With checkpoint output, continuing after the initial uncorrected turn pauses
 before correction; continuing after a correction saves the post-correction
 boundary and leaves the allowance used. Checkpoints do not retain the mode,
