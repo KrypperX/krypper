@@ -45,6 +45,8 @@ never put those credentials or private request content in a pull request.
 
 ## Pull requests
 
+Independent review follows the [code review guidelines](AGENTS.md#code-review-guidelines). These guidelines do not replace required CI or repository protections.
+
 - Link every pull request to its issue or issues and keep each one independently
   reviewable.
 - Explain what changed, how it was verified, and what the evidence does not
