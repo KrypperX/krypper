@@ -3,15 +3,16 @@
 mod offline_process;
 mod permission_mode;
 
+#[cfg(all(test, unix))]
+use self::offline_process::OfflineProcessSettingsError;
 use self::offline_process::OFFLINE_PROCESS_FILE;
 pub(super) use self::offline_process::{
     load_offline_process_configuration, save_offline_process_configuration,
     OfflineProcessConfiguration,
 };
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use self::offline_process::{
-    prepare_offline_process_configuration, OfflineProcessSettings, OfflineProcessSettingsError,
-    OFFLINE_PROCESS_SETTINGS_VERSION,
+    prepare_offline_process_configuration, OfflineProcessSettings, OFFLINE_PROCESS_SETTINGS_VERSION,
 };
 pub(super) use permission_mode::{load_permission_mode, save_permission_mode};
 
