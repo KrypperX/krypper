@@ -562,9 +562,7 @@ fn validate_snapshot(snapshot: &CatalogSnapshot) -> Result<(), CatalogError> {
 
 /// Merge source records in stable source order. models.dev supplies broad
 /// metadata; Cloudflare's own Workers AI feed has precedence for its records.
-pub fn merge_contributions(
-    contributions: &[CatalogContribution],
-) -> Result<CatalogView, CatalogError> {
+fn merge_contributions(contributions: &[CatalogContribution]) -> Result<CatalogView, CatalogError> {
     let mut ordered = contributions
         .iter()
         .cloned()
@@ -734,7 +732,7 @@ impl CatalogSnapshot {
     }
 }
 
-pub fn unix_timestamp_now() -> u64 {
+pub(crate) fn unix_timestamp_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
