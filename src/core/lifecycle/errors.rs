@@ -321,6 +321,30 @@ impl fmt::Display for WorkspaceWriteError {
 
 impl std::error::Error for WorkspaceWriteError {}
 
+impl From<WorkspaceReadError> for WorkspaceWriteError {
+    fn from(error: WorkspaceReadError) -> Self {
+        match error {
+            WorkspaceReadError::TaskNotFound { task_id } => Self::TaskNotFound { task_id },
+            WorkspaceReadError::TurnNotFound { task_id, turn_id } => {
+                Self::TurnNotFound { task_id, turn_id }
+            }
+            WorkspaceReadError::ForeignTurn {
+                task_id,
+                turn_id,
+                owner_task_id,
+            } => Self::ForeignTurn {
+                task_id,
+                turn_id,
+                owner_task_id,
+            },
+            WorkspaceReadError::TurnNotRunning { turn_id, state } => {
+                Self::TurnNotRunning { turn_id, state }
+            }
+            WorkspaceReadError::File { message } => Self::File { message },
+        }
+    }
+}
+
 /// An error while replacing text in a workspace file for a task turn.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceReplaceError {

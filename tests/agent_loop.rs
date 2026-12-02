@@ -541,9 +541,9 @@ fn foreign_turn_errors_leave_both_tasks_and_histories_unchanged() {
     });
     let first_history = session.get_task(task_id).unwrap().history().to_vec();
     let second_history = session.get_task(second_task_id).unwrap().history().to_vec();
-    let mut decision_calls = 0;
+    let decision_calls = std::cell::Cell::new(0);
     let mut decisions = |_goal: &str| {
-        decision_calls += 1;
+        decision_calls.set(decision_calls.get() + 1);
         WorkspaceAction::ReadFile {
             path: PathBuf::from("note.txt"),
         }
@@ -562,8 +562,7 @@ fn foreign_turn_errors_leave_both_tasks_and_histories_unchanged() {
         error,
         krypper::agent_loop::GoalTurnError::WorkspaceRead(WorkspaceReadError::ForeignTurn { .. })
     ));
-    drop(decisions);
-    assert_eq!(decision_calls, 0);
+    assert_eq!(decision_calls.get(), 0);
     assert_eq!(session.get_task(task_id).unwrap().history(), first_history);
     assert_eq!(
         session.get_task(second_task_id).unwrap().history(),
@@ -1954,9 +1953,9 @@ fn bounded_goal_turn_validates_ownership_and_state_before_deciding() {
         .unwrap()
         .activity_history()
         .to_vec();
-    let mut decision_calls = 0;
+    let decision_calls = std::cell::Cell::new(0);
     let mut decisions = |_goal: &str, _observations: &[WorkspaceObservation]| {
-        decision_calls += 1;
+        decision_calls.set(decision_calls.get() + 1);
         WorkspaceAction::CreateFile {
             path: PathBuf::from("must-not-be-created.txt"),
             contents: "must not be written".to_owned(),
@@ -2016,8 +2015,7 @@ fn bounded_goal_turn_validates_ownership_and_state_before_deciding() {
             && actual_turn_id == foreign_turn_id
             && owner_task_id == second_task_id
     ));
-    drop(decisions);
-    assert_eq!(decision_calls, 0);
+    assert_eq!(decision_calls.get(), 0);
     assert!(!workspace.path().join("must-not-be-created.txt").exists());
     assert_eq!(session.get_task(task_id).unwrap().history(), history);
     assert_eq!(

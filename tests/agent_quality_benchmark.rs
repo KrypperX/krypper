@@ -395,3 +395,28 @@ fn provenance_and_typed_config_fields_are_retained_and_validated() {
     assert!(invalid.validate().is_err());
     let _typed_config: Config = spec.candidate.config.clone();
 }
+
+#[test]
+fn spec_loading_preserves_io_and_json_causes() {
+    use std::error::Error;
+
+    let root = tempfile::tempdir().expect("create isolated spec directory");
+    let path = root.path().join("spec.json");
+    let missing = Spec::load(&path).expect_err("missing spec");
+    assert!(matches!(missing, harness::HarnessError::ReadSpec(_)));
+    assert_eq!(
+        missing
+            .source()
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
+
+    std::fs::write(&path, b"{").expect("write invalid spec");
+    let invalid = Spec::load(&path).expect_err("invalid spec");
+    assert!(matches!(invalid, harness::HarnessError::ParseSpec(_)));
+    assert!(invalid
+        .source()
+        .and_then(|source| source.downcast_ref::<serde_json::Error>())
+        .is_some());
+}

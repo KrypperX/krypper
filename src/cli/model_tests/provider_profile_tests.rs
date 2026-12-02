@@ -199,7 +199,11 @@ fn custom_profile_defaults_are_rejected_from_krypper_config_overrides() {
     let mut error = Vec::new();
     let failure =
         configured_model_selection(&mut error).expect_err("reject workspace profile default");
-    assert!(failure.contains("not from KRYPPER_CONFIG"));
+    assert!(matches!(
+        failure,
+        crate::cli::model_selection::ConfiguredModelSelectionError::ProfileFromOverride
+    ));
+    assert!(failure.to_string().contains("not from KRYPPER_CONFIG"));
     assert!(error.is_empty());
 
     fs::write(
@@ -211,6 +215,15 @@ fn custom_profile_defaults_are_rejected_from_krypper_config_overrides() {
         configured_model_selection(&mut Vec::new()).expect("keep built-in overrides working"),
         Some(("gpt-4.1".to_owned(), Some("openai".to_owned())))
     );
+    fs::write(workspace_config_path, "model = invalid\n").expect("write malformed override");
+    let failure = configured_model_selection(&mut Vec::new()).expect_err("reject invalid TOML");
+    assert!(matches!(
+        failure,
+        crate::cli::model_selection::ConfiguredModelSelectionError::Config(_)
+    ));
+    assert!(std::error::Error::source(&failure)
+        .unwrap()
+        .is::<crate::cli::config::ConfigLoadError>());
 }
 
 #[test]

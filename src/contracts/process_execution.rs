@@ -51,6 +51,8 @@ pub enum ProcessExecutionProfile {
     OfflineReadOnlyExecV1,
     /// Direct argv with namespace-local IPv4 and IPv6 loopback only.
     IsolatedLoopbackReadOnlyExecV1,
+    /// Direct argv with one exact host-and-port TCP CONNECT route through the managed broker.
+    RestrictedEgressReadOnlyExecV1,
     /// Direct host process execution after task-level Full Access confirmation.
     FullAccessHostProcessV1,
 }
@@ -209,6 +211,9 @@ pub(crate) fn read_only_profile_for_network(
     match network {
         krypper_sandbox::NetworkRequirement::IsolatedLoopback => {
             ProcessExecutionProfile::IsolatedLoopbackReadOnlyExecV1
+        }
+        krypper_sandbox::NetworkRequirement::RestrictedEgress => {
+            ProcessExecutionProfile::RestrictedEgressReadOnlyExecV1
         }
         _ => ProcessExecutionProfile::OfflineReadOnlyExecV1,
     }

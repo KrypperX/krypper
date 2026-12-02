@@ -1,7 +1,7 @@
 //! Private, task-scoped routing snapshots and bounded fallback checkpoints.
 
 use super::settings::{
-    ensure_private_permissions_with_source, open_private_file, write_private_file,
+    ensure_private_permissions_with_source, open_private_file, persist_private_file,
     PrivatePermissionsError, UserSettingsPaths,
 };
 use crate::fallback::FallbackPolicyError;
@@ -253,7 +253,7 @@ impl TaskRoutingStateStore {
             return false;
         };
         bytes.len() as u64 <= MAX_STATE_BYTES
-            && write_private_file(&self.path, &bytes, "task routing state").is_ok()
+            && persist_private_file(&self.path, &bytes, "task routing state").is_ok()
     }
 }
 

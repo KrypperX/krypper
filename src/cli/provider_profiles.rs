@@ -235,7 +235,8 @@ pub(super) fn save_provider_profiles(
 ) -> Result<(), String> {
     validate_profiles(profiles).map_err(str::to_owned)?;
     if profiles.is_empty() {
-        return remove_file_if_present(path, "provider profiles");
+        return remove_file_if_present(path, "provider profiles")
+            .map_err(|error| error.to_string());
     }
     let mut profiles = profiles.to_vec();
     profiles.sort_by(|left, right| left.id.cmp(&right.id));
@@ -250,7 +251,7 @@ pub(super) fn save_provider_profiles(
             "provider profiles exceed {MAX_PROVIDER_PROFILE_BYTES} bytes"
         ));
     }
-    write_private_file(path, &bytes, "provider profiles")
+    write_private_file(path, &bytes, "provider profiles").map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -304,7 +305,7 @@ pub(super) fn remove_profile(
         .map_err(|error| error.to_string())?
         .unwrap_or_else(CredentialStore::empty);
     credentials.remove(&credential_name(id));
-    save_credentials(credential_path, &mut credentials)?;
+    save_credentials(credential_path, &mut credentials).map_err(|error| error.to_string())?;
     profiles.remove(index);
     save_provider_profiles(profile_path, &profiles)
 }

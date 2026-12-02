@@ -225,6 +225,9 @@ impl ProcessIntent {
                 Some(NetworkRequirement::IsolatedLoopback) => {
                     "isolated_loopback_read_only_exec_v1".to_owned()
                 }
+                Some(NetworkRequirement::RestrictedEgress) => {
+                    "managed_connect_read_only_exec_v1".to_owned()
+                }
                 Some(NetworkRequirement::DenyAll) => "offline_read_only_exec_v1".to_owned(),
                 Some(_) => "unsupported_read_only_exec_network".to_owned(),
                 None => "offline_cargo_test".to_owned(),
@@ -278,7 +281,13 @@ impl ProcessIntent {
                 && self.facts.profile_id
                     == krypper_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                 && requirements.network() == NetworkRequirement::IsolatedLoopback
-                && requirements.syscall() == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1);
+                && requirements.syscall() == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1)
+            || (self.operation == "managed_connect_read_only_exec_v1"
+                && self.facts.profile_id
+                    == krypper_sandbox::runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+                && requirements.network() == NetworkRequirement::RestrictedEgress
+                && requirements.syscall() == SyscallRequirement::ManagedConnectReadOnlyExecV1
+                && requirements.uses_managed_connect());
         let is_read_only_exec = is_read_only_exec
             && self.scope == GrantScope::ExactIntent
             && self.filter.is_none()
@@ -368,6 +377,10 @@ impl ProcessIntent {
             effective_argv.push(filter.clone());
         }
         encoder.string_sequence(35, &effective_argv)?;
+        if let Some(policy) = requirements.managed_connect() {
+            encoder.string(36, policy.hostname());
+            encoder.u16(37, policy.port());
+        }
         let digest = digest(&SHA256, &encoder.0);
         digest
             .as_ref()
@@ -494,7 +507,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
             "--profile".to_owned(),
             intent.facts.profile_id.clone(),
         ]);
-        if isolated_loopback {
+        if isolated_loopback || intent.facts.requirements.uses_managed_connect() {
             let Some(namespace) = current_network_namespace_identity() else {
                 return false;
             };
@@ -561,6 +574,7 @@ fn syscall_tag(syscall: SyscallRequirement) -> u8 {
         SyscallRequirement::OfflineCargoTestV1 => 1,
         SyscallRequirement::OfflineReadOnlyExecV1 => 2,
         SyscallRequirement::IsolatedLoopbackReadOnlyExecV1 => 3,
+        SyscallRequirement::ManagedConnectReadOnlyExecV1 => 4,
     }
 }
 
@@ -605,6 +619,10 @@ impl CanonicalEncoder {
 
     fn u8(&mut self, tag: u16, value: u8) {
         self.field(tag, &[value]);
+    }
+
+    fn u16(&mut self, tag: u16, value: u16) {
+        self.field(tag, &value.to_be_bytes());
     }
 
     fn bytes(&mut self, tag: u16, value: &[u8]) {
@@ -828,6 +846,15 @@ mod tests {
                     ".",
                 )
             }
+            NetworkRequirement::RestrictedEgress => {
+                OfflineReadOnlyExecRequest::new_managed_connect(
+                    SandboxExecutable::Cargo,
+                    vec!["check".into()],
+                    ".",
+                    "api.example.com",
+                    443,
+                )
+            }
             _ => panic!("unsupported network test fixture"),
         }
         .unwrap();
@@ -863,7 +890,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn synthetic_read_only_command(intent: &ProcessIntent) -> Command {
-        let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
+        let isolated_network = intent.facts.requirements.uses_isolated_loopback()
+            || intent.facts.requirements.uses_managed_connect();
         let mut command = Command::new("/usr/bin/bwrap");
         command.args(["--unshare-user", "--unshare-pid", "--unshare-net"]);
         command.args([
@@ -903,7 +931,7 @@ mod tests {
             "--profile",
             &intent.facts.profile_id,
         ]);
-        if isolated_loopback {
+        if isolated_network {
             command.args([
                 "--parent-netns-v1",
                 &super::current_network_namespace_identity().expect("Linux network namespace"),
@@ -1019,12 +1047,56 @@ mod tests {
     }
 
     #[test]
+    fn managed_connect_approval_digest_binds_exact_hostname_and_port() {
+        let (mut grant, intent) = read_only_intent(NetworkRequirement::RestrictedEgress);
+        let approved_digest = intent.digest().unwrap();
+        grant.approved_digest = Some(approved_digest);
+
+        for (hostname, port) in [("other.example.com", 443), ("api.example.com", 8443)] {
+            let request = OfflineReadOnlyExecRequest::new_managed_connect(
+                SandboxExecutable::Cargo,
+                vec!["check".into()],
+                ".",
+                hostname,
+                port,
+            )
+            .unwrap();
+            let mut changed = intent.clone();
+            changed.facts.requirements = request.requirements();
+            let changed_digest = changed.digest().unwrap();
+            assert_ne!(changed_digest, approved_digest);
+
+            let mut state = ProcessGrantState {
+                epoch: grant.epoch,
+                current: Some(grant.clone()),
+            };
+            let spawned = AtomicUsize::new(0);
+            assert!(matches!(
+                start_if_authorized(
+                    &mut state,
+                    &grant,
+                    approved_digest,
+                    Some(changed_digest),
+                    || {
+                        spawned.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, ()>(())
+                    }
+                ),
+                Err(ProcessStartError::Denied)
+            ));
+            assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn launch_verification_binds_network_namespace_to_profile() {
         let (_, offline_intent) = read_only_intent(NetworkRequirement::DenyAll);
         let (_, loopback_intent) = read_only_intent(NetworkRequirement::IsolatedLoopback);
+        let (_, managed_connect_intent) = read_only_intent(NetworkRequirement::RestrictedEgress);
         let offline_command = synthetic_read_only_command(&offline_intent);
         let loopback_command = synthetic_read_only_command(&loopback_intent);
+        let managed_connect_command = synthetic_read_only_command(&managed_connect_intent);
 
         assert!(launch_command_matches_intent(
             &offline_command,
@@ -1034,6 +1106,10 @@ mod tests {
             &loopback_command,
             &loopback_intent
         ));
+        assert!(launch_command_matches_intent(
+            &managed_connect_command,
+            &managed_connect_intent
+        ));
         assert!(!launch_command_matches_intent(
             &loopback_command,
             &offline_intent
@@ -1042,21 +1118,51 @@ mod tests {
             &offline_command,
             &loopback_intent
         ));
+        assert!(!launch_command_matches_intent(
+            &managed_connect_command,
+            &loopback_intent
+        ));
+        assert!(!launch_command_matches_intent(
+            &loopback_command,
+            &managed_connect_intent
+        ));
 
-        for replacement in ["1:2", "0:0", "invalid", "01:02"] {
-            let original = synthetic_read_only_command(&loopback_intent);
-            let mut changed = Command::new("/usr/bin/bwrap");
-            let mut replace_next = false;
-            for arg in original.get_args() {
-                changed.arg(if replace_next {
-                    OsStr::new(replacement)
-                } else {
-                    arg
-                });
-                replace_next = arg == OsStr::new("--parent-netns-v1");
+        for intent in [&loopback_intent, &managed_connect_intent] {
+            for replacement in ["1:2", "0:0", "invalid", "01:02"] {
+                let original = synthetic_read_only_command(intent);
+                let mut changed = Command::new("/usr/bin/bwrap");
+                let mut replace_next = false;
+                for arg in original.get_args() {
+                    changed.arg(if replace_next {
+                        OsStr::new(replacement)
+                    } else {
+                        arg
+                    });
+                    replace_next = arg == OsStr::new("--parent-netns-v1");
+                }
+                assert!(!launch_command_matches_intent(&changed, intent));
             }
-            assert!(!launch_command_matches_intent(&changed, &loopback_intent));
         }
+        let mut missing_parent_netns = Command::new("/usr/bin/bwrap");
+        let mut skip_next = false;
+        let mut removed_parent_netns = false;
+        for arg in managed_connect_command.get_args() {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if arg == OsStr::new("--parent-netns-v1") {
+                removed_parent_netns = true;
+                skip_next = true;
+                continue;
+            }
+            missing_parent_netns.arg(arg);
+        }
+        assert!(removed_parent_netns);
+        assert!(!launch_command_matches_intent(
+            &missing_parent_netns,
+            &managed_connect_intent
+        ));
         let original = synthetic_read_only_command(&loopback_intent);
         let mut obsolete = Command::new("/proc/self/fd/203");
         obsolete.args([

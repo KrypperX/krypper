@@ -1,0 +1,1112 @@
+use super::permission_mode::{PermissionModeSettingsError, MAX_PERMISSION_MODE_BYTES};
+use super::*;
+use crate::test_support::TempDir;
+use crate::tools::permission_policy::PermissionMode;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct TestKeyStore {
+    keys: Mutex<HashMap<String, Vec<u8>>>,
+    locked: bool,
+}
+
+impl TestKeyStore {
+    fn key_count(&self) -> usize {
+        self.keys.lock().unwrap().len()
+    }
+}
+
+impl MasterKeyStore for TestKeyStore {
+    fn store(&self, key_reference: &str, key: &[u8]) -> Result<(), VaultError> {
+        if self.locked {
+            return Err(VaultError::Unavailable);
+        }
+        self.keys
+            .lock()
+            .map_err(|_| VaultError::Unavailable)?
+            .insert(key_reference.to_owned(), key.to_vec());
+        Ok(())
+    }
+
+    fn retrieve(&self, key_reference: &str) -> Result<SecretBytes, VaultError> {
+        if self.locked {
+            return Err(VaultError::Unavailable);
+        }
+        self.keys
+            .lock()
+            .map_err(|_| VaultError::Unavailable)?
+            .get(key_reference)
+            .cloned()
+            .map(SecretBytes::new)
+            .ok_or(VaultError::MissingKey)
+    }
+
+    fn delete(&self, key_reference: &str) -> Result<(), VaultError> {
+        if self.locked {
+            return Err(VaultError::Unavailable);
+        }
+        if let Some(mut key) = self
+            .keys
+            .lock()
+            .map_err(|_| VaultError::Unavailable)?
+            .remove(key_reference)
+        {
+            key.zeroize();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TestKeyStore {
+    fn drop(&mut self) {
+        if let Ok(keys) = self.keys.get_mut() {
+            for key in keys.values_mut() {
+                key.zeroize();
+            }
+        }
+    }
+}
+
+struct FailBeforeCredentialReplace;
+
+impl CredentialFileWriter for FailBeforeCredentialReplace {
+    fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+        PrivateCredentialFileWriter.write_journal(path, bytes)
+    }
+
+    fn write_document(&self, _path: &Path, _bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+        Err(PrivateFileWriteError::before(
+            "simulated interruption before replacement",
+        ))
+    }
+}
+
+struct CommitThenReportSyncFailure;
+
+impl CredentialFileWriter for CommitThenReportSyncFailure {
+    fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+        PrivateCredentialFileWriter.write_journal(path, bytes)
+    }
+
+    fn write_document(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+        persist_private_file(path, bytes, "credential store")?;
+        Err(PrivateFileWriteError::AfterCommit {
+            message: "simulated directory sync failure".to_owned(),
+            source: None,
+        })
+    }
+}
+
+fn credentials_with_secret(secret: &str) -> CredentialStore {
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("OPENAI_API_KEY", secret.to_owned());
+    credentials
+}
+
+fn credential_error<T>(result: Result<T, CredentialStoreError>) -> CredentialStoreError {
+    match result {
+        Err(error) => error,
+        Ok(_) => panic!("credential operation unexpectedly succeeded"),
+    }
+}
+
+#[test]
+fn model_configuration_write_errors_preserve_safe_diagnostics() {
+    use std::error::Error;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("model.toml");
+    let invalid = save_model_defaults(&path, "openai", "private-marker\n").unwrap_err();
+    assert!(matches!(
+        invalid,
+        ModelConfigurationWriteError::InvalidModel
+    ));
+    assert_eq!(invalid.to_string(), "invalid model ID");
+    assert!(!format!("{invalid:?}").contains("private-marker"));
+    assert!(invalid.source().is_none());
+
+    let budget = save_model_configuration(
+        &path,
+        "openai",
+        "gpt-4.1",
+        RoutingMode::Automatic,
+        false,
+        Some(0),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        budget,
+        ModelConfigurationWriteError::FallbackBudget
+    ));
+    assert_eq!(
+        budget.to_string(),
+        format!("fallback budget must be between 1 and {MAX_FALLBACK_BUDGET_MICRO_USD} micro-USD")
+    );
+    assert!(!path.exists());
+
+    let routing = save_model_configuration(
+        &path,
+        "openai",
+        "gpt-4.1",
+        RoutingMode::Manual,
+        true,
+        Some(0),
+    )
+    .unwrap_err();
+    assert!(matches!(routing, ModelConfigurationWriteError::Routing(_)));
+    assert_eq!(
+        routing.to_string(),
+        "cross-provider routing and fallback require automatic routing"
+    );
+
+    let encode = ModelConfigurationWriteError::Encode;
+    assert_eq!(encode.to_string(), "cannot serialize model configuration");
+    assert_eq!(format!("{encode:?}"), "Encode");
+    assert!(encode.source().is_none());
+
+    fs::create_dir(&path).unwrap();
+    let write = save_model_defaults(&path, "openai", "gpt-4.1").unwrap_err();
+    assert!(matches!(
+        write,
+        ModelConfigurationWriteError::Write(PrivateFileWriteError::BeforeCommit { .. })
+    ));
+    assert!(write.source().unwrap().is::<PrivateFileWriteError>());
+    assert!(path.is_dir());
+}
+
+#[test]
+fn remove_settings_preserves_bulk_state_error_text_and_partial_progress() {
+    let empty_directory = TempDir::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(empty_directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let empty_paths = UserSettingsPaths {
+        model: empty_directory.path().join("config.toml"),
+        credentials: empty_directory.path().join("credentials.json"),
+        permission_mode: empty_directory.path().join(PERMISSION_MODE_FILE),
+        provider_profiles: empty_directory.path().join(PROVIDER_PROFILES_FILE),
+        model_evidence: empty_directory.path().join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: empty_directory.path().join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: empty_directory.path().join(OFFLINE_PROCESS_FILE),
+    };
+    remove_settings(&empty_paths).unwrap();
+
+    let directory = TempDir::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let paths = UserSettingsPaths {
+        model: directory.path().join("config.toml"),
+        credentials: directory.path().join("credentials.json"),
+        permission_mode: directory.path().join(PERMISSION_MODE_FILE),
+        provider_profiles: directory.path().join(PROVIDER_PROFILES_FILE),
+        model_evidence: directory.path().join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: directory.path().join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: directory.path().join(OFFLINE_PROCESS_FILE),
+    };
+    fs::write(&paths.model, b"provider = 'ollama'\n").unwrap();
+    fs::write(&paths.provider_profiles, b"profiles").unwrap();
+    let blocked_state = paths.model.with_file_name("task-routing-blocked.json");
+    fs::create_dir(&blocked_state).unwrap();
+    let expected_kind = fs::remove_file(&blocked_state).unwrap_err().kind();
+
+    let error = remove_settings(&paths).unwrap_err();
+    assert!(matches!(error, SettingsResetError::RoutingState(_)));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot remove task routing state '{}': {expected_kind}",
+            blocked_state.display()
+        )
+    );
+    assert!(!paths.provider_profiles.exists());
+    assert!(paths.model.exists());
+    assert!(blocked_state.is_dir());
+    fs::create_dir(&paths.provider_profiles).unwrap();
+    let error = remove_settings(&paths).unwrap_err();
+    let SettingsResetError::File(cause) = error else {
+        panic!("expected provider profile removal failure");
+    };
+    assert_eq!(cause.path, paths.provider_profiles);
+    assert!(std::error::Error::source(&cause).unwrap().is::<io::Error>());
+    assert!(paths.model.exists());
+}
+
+#[test]
+fn permission_mode_is_per_user_and_defaults_to_ask() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+
+    assert_eq!(load_permission_mode(&path).unwrap(), PermissionMode::Ask);
+    save_permission_mode(&path, PermissionMode::RiskBased).unwrap();
+    assert_eq!(
+        load_permission_mode(&path).unwrap(),
+        PermissionMode::RiskBased
+    );
+
+    save_permission_mode(&path, PermissionMode::FullAccess).unwrap();
+    assert_eq!(
+        load_permission_mode(&path).unwrap(),
+        PermissionMode::FullAccess
+    );
+}
+
+#[test]
+fn permission_mode_settings_accept_a_valid_file_at_the_size_limit() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let mut contents = b"risk-based".to_vec();
+    contents.resize(MAX_PERMISSION_MODE_BYTES as usize, b' ');
+    write_private_file(&path, &contents, "permission settings").unwrap();
+
+    assert_eq!(
+        load_permission_mode(&path).unwrap(),
+        PermissionMode::RiskBased
+    );
+}
+
+#[test]
+fn permission_mode_settings_reject_oversized_files() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    save_permission_mode(&path, PermissionMode::Ask).unwrap();
+
+    let oversized = vec![b'a'; MAX_PERMISSION_MODE_BYTES as usize + 1];
+    write_private_file(&path, &oversized, "permission settings").unwrap();
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::TooLarge(error_path) if error_path == &path
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "permission settings '{}' are larger than {MAX_PERMISSION_MODE_BYTES} bytes",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn permission_mode_settings_reject_invalid_utf8() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    write_private_file(&path, &[0xff], "permission settings").unwrap();
+
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::InvalidUtf8(error_path) if error_path == &path
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "permission settings '{}' are not valid UTF-8",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn permission_mode_settings_reject_unknown_values() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    write_private_file(&path, b"unknown-mode\n", "permission settings").unwrap();
+    let expected_reason = PermissionMode::parse("unknown-mode").unwrap_err();
+
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::InvalidValue {
+            path: error_path,
+            reason,
+        }
+            if error_path == &path && *reason == expected_reason
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "invalid permission settings '{}': {expected_reason}",
+            path.display()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_mode_settings_reject_insecure_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    save_permission_mode(&path, PermissionMode::Ask).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::Permissions(PrivatePermissionsError::Message(message))
+            if message.contains("accessible by other users")
+    ));
+    assert!(error
+        .to_string()
+        .contains("accessible by other users; restrict its permissions"));
+}
+
+#[test]
+fn permission_mode_save_errors_have_a_write_category() {
+    let directory = TempDir::new();
+    let regular_file = directory.path().join("not-a-directory");
+    fs::write(&regular_file, b"file").unwrap();
+    let path = regular_file.join(PERMISSION_MODE_FILE);
+
+    let error = save_permission_mode(&path, PermissionMode::RiskBased).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::Write(PrivateFileWriteError::BeforeCommit { .. })
+    ));
+    assert!(
+        std::error::Error::source(std::error::Error::source(&error).unwrap())
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .is_some()
+    );
+    assert!(!error.to_string().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_mode_settings_reject_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new();
+    let settings_directory = directory.path().join("krypper");
+    fs::create_dir_all(&settings_directory).unwrap();
+    let path = settings_directory.join(PERMISSION_MODE_FILE);
+    let target = directory.path().join("target");
+    fs::write(&target, b"risk-based\n").unwrap();
+    symlink(&target, &path).unwrap();
+
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::NotRegularFile(error_path) if error_path == &path
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "permission settings '{}' are not a regular file",
+            path.display()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_process_settings_errors_preserve_diagnostics_without_document_contents() {
+    use std::error::Error;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(OFFLINE_PROCESS_FILE);
+    assert!(load_offline_process_configuration(&path).unwrap().is_none());
+
+    fs::create_dir(&path).unwrap();
+    let error = load_offline_process_configuration(&path).err().unwrap();
+    assert!(matches!(
+        error,
+        OfflineProcessSettingsError::NotRegularFile(_)
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "offline process settings '{}' are not a regular file",
+            path.display()
+        )
+    );
+    fs::remove_dir(&path).unwrap();
+
+    write_private_file(
+        &path,
+        br#"{"version":"private-marker"}"#,
+        "offline process settings",
+    )
+    .unwrap();
+    let error = load_offline_process_configuration(&path).err().unwrap();
+    assert!(matches!(
+        error,
+        OfflineProcessSettingsError::InvalidFormat(_)
+    ));
+    assert!(!format!("{error:?} {error}").contains("private-marker"));
+    assert!(error.source().is_none());
+
+    let error = load_offline_process_configuration(&path.join("child"))
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        OfflineProcessSettingsError::FileIo("inspect", _, _)
+    ));
+    assert!(error.source().unwrap().is::<io::Error>());
+}
+
+#[cfg(target_os = "linux")]
+fn offline_process_roots(directory: &Path) -> (PathBuf, PathBuf) {
+    let toolchain = directory.join("toolchain");
+    let bin = toolchain.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    fs::copy(&executable, bin.join("cargo")).unwrap();
+    fs::copy(&executable, bin.join("rustc")).unwrap();
+    let registry = directory.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    (toolchain, registry)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_process_settings_round_trip_canonical_roots_in_a_private_versioned_file() {
+    let directory = TempDir::new();
+    let (toolchain, registry) = offline_process_roots(directory.path());
+    let settings_path = directory.path().join("config/offline-process.json");
+
+    save_offline_process_configuration(&settings_path, &toolchain, &registry).unwrap();
+    let loaded = load_offline_process_configuration(&settings_path)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(loaded.toolchain_root, fs::canonicalize(toolchain).unwrap());
+    assert_eq!(loaded.registry_root, fs::canonicalize(registry).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(settings_path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_process_settings_reject_unknown_duplicate_and_unsupported_fields() {
+    let directory = TempDir::new();
+    let (toolchain, registry) = offline_process_roots(directory.path());
+    let settings_path = directory.path().join("config/offline-process.json");
+    let toolchain = fs::canonicalize(toolchain).unwrap();
+    let registry = fs::canonicalize(registry).unwrap();
+    let toolchain = serde_json::to_string(&toolchain).unwrap();
+    let registry = serde_json::to_string(&registry).unwrap();
+
+    for contents in [
+        format!(r#"{{"version":2,"toolchain_root":{toolchain},"registry_root":{registry}}}"#),
+        format!(
+            r#"{{"version":1,"toolchain_root":{toolchain},"registry_root":{registry},"network":true}}"#
+        ),
+        format!(
+            r#"{{"version":1,"version":1,"toolchain_root":{toolchain},"registry_root":{registry}}}"#
+        ),
+    ] {
+        write_private_file(
+            &settings_path,
+            contents.as_bytes(),
+            "offline process settings",
+        )
+        .unwrap();
+        assert!(load_offline_process_configuration(&settings_path).is_err());
+        fs::remove_file(&settings_path).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_process_settings_reject_overlapping_roots_before_capture() {
+    let directory = TempDir::new();
+    let parent = directory.path().join("roots");
+    let child = parent.join("registry");
+    fs::create_dir_all(&child).unwrap();
+
+    assert!(prepare_offline_process_configuration(&parent, &child, directory.path()).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_process_settings_reject_roots_containing_home_settings_on_save_and_load() {
+    let directory = TempDir::new();
+    let home = directory.path().join("home");
+    let settings_directory = home.join(".config/krypper");
+    let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
+    let registry = directory.path().join("registry");
+    fs::create_dir_all(&settings_directory).unwrap();
+    fs::create_dir_all(&registry).unwrap();
+
+    assert!(save_offline_process_configuration(&settings_path, &home, &registry).is_err());
+    let home_alias = directory.path().join("home-alias");
+    std::os::unix::fs::symlink(&home, &home_alias).unwrap();
+    assert!(save_offline_process_configuration(&settings_path, &home_alias, &registry).is_err());
+
+    let raw = OfflineProcessSettings {
+        version: OFFLINE_PROCESS_SETTINGS_VERSION,
+        toolchain_root: home.clone(),
+        registry_root: registry,
+    };
+    write_private_file(
+        &settings_path,
+        &serde_json::to_vec(&raw).unwrap(),
+        "offline process settings",
+    )
+    .unwrap();
+    assert!(load_offline_process_configuration(&settings_path).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_process_settings_reject_roots_inside_private_config_on_save_and_load() {
+    let directory = TempDir::new();
+    let home = directory.path().join("home");
+    let settings_directory = home.join(".config/krypper");
+    let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
+    let toolchain = settings_directory.join("toolchain");
+    let registry = home.join("registry");
+    fs::create_dir_all(&toolchain).unwrap();
+    fs::create_dir_all(&settings_directory).unwrap();
+    fs::create_dir_all(&registry).unwrap();
+
+    assert!(save_offline_process_configuration(&settings_path, &toolchain, &registry).is_err());
+    let toolchain_alias = home.join("toolchain-alias");
+    std::os::unix::fs::symlink(&toolchain, &toolchain_alias).unwrap();
+    assert!(
+        save_offline_process_configuration(&settings_path, &toolchain_alias, &registry).is_err()
+    );
+
+    let raw = OfflineProcessSettings {
+        version: OFFLINE_PROCESS_SETTINGS_VERSION,
+        toolchain_root: toolchain.clone(),
+        registry_root: registry,
+    };
+    write_private_file(
+        &settings_path,
+        &serde_json::to_vec(&raw).unwrap(),
+        "offline process settings",
+    )
+    .unwrap();
+    assert!(load_offline_process_configuration(&settings_path).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_process_settings_resolve_symlinked_roots_and_allow_home_siblings() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new();
+    let home = directory.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let (toolchain, registry) = offline_process_roots(&home);
+    let settings_directory = home.join(".config/krypper");
+    fs::create_dir_all(&settings_directory).unwrap();
+    let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
+    let toolchain_alias = home.join("toolchain-alias");
+    symlink(&toolchain, &toolchain_alias).unwrap();
+
+    save_offline_process_configuration(&settings_path, &toolchain_alias, &registry).unwrap();
+    let loaded = load_offline_process_configuration(&settings_path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.toolchain_root, fs::canonicalize(toolchain).unwrap());
+    assert_eq!(loaded.registry_root, fs::canonicalize(registry).unwrap());
+
+    let config_alias = directory.path().join("config-alias");
+    symlink(home.join(".config"), &config_alias).unwrap();
+    let aliased_settings_path = config_alias.join("krypper").join(OFFLINE_PROCESS_FILE);
+    assert!(save_offline_process_configuration(
+        &aliased_settings_path,
+        &home,
+        &home.join("registry")
+    )
+    .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_mode_io_errors_preserve_the_source() {
+    let directory = TempDir::new();
+    let regular_file = directory.path().join("not-a-directory");
+    fs::write(&regular_file, b"file").unwrap();
+    let path = regular_file.join(PERMISSION_MODE_FILE);
+
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::Io {
+            action: SettingsIoAction::Inspect,
+            path: error_path,
+            source,
+        } if error_path == &path && source.kind() == io::ErrorKind::NotADirectory
+    ));
+    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot inspect permission settings '{}': {}",
+            path.display(),
+            io::ErrorKind::NotADirectory
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_mode_parent_inspection_errors_preserve_the_source() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new();
+    let actual_directory = directory.path().join("actual");
+    fs::create_dir(&actual_directory).unwrap();
+    let actual_path = actual_directory.join(PERMISSION_MODE_FILE);
+    save_permission_mode(&actual_path, PermissionMode::Ask).unwrap();
+    let parent_alias = directory.path().join("alias");
+    symlink(&actual_directory, &parent_alias).unwrap();
+    let path = parent_alias.join(PERMISSION_MODE_FILE);
+
+    let error = load_permission_mode(&path).unwrap_err();
+    assert!(matches!(
+        &error,
+        PermissionModeSettingsError::Permissions(PrivatePermissionsError::Io {
+            action: "cannot inspect user configuration directory",
+            path: error_path,
+            ..
+        }) if error_path == &parent_alias
+    ));
+    let permission_source = std::error::Error::source(&error).unwrap();
+    assert!(std::error::Error::source(permission_source)
+        .unwrap()
+        .downcast_ref::<io::Error>()
+        .is_some());
+}
+
+#[test]
+fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let secret = "test-token-never-print";
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("OPENAI_API_KEY", secret.to_owned());
+    save_credentials(&path, &mut credentials).unwrap();
+
+    let serialized = fs::read(&path).unwrap();
+    assert!(!String::from_utf8_lossy(&serialized).contains(secret));
+    assert!(CredentialsEnvelope::parse(&serialized).is_ok());
+    let loaded = load_credentials(&path).unwrap().unwrap();
+    assert_eq!(loaded.get("OPENAI_API_KEY"), Some(secret));
+    fs::write(&path, b"not json").unwrap();
+    let error = match load_credentials(&path) {
+        Err(error) => error,
+        Ok(_) => panic!("invalid credentials must fail to load"),
+    };
+    assert!(matches!(error, CredentialStoreError::InvalidJson(_)));
+    assert!(!error.to_string().contains(secret));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "credential store '{}' is invalid JSON; run `krypper setup` to replace it",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn updates_rotate_the_key_and_removal_revokes_it() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let writer = PrivateCredentialFileWriter;
+    let mut credentials = credentials_with_secret("first-key");
+
+    save_credentials_using(&path, &mut credentials, &key_store, &writer, false).unwrap();
+    let first_reference = credentials.key_reference.clone().unwrap();
+    assert_eq!(key_store.key_count(), 1);
+
+    credentials.insert("OPENAI_API_KEY", "rotated-key".to_owned());
+    save_credentials_using(&path, &mut credentials, &key_store, &writer, false).unwrap();
+    let second_reference = credentials.key_reference.clone().unwrap();
+    assert_ne!(first_reference, second_reference);
+    assert_eq!(key_store.key_count(), 1);
+    assert_eq!(
+        load_credentials_using(&path, &key_store, open_private_file, &writer)
+            .unwrap()
+            .unwrap()
+            .get("OPENAI_API_KEY"),
+        Some("rotated-key")
+    );
+
+    remove_credentials_unlocked(&path, Some(second_reference), &key_store, &writer).unwrap();
+    assert!(!path.exists());
+    assert_eq!(key_store.key_count(), 0);
+}
+
+#[test]
+fn unavailable_or_missing_vault_key_never_falls_back_to_plaintext() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let writer = PrivateCredentialFileWriter;
+    let mut credentials = credentials_with_secret("saved-secret");
+    save_credentials_using(&path, &mut credentials, &key_store, &writer, false).unwrap();
+    let serialized = fs::read(&path).unwrap();
+
+    let locked_store = TestKeyStore {
+        keys: Mutex::new(HashMap::new()),
+        locked: true,
+    };
+    let locked = credential_error(load_credentials_using(
+        &path,
+        &locked_store,
+        open_private_file,
+        &writer,
+    ));
+    assert!(matches!(locked, CredentialStoreError::VaultUnavailable));
+    assert_eq!(fs::read(&path).unwrap(), serialized);
+
+    let reference = credentials.key_reference.as_deref().unwrap();
+    key_store.delete(reference).unwrap();
+    let missing = credential_error(load_credentials_using(
+        &path,
+        &key_store,
+        open_private_file,
+        &writer,
+    ));
+    assert!(matches!(missing, CredentialStoreError::MissingVaultKey(_)));
+    assert_eq!(fs::read(&path).unwrap(), serialized);
+}
+
+#[test]
+fn encrypted_references_are_scoped_to_the_key_that_created_them() {
+    let directory = TempDir::new();
+    let first_path = directory.path().join("first/credentials.json");
+    let second_path = directory.path().join("second/credentials.json");
+    let key_store = TestKeyStore::default();
+    let writer = PrivateCredentialFileWriter;
+    let mut first = credentials_with_secret("first-vault-secret");
+    let mut second = credentials_with_secret("second-vault-secret");
+    save_credentials_using(&first_path, &mut first, &key_store, &writer, false).unwrap();
+    save_credentials_using(&second_path, &mut second, &key_store, &writer, false).unwrap();
+    assert_ne!(
+        first.key_reference.as_deref(),
+        second.key_reference.as_deref()
+    );
+    assert_eq!(key_store.key_count(), 2);
+
+    let mut first_envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(&first_path).unwrap()).unwrap();
+    first_envelope["key_reference"] = second.key_reference.clone().unwrap().into();
+    write_private_file(
+        &first_path,
+        &serde_json::to_vec(&first_envelope).unwrap(),
+        "credential store",
+    )
+    .unwrap();
+    let error = credential_error(load_credentials_using(
+        &first_path,
+        &key_store,
+        open_private_file,
+        &writer,
+    ));
+    assert!(matches!(
+        error,
+        CredentialStoreError::AuthenticationFailed(_)
+    ));
+}
+
+#[test]
+fn tampered_ciphertext_is_rejected_without_secret_disclosure() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let writer = PrivateCredentialFileWriter;
+    let mut credentials = credentials_with_secret("tamper-test-secret");
+    save_credentials_using(&path, &mut credentials, &key_store, &writer, false).unwrap();
+
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).expect("encrypted envelope is JSON");
+    let ciphertext = envelope["ciphertext"]
+        .as_str()
+        .expect("ciphertext field is a string")
+        .to_owned();
+    let replacement = if ciphertext.starts_with('A') {
+        'B'
+    } else {
+        'A'
+    };
+    envelope["ciphertext"] = format!("{replacement}{}", &ciphertext[1..]).into();
+    write_private_file(
+        &path,
+        &serde_json::to_vec(&envelope).unwrap(),
+        "credential store",
+    )
+    .unwrap();
+
+    let error = credential_error(load_credentials_using(
+        &path,
+        &key_store,
+        open_private_file,
+        &writer,
+    ));
+    assert!(matches!(
+        error,
+        CredentialStoreError::AuthenticationFailed(_)
+    ));
+    assert!(!error.to_string().contains("tamper-test-secret"));
+}
+
+#[test]
+fn interrupted_migration_before_replacement_preserves_plaintext_and_cleans_new_key() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let mut legacy = BTreeMap::new();
+    legacy.insert("OPENAI_API_KEY".to_owned(), "legacy-secret".to_owned());
+    let original = serde_json::to_vec(&legacy).unwrap();
+    write_private_file(&path, &original, "credential store").unwrap();
+    let mut credentials = CredentialStore {
+        values: legacy,
+        key_reference: None,
+    };
+    let key_store = TestKeyStore::default();
+
+    let error = save_credentials_using(
+        &path,
+        &mut credentials,
+        &key_store,
+        &FailBeforeCredentialReplace,
+        true,
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        CredentialStoreError::TransactionInterrupted(_)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(key_store.key_count(), 0);
+    assert!(!credential_journal_path(&path).exists());
+}
+
+#[test]
+fn next_load_recovers_a_committed_file_after_sync_uncertainty() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let private_writer = PrivateCredentialFileWriter;
+    let mut credentials = credentials_with_secret("interrupted-rotation");
+
+    let error = save_credentials_using(
+        &path,
+        &mut credentials,
+        &key_store,
+        &CommitThenReportSyncFailure,
+        false,
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        CredentialStoreError::TransactionInterrupted(_)
+    ));
+    assert!(credential_journal_path(&path).exists());
+    let loaded = load_credentials_using(&path, &key_store, open_private_file, &private_writer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.get("OPENAI_API_KEY"), Some("interrupted-rotation"));
+    assert!(!credential_journal_path(&path).exists());
+    assert_eq!(key_store.key_count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_credentials_and_parent_directory_have_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
+    save_credentials(&path, &mut credentials).unwrap();
+
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn model_defaults_are_written_without_secrets() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join("config.toml");
+    save_model_defaults(&path, "openai", "gpt-4.1").unwrap();
+    let contents = fs::read_to_string(path).unwrap();
+    assert_eq!(contents, "provider = \"openai\"\nmodel = \"gpt-4.1\"\n");
+    assert!(!contents.contains("API_KEY"));
+}
+
+#[test]
+fn routing_model_configuration_round_trips_optional_settings() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join("config.toml");
+
+    save_model_configuration(
+        &path,
+        "openai",
+        "gpt-4.1",
+        RoutingMode::Automatic,
+        true,
+        Some(25_000),
+    )
+    .unwrap();
+
+    let defaults = super::super::config::load_model_defaults(&path)
+        .unwrap()
+        .expect("saved routing defaults");
+    assert_eq!(defaults.provider.as_deref(), Some("openai"));
+    assert_eq!(defaults.model, "gpt-4.1");
+    assert_eq!(defaults.routing_mode, RoutingMode::Automatic);
+    assert!(defaults.allow_cross_provider_data_transfer);
+    assert_eq!(defaults.fallback_budget_micro_usd, Some(25_000));
+}
+
+#[test]
+fn model_defaults_round_trip_quotes_and_backslashes() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join("config.toml");
+    let model = r#"model "quoted" \\ path"#;
+
+    save_model_defaults(&path, "openai", model).unwrap();
+
+    let defaults = super::super::config::load_model_defaults(&path)
+        .unwrap()
+        .expect("saved model defaults");
+    assert_eq!(defaults.model, model);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_private_file_metadata_owned_by_another_user() {
+    use std::os::unix::fs::MetadataExt;
+
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
+    save_credentials(&path, &mut credentials).unwrap();
+    let opened = open_private_file(&path).unwrap();
+    let metadata = opened.metadata().unwrap();
+    let another_uid = metadata.uid().wrapping_add(1);
+
+    let error = ensure_private_metadata_for_user(&path, &metadata, another_uid, "credential store")
+        .unwrap_err();
+
+    assert!(error.to_string().contains("not owned by the current user"));
+}
+
+#[cfg(unix)]
+#[test]
+fn opening_a_fifo_does_not_block_before_descriptor_validation() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let directory = TempDir::new();
+    let path = directory.path().join("credential-store");
+    let encoded_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `encoded_path` is NUL-terminated and `mkfifo` does not retain it.
+    let result = unsafe { libc::mkfifo(encoded_path.as_ptr(), 0o600) };
+    assert_eq!(result, 0, "create FIFO fixture");
+
+    let opened = open_private_file(&path).expect("nonblocking FIFO open");
+
+    assert!(!opened.metadata().unwrap().is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn credential_permissions_are_checked_on_the_opened_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
+    save_credentials(&path, &mut credentials).unwrap();
+
+    let result = super::load_credentials_with_open_file(&path, |path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+        open_private_file(path)
+    });
+
+    let error = match result {
+        Err(error) => error,
+        Ok(_) => panic!("opened credential file with unsafe permissions must be rejected"),
+    };
+    assert!(std::error::Error::source(&error)
+        .unwrap()
+        .is::<PrivatePermissionsError>());
+    assert!(error.to_string().contains("accessible by other users"));
+}
+
+#[test]
+fn journal_write_failure_retains_the_private_write_outcome() {
+    let directory = TempDir::new();
+    let path = directory.path().join("credentials.json");
+    fs::create_dir(credential_journal_path(&path)).unwrap();
+    let journal = CredentialTransaction {
+        version: CREDENTIAL_TRANSACTION_VERSION,
+        old_key_reference: None,
+        new_key_reference: None,
+    };
+    let error =
+        write_credential_journal(&path, &journal, &PrivateCredentialFileWriter).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        CredentialStoreError::TransactionInterrupted(path.clone()).to_string()
+    );
+    assert!(matches!(
+        std::error::Error::source(&error)
+            .and_then(|cause| cause.downcast_ref::<PrivateFileWriteError>()),
+        Some(PrivateFileWriteError::BeforeCommit { .. })
+    ));
+    assert!(!path.exists());
+}
+
+#[test]
+fn reports_a_directory_sync_failure_after_the_file_was_saved() {
+    let directory = TempDir::new();
+    let path = directory.path().join("krypper").join("config.toml");
+    let mut sync_calls = 0;
+
+    let error = write_private_file_with_outcome(
+        &path,
+        b"saved contents",
+        "model configuration",
+        |parent| {
+            sync_calls += 1;
+            assert_eq!(parent, path.parent().unwrap());
+            assert_eq!(fs::read(&path).unwrap(), b"saved contents");
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(sync_calls, 1);
+    assert!(matches!(error, PrivateFileWriteError::AfterCommit { .. }));
+    assert!(error.to_string().contains("saved"));
+    assert!(error.to_string().contains("sync"));
+    assert_eq!(fs::read(path).unwrap(), b"saved contents");
+}

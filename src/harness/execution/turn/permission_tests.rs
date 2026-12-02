@@ -83,6 +83,23 @@ fn extension_context(task_id: Uuid) -> CapabilityContext {
 }
 
 #[test]
+fn action_permission_gate_remains_available_through_execution_facade() {
+    let task_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    let action = super::super::WorkspaceAction::Complete {
+        result: "done".to_owned(),
+    };
+    let mut gate: crate::harness::execution::ActionPermissionGate<'_> =
+        crate::harness::execution::ActionPermissionGate::new(
+            PermissionMode::RiskBased,
+            false,
+            None,
+        );
+
+    assert_eq!(gate.authorize(task_id, turn_id, &action, None), Ok(()));
+}
+
+#[test]
 fn risk_based_allows_task_control_without_a_prompt() {
     let (mut session, task_id, turn_id) = running_turn();
     let action = super::super::WorkspaceAction::Complete {

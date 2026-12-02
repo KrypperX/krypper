@@ -2,9 +2,9 @@
 
 ## Registered operation effects
 
-The current workspace registry exposes nine filesystem Tools and three process
-Tools: `offline_cargo_test`, `offline_read_only_exec`, and
-`isolated_loopback_read_only_exec`. The five read-only filesystem Tools are
+The current workspace registry exposes nine filesystem Tools and four process
+Tools: `offline_cargo_test`, `offline_read_only_exec`,
+`isolated_loopback_read_only_exec`, and `managed_connect_read_only_exec`. The five read-only filesystem Tools are
 `read_file`, `read_range`, `list_directory`, `search_text`, and
 `search_tree_text`; each has the `read-only workspace access` effect. The four
 filesystem Tools that mutate the workspace are `create_directory`,
@@ -13,14 +13,15 @@ filesystem Tools that mutate the workspace are `create_directory`,
 `fixed sandboxed offline Cargo test` effect. `offline_read_only_exec` has the
 `sandboxed offline read-only execution` effect. `isolated_loopback_read_only_exec`
 has the `sandboxed isolated-loopback read-only execution` effect.
+`managed_connect_read_only_exec` has the
+`sandboxed exact-destination HTTP CONNECT read-only execution` effect.
 
 These provider-facing descriptions are informational. Every workspace
 operation still requires its existing task authorization. Each process operation
-also requires host-owned authorization and verified Linux confinement. Both
-direct-argv operations additionally require host approval for the exact request
-and a one-shot TaskSession grant. Runtime authorization checks remain
-authoritative and fail closed; descriptive metadata and model output do not
-grant access.
+also requires host-owned authorization and verified Linux confinement. Direct-argv
+operations additionally require host approval for the exact request and a
+one-shot TaskSession grant. Runtime authorization checks remain authoritative
+and fail closed; descriptive metadata and model output do not grant access.
 
 ## Fixed profile
 
@@ -59,15 +60,25 @@ grants no access and does not authorize a process.
 `DenyAll` remains the network policy for the offline Cargo and offline read-only profiles. The
 distinct `isolated_loopback_read_only_exec` profile supports `IsolatedLoopback` with a namespace
 local IPv4 and IPv6 loopback interface, no default route, and no external egress. Host loopback is
-not shared. The remaining categories are not runnable profiles: the common sandbox boundary
-rejects them before backend setup or payload launch. Their names do not weaken filesystem or
-syscall containment.
+not shared. The opt-in `managed_connect_read_only_exec` profile supports `RestrictedEgress` for
+one approved DNS hostname and TCP port. It keeps the payload in a network namespace without an
+external route and adds a per-run host broker reachable only through namespace-local HTTP CONNECT.
+Before accepting sandbox traffic, the broker resolves the absolute approved DNS name once, rejects
+the whole result if any address is non-public, has a different port, or the answer set is empty or
+too large, and pins the validated socket addresses for every connection. This prevents a later
+client request from triggering a new DNS lookup or changing the authorized destination.
+Direct payload IPv4/IPv6, UDP, and DNS traffic have no external route. This profile does not add
+`ScopedLan`, `BroadEgress`, SOCKS, UDP tunneling, transparent TCP, or an alternate-proxy route.
+Host loopback is not shared. Any policy category without a runnable profile is rejected before
+backend setup or payload launch.
 
-The isolated-loopback seccomp variant denies `socket(AF_UNIX, ...)` and allows `AF_UNIX` socket
-pairs only when the base type is stream or seqpacket, for local IPC. Other pair types, including
-datagram and raw, are denied because a datagram pair end can be redirected with `connect` or
-`sendto` to a pathname Unix socket. Network namespaces do not isolate pathname sockets exposed through a filesystem
-mount, so the profile prevents a workspace socket path from being used to reach a host service.
+The isolated-loopback and managed-CONNECT seccomp variants deny payload `socket(AF_UNIX, ...)`
+creation and allow `AF_UNIX` socket pairs only when the base type is stream or seqpacket, for local
+IPC. Other pair types, including datagram and raw, are denied because a datagram pair end can be
+redirected with `connect` or `sendto` to a pathname Unix socket. Network namespaces do not isolate
+pathname sockets exposed through a filesystem mount, so these profiles prevent a workspace socket
+path from being used to reach a host service. The host-side managed broker has a separate filter;
+it receives its control socket before filtering and cannot create additional Unix sockets.
 Other profiles keep their existing `AF_UNIX` behavior.
 
 ## Bounded direct-argv profile
@@ -77,10 +88,29 @@ accepts only a closed executable identity (`cargo` or `rustc`), a direct `argv`
 array of 1 to 32 nonempty strings (at most 1,024 bytes per item and 4,096 bytes
 total), and a normalized workspace-relative working directory. The request
 rejects unknown fields. It contains no shell string, executable path, environment
-values, caller-selected network settings, sandbox options, or caller-selected limits. The selected
-operation name chooses between the fixed deny-all and isolated-loopback contracts; no network
-destination is accepted. Argument contents are passed as individual argv entries and are never
-parsed as shell syntax.
+values, caller-selected network settings, sandbox options, or caller-selected limits. The
+operation selects a fixed deny-all, isolated-loopback, or managed-CONNECT contract. Only the
+managed-CONNECT operation accepts one canonical DNS hostname and one nonzero TCP port; the
+request does not accept a proxy URL, IP literal, subnet, or secondary destination. Argument
+contents are passed as individual argv entries and are never parsed as shell syntax.
+
+The managed profile sets HTTP, HTTPS and ALL proxy variables to its per-run namespace-local
+listener and clears `NO_PROXY`. Only clients that honor HTTP CONNECT through those variables can
+use the route. CONNECT becomes an opaque byte tunnel after the hostname and port check: the broker
+does not inspect TLS, HTTP paths, methods, headers, redirects, or application content. Applications
+that ignore the proxy variables cannot reach external addresses directly and will fail to connect.
+The host resolver receives an absolute DNS name, preventing search-list expansion. Startup DNS
+resolution uses the host resolver before the broker accepts sandbox traffic. The broker then closes
+the pinned executable and resolver descriptors, denies new pathname opens with seccomp, and
+requires Landlock to deny file reads, directory listing, execution, and writes. It cannot continue
+serving if that filesystem policy is unavailable. DNS resolution is bounded by the enclosing
+sandbox wall-time limit; it does not have a separate per-lookup deadline. The broker also applies
+the configured libc resolver retry bound, which depends on the host resolver implementation.
+The versioned broker-ready handshake reports the broker Landlock ABI only after its seccomp and
+filesystem restrictions are installed. Run evidence records those broker controls separately from
+the payload's workspace-write Landlock control and the managed proxy route; a missing or malformed
+readiness frame prevents payload launch. `Applied` records successful setup, not a behavioral
+observation of every denied syscall or filesystem path.
 
 The host resolves the selected binary from its pinned toolchain and supplies the
 profile's fixed environment, limits, read-only workspace/toolchain/registry
@@ -89,7 +119,8 @@ process tree, and private temporary filesystems. The workspace cwd is resolved a
 the captured workspace before it is mounted into the sandbox. This profile has
 90 seconds wall time, 60 CPU seconds, 1.5 GiB memory, 128 KiB combined output,
 and 64 processes as hard ceilings. Its Linux launch also requires the profile's
-Landlock write restriction in addition to the common sandbox controls. Missing
+Landlock workspace-write restriction and the broker's Landlock filesystem-access denial in
+addition to the common sandbox controls. Missing
 required controls fail closed without a less restricted fallback.
 The per-process CPU soft limit follows the profile's 60-second CPU ceiling;
 the hard limit allows one extra second for supervisor cleanup when the inherited
@@ -467,10 +498,10 @@ historical proposal and requirements reference. See
 [Current state at dcd22b5](process-execution-safety.md#current-state-at-dcd22b53b176668ae4b5f134d98b21b84ce55f40)
 for the implemented architecture and its evidence classes. This implementation
 provides no generic shell, interactive process session, new provider, deployment
-path, network-enabled profile, macOS/Windows backend, or persistent build cache.
+path, unrestricted network profile, macOS/Windows backend, or persistent build cache.
 
 The prior ignored `real_product_workspace_runs_the_fixed_profile` host fixture was retired
-when the monolithic host evidence was replaced by the 12 focused fixtures above. Its recorded
+when the monolithic host evidence was replaced by the focused fixtures above. Its recorded
 2026-11-27 run showed that a minimal locked workspace containing Rustix 1.1.6 completed after
 the `/dev/null` rule was added, while the entire Product workspace reached the profile's
 120-second aggregate CPU limit before Product tests started. The focused fixtures do not claim

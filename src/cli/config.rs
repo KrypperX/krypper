@@ -19,6 +19,110 @@ const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const CONFIG_DIRECTORY: &str = "krypper";
 const CONFIG_FILE: &str = "config.toml";
 
+/// Configuration failures retain I/O causes, but never retain TOML input or values.
+#[derive(Debug)]
+pub(super) enum ConfigLoadError {
+    RelativeExplicitPath,
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
+    NotRegularFile {
+        path: PathBuf,
+    },
+    TooLarge {
+        path: PathBuf,
+    },
+    InvalidUtf8 {
+        path: PathBuf,
+    },
+    Invalid {
+        path: PathBuf,
+        problem: ConfigValidationError,
+    },
+}
+
+impl std::fmt::Display for ConfigLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RelativeExplicitPath => f.write_str("KRYPPER_CONFIG must be an absolute path"),
+            Self::Io { path, source } => write!(
+                f,
+                "cannot read config file '{}': {}",
+                path.display(),
+                source.kind()
+            ),
+            Self::NotRegularFile { path } => {
+                write!(f, "config file '{}' is not a regular file", path.display())
+            }
+            Self::TooLarge { path } => write!(
+                f,
+                "config file '{}' is larger than {MAX_CONFIG_BYTES} bytes",
+                path.display()
+            ),
+            Self::InvalidUtf8 { path } => {
+                write!(f, "config file '{}' is not valid UTF-8", path.display())
+            }
+            Self::Invalid { path, problem } => {
+                write!(f, "invalid config file '{}': {problem}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigLoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Invalid { problem, .. } => Some(problem),
+            _ => None,
+        }
+    }
+}
+
+/// Safe parse and validation details. Keys preserve existing diagnostics; values
+/// and the upstream TOML error (which can include input excerpts) are discarded.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ConfigValidationError {
+    TablesUnsupported,
+    ExpectedAssignment,
+    DuplicateKey(String),
+    ExpectedQuotedString,
+    InvalidToml,
+    EmptyValue(String),
+    ControlCharacters(String),
+    UnknownKey,
+    InvalidRoutingMode,
+    InvalidCrossProviderTransfer,
+    InvalidFallbackBudget,
+    ProviderRequiresModel,
+    RoutingRequiresModel,
+    AutomaticRoutingRequired,
+}
+
+impl std::fmt::Display for ConfigValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TablesUnsupported => f.write_str("tables are not supported"),
+            Self::ExpectedAssignment => f.write_str("expected key = \"value\""),
+            Self::DuplicateKey(key) => write!(f, "duplicate key '{key}'"),
+            Self::ExpectedQuotedString => f.write_str("values must be single-line, double-quoted or single-quoted strings"),
+            Self::InvalidToml => f.write_str("invalid TOML syntax; values must be quoted strings"),
+            Self::EmptyValue(key) => write!(f, "{key} must not be empty"),
+            Self::ControlCharacters(key) => write!(f, "{key} must not contain control characters"),
+            Self::UnknownKey => f.write_str("unknown key (supported keys: provider, model, routing_mode, allow_cross_provider_data_transfer, fallback_budget_micro_usd)"),
+            Self::InvalidRoutingMode => f.write_str("routing_mode must be manual or automatic"),
+            Self::InvalidCrossProviderTransfer => f.write_str("allow_cross_provider_data_transfer must be true or false"),
+            Self::InvalidFallbackBudget => write!(f, "fallback budget must be between 1 and {MAX_FALLBACK_BUDGET_MICRO_USD} micro-USD"),
+            Self::ProviderRequiresModel => f.write_str("provider requires model"),
+            Self::RoutingRequiresModel => f.write_str("routing settings require a model default"),
+            Self::AutomaticRoutingRequired => f.write_str("cross-provider routing and fallback require automatic routing"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigValidationError {}
+
 /// Model selection defaults loaded from a configuration file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ModelDefaults {
@@ -81,25 +185,29 @@ pub(super) fn config_path(
     explicit: Option<OsString>,
     xdg_config_home: Option<OsString>,
     home: Option<OsString>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<PathBuf>, ConfigLoadError> {
     if let Some(explicit) = explicit.filter(|value| !value.is_empty()) {
         let path = PathBuf::from(explicit);
         if !path.is_absolute() {
-            return Err("KRYPPER_CONFIG must be an absolute path".to_owned());
+            return Err(ConfigLoadError::RelativeExplicitPath);
         }
         return Ok(Some(path));
     }
+    Ok(ordinary_config_path(xdg_config_home, home))
+}
+
+pub(super) fn ordinary_config_path(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
     if let Some(base) = absolute_directory(xdg_config_home) {
-        return Ok(Some(base.join(CONFIG_DIRECTORY).join(CONFIG_FILE)));
+        return Some(base.join(CONFIG_DIRECTORY).join(CONFIG_FILE));
     }
-    if let Some(base) = absolute_directory(home) {
-        return Ok(Some(
-            base.join(".config")
-                .join(CONFIG_DIRECTORY)
-                .join(CONFIG_FILE),
-        ));
-    }
-    Ok(None)
+    absolute_directory(home).map(|base| {
+        base.join(".config")
+            .join(CONFIG_DIRECTORY)
+            .join(CONFIG_FILE)
+    })
 }
 
 fn absolute_directory(value: Option<OsString>) -> Option<PathBuf> {
@@ -114,27 +222,29 @@ fn absolute_directory(value: Option<OsString>) -> Option<PathBuf> {
 /// Returns `Ok(None)` when the file does not exist or sets neither key. Any
 /// other problem is reported so a broken file never silently changes where task
 /// data goes.
-pub(super) fn load_model_defaults(path: &Path) -> Result<Option<ModelDefaults>, String> {
+pub(super) fn load_model_defaults(path: &Path) -> Result<Option<ModelDefaults>, ConfigLoadError> {
     let Some(text) = read_config_text(path)? else {
         return Ok(None);
     };
-    let parsed = parse_config(&text)
-        .map_err(|cause| format!("invalid config file '{}': {cause}", path.display()))?;
+    let parsed = parse_config(&text).map_err(|problem| ConfigLoadError::Invalid {
+        path: path.to_path_buf(),
+        problem,
+    })?;
     let has_routing_settings = parsed.routing_mode.is_some()
         || parsed.allow_cross_provider_data_transfer.is_some()
         || parsed.fallback_budget_micro_usd.is_some();
     let Some(model) = parsed.model else {
         if parsed.provider.is_some() {
-            return Err(format!(
-                "invalid config file '{}': provider requires model",
-                path.display()
-            ));
+            return Err(ConfigLoadError::Invalid {
+                path: path.to_path_buf(),
+                problem: ConfigValidationError::ProviderRequiresModel,
+            });
         }
         if has_routing_settings {
-            return Err(format!(
-                "invalid config file '{}': routing settings require a model default",
-                path.display()
-            ));
+            return Err(ConfigLoadError::Invalid {
+                path: path.to_path_buf(),
+                problem: ConfigValidationError::RoutingRequiresModel,
+            });
         }
         return Ok(None);
     };
@@ -147,7 +257,10 @@ pub(super) fn load_model_defaults(path: &Path) -> Result<Option<ModelDefaults>, 
         allow_cross_provider_data_transfer,
         fallback_budget_micro_usd,
     )
-    .map_err(|message| format!("invalid config file '{}': {message}", path.display()))?;
+    .map_err(|_| ConfigLoadError::Invalid {
+        path: path.to_path_buf(),
+        problem: ConfigValidationError::AutomaticRoutingRequired,
+    })?;
     Ok(Some(ModelDefaults {
         model,
         provider: parsed.provider,
@@ -158,53 +271,39 @@ pub(super) fn load_model_defaults(path: &Path) -> Result<Option<ModelDefaults>, 
     }))
 }
 
-fn read_config_text(path: &Path) -> Result<Option<String>, String> {
+fn read_config_text(path: &Path) -> Result<Option<String>, ConfigLoadError> {
+    let io_error = |source| ConfigLoadError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
     let file = match File::open(path) {
         Ok(file) => file,
         Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(cause) => {
-            return Err(format!(
-                "cannot read config file '{}': {}",
-                path.display(),
-                cause.kind()
-            ));
-        }
+        Err(cause) => return Err(io_error(cause)),
     };
-    let metadata = file.metadata().map_err(|cause| {
-        format!(
-            "cannot read config file '{}': {}",
-            path.display(),
-            cause.kind()
-        )
-    })?;
+    let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file() {
-        return Err(format!(
-            "config file '{}' is not a regular file",
-            path.display()
-        ));
+        return Err(ConfigLoadError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
     }
     let mut bytes = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|cause| {
-            format!(
-                "cannot read config file '{}': {}",
-                path.display(),
-                cause.kind()
-            )
-        })?;
+        .map_err(io_error)?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(format!(
-            "config file '{}' is larger than {MAX_CONFIG_BYTES} bytes",
-            path.display()
-        ));
+        return Err(ConfigLoadError::TooLarge {
+            path: path.to_path_buf(),
+        });
     }
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| format!("config file '{}' is not valid UTF-8", path.display()))
+        .map_err(|_| ConfigLoadError::InvalidUtf8 {
+            path: path.to_path_buf(),
+        })
 }
 
-fn parse_config(text: &str) -> Result<ParsedConfig, String> {
+fn parse_config(text: &str) -> Result<ParsedConfig, ConfigValidationError> {
     let mut seen = BTreeSet::new();
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -212,30 +311,28 @@ fn parse_config(text: &str) -> Result<ParsedConfig, String> {
             continue;
         }
         if line.starts_with('[') {
-            return Err("tables are not supported".to_owned());
+            return Err(ConfigValidationError::TablesUnsupported);
         }
         let Some((key, value)) = line.split_once('=') else {
-            return Err("expected key = \"value\"".to_owned());
+            return Err(ConfigValidationError::ExpectedAssignment);
         };
         let key = key.trim();
         if !seen.insert(key) {
-            return Err(format!("duplicate key '{key}'"));
+            return Err(ConfigValidationError::DuplicateKey(key.to_owned()));
         }
         if !is_single_line_quoted_string(value) {
-            return Err(
-                "values must be single-line, double-quoted or single-quoted strings".to_owned(),
-            );
+            return Err(ConfigValidationError::ExpectedQuotedString);
         }
     }
     let values = toml::from_str::<BTreeMap<String, String>>(text)
-        .map_err(|_| "invalid TOML syntax; values must be quoted strings".to_owned())?;
+        .map_err(|_| ConfigValidationError::InvalidToml)?;
     let mut parsed = ParsedConfig::default();
     for (key, value) in values {
         if value.is_empty() {
-            return Err(format!("{key} must not be empty"));
+            return Err(ConfigValidationError::EmptyValue(key));
         }
         if value.chars().any(char::is_control) {
-            return Err(format!("{key} must not contain control characters"));
+            return Err(ConfigValidationError::ControlCharacters(key));
         }
         match key.as_str() {
             "provider" => parsed.provider = Some(value),
@@ -244,7 +341,7 @@ fn parse_config(text: &str) -> Result<ParsedConfig, String> {
                 let mode = match value.as_str() {
                     "manual" => RoutingMode::Manual,
                     "automatic" => RoutingMode::Automatic,
-                    _ => return Err("routing_mode must be manual or automatic".to_owned()),
+                    _ => return Err(ConfigValidationError::InvalidRoutingMode),
                 };
                 parsed.routing_mode = Some(mode);
             }
@@ -252,11 +349,7 @@ fn parse_config(text: &str) -> Result<ParsedConfig, String> {
                 let enabled = match value.as_str() {
                     "true" => true,
                     "false" => false,
-                    _ => {
-                        return Err(
-                            "allow_cross_provider_data_transfer must be true or false".to_owned()
-                        )
-                    }
+                    _ => return Err(ConfigValidationError::InvalidCrossProviderTransfer),
                 };
                 parsed.allow_cross_provider_data_transfer = Some(enabled);
             }
@@ -265,18 +358,11 @@ fn parse_config(text: &str) -> Result<ParsedConfig, String> {
                     .parse::<u64>()
                     .ok()
                     .filter(|budget| *budget > 0 && *budget <= MAX_FALLBACK_BUDGET_MICRO_USD)
-                    .ok_or_else(|| {
-                        format!(
-                            "fallback budget must be between 1 and {MAX_FALLBACK_BUDGET_MICRO_USD} micro-USD"
-                        )
-                    })?;
+                    .ok_or(ConfigValidationError::InvalidFallbackBudget)?;
                 parsed.fallback_budget_micro_usd = Some(budget);
             }
             _ => {
-                return Err(
-                    "unknown key (supported keys: provider, model, routing_mode, allow_cross_provider_data_transfer, fallback_budget_micro_usd)"
-                        .to_owned(),
-                );
+                return Err(ConfigValidationError::UnknownKey);
             }
         }
     }
@@ -324,6 +410,158 @@ mod tests {
 
     fn os(value: &str) -> Option<OsString> {
         Some(OsString::from(value))
+    }
+
+    #[test]
+    fn validation_categories_preserve_exact_diagnostics() {
+        use ConfigValidationError::*;
+        for (text, expected, message) in [
+            ("[model]", TablesUnsupported, "tables are not supported"),
+            ("model", ExpectedAssignment, "expected key = \"value\""),
+            ("model = 'a'\nmodel = 'b'", DuplicateKey("model".into()), "duplicate key 'model'"),
+            ("model = unquoted", ExpectedQuotedString, "values must be single-line, double-quoted or single-quoted strings"),
+            (r#"model = "bad\q""#, InvalidToml, "invalid TOML syntax; values must be quoted strings"),
+            ("model = ''", EmptyValue("model".into()), "model must not be empty"),
+            (r#"model = "a\nb""#, ControlCharacters("model".into()), "model must not contain control characters"),
+            ("unsupported = 'value'", UnknownKey, "unknown key (supported keys: provider, model, routing_mode, allow_cross_provider_data_transfer, fallback_budget_micro_usd)"),
+            ("routing_mode = 'other'", InvalidRoutingMode, "routing_mode must be manual or automatic"),
+            ("allow_cross_provider_data_transfer = 'other'", InvalidCrossProviderTransfer, "allow_cross_provider_data_transfer must be true or false"),
+            ("fallback_budget_micro_usd = '0'", InvalidFallbackBudget, "fallback budget must be between 1 and 1000000000 micro-USD"),
+            ("fallback_budget_micro_usd = '1000000001'", InvalidFallbackBudget, "fallback budget must be between 1 and 1000000000 micro-USD"),
+            ("fallback_budget_micro_usd = 'invalid'", InvalidFallbackBudget, "fallback budget must be between 1 and 1000000000 micro-USD"),
+        ] {
+            let actual = parse_config(text).unwrap_err();
+            assert_eq!(actual, expected);
+            assert_eq!(actual.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn missing_model_and_routing_conflicts_remain_distinct() {
+        use ConfigValidationError::*;
+        let directory = TempDir::new();
+        for (text, expected, message) in [
+            (
+                "provider = 'openai'",
+                ProviderRequiresModel,
+                "provider requires model",
+            ),
+            (
+                "routing_mode = 'manual'",
+                RoutingRequiresModel,
+                "routing settings require a model default",
+            ),
+            (
+                "model = 'm'\nallow_cross_provider_data_transfer = 'true'",
+                AutomaticRoutingRequired,
+                "cross-provider routing and fallback require automatic routing",
+            ),
+        ] {
+            let path = directory.write_file("config.toml", text.as_bytes());
+            let actual = load_model_defaults(&path).unwrap_err();
+            assert_eq!(
+                actual.to_string(),
+                format!("invalid config file '{}': {message}", path.display())
+            );
+            assert!(
+                matches!(actual, ConfigLoadError::Invalid { path: actual_path, problem } if actual_path == path && problem == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn file_failures_have_typed_categories_and_preserve_messages() {
+        let directory = TempDir::new();
+        let path = directory.write_file("config.toml", &vec![b'#'; MAX_CONFIG_BYTES as usize + 1]);
+        let actual = read_config_text(&path).unwrap_err();
+        assert_eq!(
+            actual.to_string(),
+            format!(
+                "config file '{}' is larger than 16384 bytes",
+                path.display()
+            )
+        );
+        assert!(matches!(actual, ConfigLoadError::TooLarge { .. }));
+        let path = directory.write_file("config.toml", &[0xff]);
+        let actual = read_config_text(&path).unwrap_err();
+        assert_eq!(
+            actual.to_string(),
+            format!("config file '{}' is not valid UTF-8", path.display())
+        );
+        assert!(matches!(actual, ConfigLoadError::InvalidUtf8 { .. }));
+        // Unix permits opening a directory before metadata rejects its type.
+        #[cfg(unix)]
+        {
+            let actual = read_config_text(directory.path()).unwrap_err();
+            assert_eq!(
+                actual.to_string(),
+                format!(
+                    "config file '{}' is not a regular file",
+                    directory.path().display()
+                )
+            );
+            assert!(matches!(actual, ConfigLoadError::NotRegularFile { .. }));
+        }
+        let actual = config_path(os("relative.toml"), None, None).unwrap_err();
+        assert!(matches!(actual, ConfigLoadError::RelativeExplicitPath));
+        assert_eq!(
+            actual.to_string(),
+            "KRYPPER_CONFIG must be an absolute path"
+        );
+    }
+
+    #[test]
+    fn io_failure_preserves_original_source_and_kind() {
+        use std::error::Error;
+        let directory = TempDir::new();
+        let parent = directory.write_file("ordinary-file", b"not a directory");
+        let path = parent.join("config.toml");
+        let expected = File::open(&path).unwrap_err();
+        assert_ne!(expected.kind(), io::ErrorKind::NotFound);
+        let actual = read_config_text(&path).unwrap_err();
+        let source = actual
+            .source()
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .unwrap();
+        assert_eq!(source.kind(), expected.kind());
+        assert_eq!(source.raw_os_error(), expected.raw_os_error());
+        assert_eq!(
+            actual.to_string(),
+            format!(
+                "cannot read config file '{}': {}",
+                path.display(),
+                expected.kind()
+            )
+        );
+        assert!(matches!(actual, ConfigLoadError::Io { .. }));
+    }
+
+    #[test]
+    fn errors_discard_values_and_toml_input_through_the_source_chain() {
+        use std::error::Error;
+        let directory = TempDir::new();
+        for text in [
+            r#"model = "private-value\q""#,
+            "api_key = 'private-value'",
+            "routing_mode = 'private-value'",
+            "allow_cross_provider_data_transfer = 'private-value'",
+            "fallback_budget_micro_usd = 'private-value'",
+            r#"model = "private-value\n""#,
+            "model = 'private-value'\nmodel = 'private-value'",
+        ] {
+            let path = directory.write_file("config.toml", text.as_bytes());
+            let actual = load_model_defaults(&path).unwrap_err();
+            let mut current: Option<&(dyn Error + 'static)> = Some(&actual);
+            while let Some(error) = current {
+                for rendered in [error.to_string(), format!("{error:?}")] {
+                    assert!(!rendered.contains("private-value"), "{rendered}");
+                    assert!(!rendered.contains(text), "{rendered}");
+                }
+                assert!(!error.is::<toml::de::Error>());
+                current = error.source();
+            }
+        }
     }
 
     #[test]
@@ -396,14 +634,14 @@ mod tests {
             ("model = \"a\"\nmodel = \"b\"\n", "duplicate"),
         ] {
             let error = parse_config(text).unwrap_err();
-            assert!(error.contains(fragment), "{text:?} -> {error}");
+            assert!(error.to_string().contains(fragment), "{text:?} -> {error}");
         }
     }
 
     #[test]
     fn errors_never_echo_secret_looking_values() {
         let error = parse_config("api_key = \"sk-very-secret\"\n").unwrap_err();
-        assert!(!error.contains("sk-very-secret"), "{error}");
+        assert!(!error.to_string().contains("sk-very-secret"), "{error}");
     }
 
     #[test]
@@ -462,6 +700,7 @@ mod tests {
         );
         assert!(load_model_defaults(&path)
             .unwrap_err()
+            .to_string()
             .contains("require automatic routing"));
     }
 
@@ -470,7 +709,10 @@ mod tests {
         let directory = TempDir::new();
         let path = directory.write_file("config.toml", b"provider = \"openai\"\n");
         let error = load_model_defaults(&path).unwrap_err();
-        assert!(error.contains("provider requires model"), "{error}");
+        assert!(
+            error.to_string().contains("provider requires model"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -480,13 +722,18 @@ mod tests {
             directory.write_file("config.toml", &vec![b'#'; MAX_CONFIG_BYTES as usize + 1]);
         assert!(load_model_defaults(&oversized)
             .unwrap_err()
+            .to_string()
             .contains("larger than"));
 
         let invalid = directory.write_file("config.toml", &[0xff, 0xfe, b'\n']);
-        assert!(load_model_defaults(&invalid).unwrap_err().contains("UTF-8"));
+        assert!(load_model_defaults(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("UTF-8"));
 
         assert!(load_model_defaults(directory.path())
             .unwrap_err()
+            .to_string()
             .contains("not a regular file"));
     }
 

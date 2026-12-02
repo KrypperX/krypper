@@ -81,6 +81,11 @@ fn workspace_registry_contains_only_existing_operations_and_schemas() {
                 "parameters":{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"minItems":1,"maxItems":32},"executable":{"type":"string","enum":["cargo","rustc"]},"working_directory":{"type":"string","minLength":1,"maxLength":4096}},"required":["argv","executable","working_directory"],"additionalProperties":false}
             },
             {
+                "name":"managed_connect_read_only_exec",
+                "description":"Run bounded direct argv through the host-pinned Cargo or Rustc executable with one exact DNS hostname and TCP port routed through a host-managed HTTP CONNECT bridge; direct egress, other hosts and other ports are denied.",
+                "parameters":{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"minItems":1,"maxItems":32},"executable":{"type":"string","enum":["cargo","rustc"]},"hostname":{"type":"string","minLength":1,"maxLength":253},"port":{"type":"integer","minimum":1,"maximum":65535},"working_directory":{"type":"string","minLength":1,"maxLength":4096}},"required":["argv","executable","hostname","port","working_directory"],"additionalProperties":false}
+            },
+            {
                 "name":"full_access_host_process",
                 "description":"Run one bounded direct-argv host process as the current OS user, from the requested host working directory, with inherited environment, filesystem and network access. This has no Krypper sandbox, workspace fence, or egress restriction; use only in a task explicitly confirmed for Full Access.",
                 "parameters":{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","maxLength":1024},"minItems":0,"maxItems":32},"executable":{"type":"string","minLength":1,"maxLength":4096},"working_directory":{"type":"string","minLength":1,"maxLength":4096}},"required":["argv","executable","working_directory"],"additionalProperties":false}
@@ -154,6 +159,7 @@ fn provider_request_builders_keep_their_formats_with_registry_tools() {
             "offline_cargo_test",
             "offline_read_only_exec",
             "isolated_loopback_read_only_exec",
+            "managed_connect_read_only_exec",
             "full_access_host_process",
             "complete_task"
         ]

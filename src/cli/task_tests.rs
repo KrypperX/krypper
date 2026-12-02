@@ -6,9 +6,10 @@ use crate::task_lifecycle::{TaskSession, TaskState, TurnActivitySummary, TurnOut
 #[cfg(target_os = "linux")]
 use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -206,6 +207,7 @@ fn repository_context_json_loader_accepts_context_and_rejects_unbounded_input() 
         .expect("write over-budget context");
     assert!(read_repository_context_json(&path)
         .expect_err("reject over-budget context")
+        .to_string()
         .contains("byte count must not exceed"));
 
     let oversized_entries = json!([{"excerpt":"x".repeat(
@@ -219,11 +221,13 @@ fn repository_context_json_loader_accepts_context_and_rejects_unbounded_input() 
     .expect("write oversized entries");
     assert!(read_repository_context_json(&path)
         .expect_err("reject entries over the actual byte budget")
+        .to_string()
         .contains("entries must not exceed"));
 
     fs::write(&path, r#"{"bytes":1,"modules":[]}"#).expect("write mismatched byte count");
     assert!(read_repository_context_json(&path)
         .expect_err("reject mismatched byte count")
+        .to_string()
         .contains("does not match its entries"));
 
     fs::write(
@@ -233,7 +237,31 @@ fn repository_context_json_loader_accepts_context_and_rejects_unbounded_input() 
     .expect("write oversized context file");
     assert!(read_repository_context_json(&path)
         .expect_err("reject oversized file")
+        .to_string()
         .contains("must not exceed"));
+}
+
+#[test]
+fn repository_context_json_errors_preserve_io_and_redact_invalid_input() {
+    use super::RepositoryContextReadError;
+    use std::error::Error;
+
+    let fixture = TempWorkspace::new();
+    let path = fixture.root.join("context.json");
+    let error = read_repository_context_json(&path).unwrap_err();
+    assert!(matches!(error, RepositoryContextReadError::Read(_, _)));
+    let cause = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+
+    fs::write(&path, b"private-marker").unwrap();
+    let error = read_repository_context_json(&path).unwrap_err();
+    assert!(matches!(error, RepositoryContextReadError::InvalidJson));
+    assert_eq!(
+        error.to_string(),
+        "repository context file must contain valid JSON"
+    );
+    assert!(!format!("{error:?}").contains("private-marker"));
+    assert!(error.source().is_none());
 }
 
 #[test]
@@ -1007,7 +1035,9 @@ fn verified_cli_rejects_configured_hosted_provider_before_credential_lookup() {
         SocketAddr::from(([127, 0, 0, 1], 0)),
         true,
         |stderr| {
-            let Some(defaults) = super::super::config::load_model_defaults(&config_path)? else {
+            let Some(defaults) = super::super::config::load_model_defaults(&config_path)
+                .map_err(super::super::model_selection::ConfiguredModelSelectionError::Config)?
+            else {
                 return Ok(None);
             };
             writeln!(
@@ -1015,7 +1045,7 @@ fn verified_cli_rejects_configured_hosted_provider_before_credential_lookup() {
                 "using model defaults from {}",
                 defaults.path.display()
             )
-            .map_err(|cause| cause.to_string())?;
+            .expect("write fixture diagnostic");
             Ok(Some(defaults))
         },
     )
@@ -1052,6 +1082,22 @@ fn task_without_verified_mode_keeps_the_existing_caller_directed_flow() {
     assert_eq!(code, 0, "{error}");
     assert!(output.contains("Task outcome: succeeded"));
     assert!(output.contains("Actions: 2/2"));
+    let report_sections = [
+        "Task state:",
+        "Task outcome:",
+        "Turn state:",
+        "Turn outcome:",
+        "Actions: 2/2",
+        "Task lifecycle history (metadata only):",
+        "Turn lifecycle history (metadata only):",
+        "Activity history (metadata only):",
+    ];
+    let positions = report_sections.map(|section| {
+        output
+            .find(section)
+            .unwrap_or_else(|| panic!("missing {section} in {output}"))
+    });
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(!output.contains("Verification:"));
     assert_eq!(
         fs::read(fixture.path().join("output.txt")).unwrap(),
@@ -1123,7 +1169,7 @@ fn offline_profile_ignores_project_config_and_fails_before_model_selection() {
         true,
         |_| {
             selection_calls.set(selection_calls.get() + 1);
-            Err("model selection must not run before offline profile preflight".to_owned())
+            Err(super::super::model_selection::ConfiguredModelSelectionError::ProfileFromOverride)
         },
     )
     .expect("missing host profile should be a CLI usage error");
@@ -1182,7 +1228,7 @@ fn offline_profile_rejects_a_workspace_that_contains_its_private_settings_file()
         true,
         |_| {
             selection_calls.set(selection_calls.get() + 1);
-            Err("model/provider selection must not run for an overlapping settings file".to_owned())
+            Err(super::super::model_selection::ConfiguredModelSelectionError::ProfileFromOverride)
         },
     )
     .expect("overlapping settings file should be a CLI usage error");
@@ -1340,4 +1386,167 @@ fn verified_cli_rejects_non_utf8_verification_paths_before_model_request() {
     let (code, _, error) = run(&args, "", SocketAddr::from(([127, 0, 0, 1], 0)));
     assert_eq!(code, 2);
     assert!(error.contains("verification file paths must be valid UTF-8"));
+}
+
+#[test]
+fn task_requires_action_limit_before_loading_saved_selection() {
+    let args = [
+        "--permission-mode",
+        "ask",
+        "--goal",
+        "Create the requested output",
+        "--verified",
+        "--verify-file",
+        "expected.txt",
+    ]
+    .map(OsString::from);
+    let selection_loads = Cell::new(0);
+    let mut input = Cursor::new(Vec::<u8>::new());
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+
+    let code = run_task_with_selection_loader(
+        &args,
+        &mut input,
+        &mut output,
+        &mut error,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        true,
+        |_| {
+            selection_loads.set(selection_loads.get() + 1);
+            Ok(None)
+        },
+    )
+    .expect("report the missing action limit");
+
+    assert_eq!(code, 2);
+    assert!(output.is_empty());
+    assert!(String::from_utf8(error)
+        .unwrap()
+        .contains("the following argument is required: --max-actions"));
+    assert_eq!(selection_loads.get(), 0);
+}
+
+#[test]
+fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
+    let endpoint = SocketAddr::from(([127, 0, 0, 1], 0));
+    let args = ["--unsupported", "--help"].map(OsString::from);
+    let (code, output, error) = run(&args, "", endpoint);
+    assert_eq!(code, 0);
+    assert!(output.contains("--max-actions"));
+    assert!(error.is_empty());
+
+    for (argument, message) in [
+        ("--goal", "the following argument is required: --goal"),
+        ("--unsupported", "unrecognized arguments: --unsupported"),
+    ] {
+        let (code, output, error) = run(&[OsString::from(argument)], "", endpoint);
+        assert_eq!(code, 2);
+        assert!(output.is_empty());
+        assert!(error.starts_with("usage: krypper task "));
+        assert!(error.ends_with(&format!("krypper task: error: {message}\n")));
+    }
+}
+
+#[test]
+fn task_session_setup_reports_a_missing_checkpoint_as_usage_error() {
+    let fixture = TempWorkspace::new();
+    let path = fixture.path().join("missing.checkpoint");
+    let args = [
+        OsString::from("--resume"),
+        path.as_os_str().to_owned(),
+        OsString::from("--max-actions"),
+        OsString::from("1"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--no-config"),
+    ];
+    let (code, output, error) = run(&args, "", SocketAddr::from(([127, 0, 0, 1], 0)));
+    assert_eq!(code, 2, "{error}");
+    assert!(output.is_empty());
+    assert!(error.contains(&format!(
+        "krypper task: error: cannot read checkpoint '{}': ",
+        path.display()
+    )));
+}
+
+#[test]
+fn task_completion_does_not_save_a_continue_checkpoint() {
+    let fixture = TempWorkspace::new();
+    let checkpoint = fixture.root.join("unused.checkpoint");
+    let args = [
+        OsString::from("--goal"),
+        OsString::from("Complete the task"),
+        OsString::from("--max-actions"),
+        OsString::from("1"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--checkpoint-out"),
+        checkpoint.as_os_str().to_owned(),
+        OsString::from("--no-config"),
+    ];
+    let (code, output, error) = run(
+        &args,
+        "complete finished\n",
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    );
+    assert_eq!(code, 0, "{error}");
+    assert!(output.contains("Task outcome: succeeded"));
+    assert!(!output.contains("Checkpoint saved:"));
+    assert!(!checkpoint.exists());
+}
+
+#[test]
+fn task_turn_output_failure_stops_before_checkpoint_and_report() {
+    struct RejectObservations(Vec<u8>);
+
+    impl Write for RejectObservations {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.starts_with(b"Observation ") {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "observation sink closed",
+                ));
+            }
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = TempWorkspace::new();
+    let checkpoint = fixture.root.join("unused.checkpoint");
+    let args = [
+        OsString::from("--goal"),
+        OsString::from("Create one output file"),
+        OsString::from("--max-actions"),
+        OsString::from("3"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--checkpoint-out"),
+        checkpoint.as_os_str().to_owned(),
+        OsString::from("--no-config"),
+    ];
+    let mut input = Cursor::new(b"create output.txt kept effect\ncontinue\n");
+    let mut output = RejectObservations(Vec::new());
+    let mut diagnostics = Vec::new();
+    let failure = run_task_with_endpoint(
+        &args,
+        &mut input,
+        &mut output,
+        &mut diagnostics,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .expect_err("the observation error reaches the caller");
+
+    assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(failure.to_string(), "observation sink closed");
+    assert_eq!(
+        fs::read(fixture.path().join("output.txt")).expect("completed action remains"),
+        b"kept effect"
+    );
+    assert!(!checkpoint.exists());
+    assert!(!String::from_utf8_lossy(&output.0).contains("Task outcome:"));
 }

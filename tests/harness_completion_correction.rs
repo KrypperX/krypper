@@ -1,6 +1,6 @@
 use krypper::harness::execution::{
-    run_goal_turn_with_budget, run_goal_turn_with_completion_correction, WorkspaceAction,
-    WorkspaceObservation,
+    run_goal_turn_with_budget, run_goal_turn_with_completion_correction, CompletionCorrectionError,
+    CompletionCorrectionResult, WorkspaceAction, WorkspaceObservation,
 };
 use krypper::harness::verification::{
     CompletionCheckEvidence, CompletionCheckEvidenceStatus, CompletionEvidenceSource,
@@ -74,22 +74,23 @@ fn initial_passing_checks_succeed_without_requesting_a_correction() {
     let mut decisions = |_: &str, _: &[WorkspaceObservation]| complete_action();
     let mut planner_calls = 0;
 
-    let result = run_goal_turn_with_completion_correction(
-        &mut session,
-        task_id,
-        turn_id,
-        "fixture task",
-        4,
-        None,
-        &[required_check()],
-        |_, _| evidence(CompletionCheckEvidenceStatus::Passed, "fixture passed"),
-        |_, _, _, _, _, _| {
-            planner_calls += 1;
-            Err(WorkspacePlanError::InvalidResponse)
-        },
-        &mut decisions,
-    )
-    .expect("run opt-in completion flow");
+    let result: Result<CompletionCorrectionResult, CompletionCorrectionError> =
+        run_goal_turn_with_completion_correction(
+            &mut session,
+            task_id,
+            turn_id,
+            "fixture task",
+            4,
+            None,
+            &[required_check()],
+            |_, _| evidence(CompletionCheckEvidenceStatus::Passed, "fixture passed"),
+            |_, _, _, _, _, _| {
+                planner_calls += 1;
+                Err(WorkspacePlanError::InvalidResponse)
+            },
+            &mut decisions,
+        );
+    let result = result.expect("run opt-in completion flow");
 
     assert_eq!(planner_calls, 0);
     assert!(result.correction_result().is_none());
@@ -101,6 +102,38 @@ fn initial_passing_checks_succeed_without_requesting_a_correction() {
         session.get_task(task_id).expect("task").state(),
         TaskState::Succeeded
     );
+}
+
+#[test]
+fn completion_correction_error_type_is_available_through_execution_facade() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(&workspace.workspace).expect("bind workspace");
+    let task_id = session.create_task("pending task").id();
+    let turn_id = session
+        .get_task_mut(task_id)
+        .expect("created task")
+        .create_turn()
+        .expect("create pending turn");
+    let mut decisions = |_: &str, _: &[WorkspaceObservation]| complete_action();
+
+    let result: Result<CompletionCorrectionResult, CompletionCorrectionError> =
+        run_goal_turn_with_completion_correction(
+            &mut session,
+            task_id,
+            turn_id,
+            "pending task",
+            4,
+            None,
+            &[required_check()],
+            |_, _| Vec::new(),
+            |_, _, _, _, _, _| Err(WorkspacePlanError::InvalidResponse),
+            &mut decisions,
+        );
+
+    assert!(matches!(
+        result,
+        Err(CompletionCorrectionError::Execution(_))
+    ));
 }
 
 #[test]

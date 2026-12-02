@@ -4,7 +4,7 @@ use crate::host::effective_uid;
 use crate::sandbox::{sandbox, SandboxLaunch};
 use crate::seccomp::compile_filter_for;
 use crate::{
-    runner_contract::RUNNER_MOUNT_PATH,
+    runner_contract::{MANAGED_CONNECT_BROKER_EXEC_FD, RUNNER_MOUNT_PATH},
     runner_handshake::RunnerHandshakePipes,
     runner_protocol::{RunnerStatus, ACK_FD, STATUS_FD},
     validate_test_filter, LandlockRequirement, RunLimits, SandboxBackend, SandboxExecutionBackend,
@@ -12,7 +12,7 @@ use crate::{
     SandboxRunnerPin, SpawnGateError, ValidatedExecutionRequirements,
 };
 use std::io;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -216,6 +216,7 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                 filter: &filter,
                 runner: runner.as_ref(),
                 handshake: None,
+                network_handoff: None,
             },
             &mut evidence,
         )?;
@@ -227,6 +228,29 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
             settle_before_launch(&mut result, &mut supervisor, StopReason::Cancelled);
             return Ok(());
         }
+        let (mut network_handoff, mut broker_stream) = if requirements.uses_managed_connect() {
+            let (runner_stream, broker_stream) = std::os::unix::net::UnixStream::pair()?;
+            (Some(runner_stream), Some(broker_stream))
+        } else {
+            (None, None)
+        };
+        let mut broker_command = if let Some(policy) = requirements.managed_connect() {
+            let Some(runner) = runner.as_ref() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "managed CONNECT requires the pinned runner executable",
+                ));
+            };
+            Some(managed_connect_broker_command(
+                runner,
+                policy,
+                supervisor.group(),
+            )?)
+        } else {
+            None
+        };
+        let broker_state = std::sync::Arc::new(std::sync::Mutex::new(None::<std::process::Child>));
+        let broker_state_for_spawn = std::sync::Arc::clone(&broker_state);
         let mut handshake = runner
             .as_ref()
             .map(|_| RunnerHandshakePipes::new())
@@ -240,6 +264,7 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                 filter: &filter,
                 runner: runner.as_ref(),
                 handshake: handshake.as_ref(),
+                network_handoff: network_handoff.as_ref(),
             },
             &mut evidence,
         )?;
@@ -260,7 +285,41 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
             result.diagnostic = Some("product spawn authorization gate is missing".into());
             return Ok(());
         };
-        let child = match gate(command, Box::new(|mut command: Command| command.spawn())) {
+        let child = match gate(
+            command,
+            Box::new(move |mut command: Command| {
+                let mut broker_child = if let Some(mut broker_command) = broker_command.take() {
+                    let stream = broker_stream.take().ok_or_else(|| {
+                        io::Error::other("managed broker channel was already consumed")
+                    })?;
+                    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+                    let stream_fd = stream.into_raw_fd();
+                    // SAFETY: `into_raw_fd` transfers the sole ownership of this live
+                    // UnixStream descriptor to the new OwnedFd.
+                    let stream_fd = unsafe { OwnedFd::from_raw_fd(stream_fd) };
+                    broker_command.stdin(Stdio::from(stream_fd));
+                    Some(broker_command.spawn()?)
+                } else {
+                    None
+                };
+                match command.spawn() {
+                    Ok(child) => {
+                        let mut slot = broker_state_for_spawn
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        *slot = broker_child.take();
+                        Ok(child)
+                    }
+                    Err(error) => {
+                        if let Some(mut broker) = broker_child {
+                            let _ = broker.kill();
+                            let _ = broker.wait();
+                        }
+                        Err(error)
+                    }
+                }
+            }),
+        ) {
             Ok(child) => child,
             Err(SpawnGateError::Denied) => {
                 result.outcome = SandboxOutcome::Denied;
@@ -268,19 +327,34 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
             }
             Err(SpawnGateError::Spawn(error)) => return Err(error),
         };
+        drop(network_handoff.take());
+        let mut broker_child = broker_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(ManagedChild::new);
         let mut child = ManagedChild::new(child);
         launched = true;
         if let Some(handshake) = handshake.as_mut() {
             handshake.close_child_ends();
             let status = handshake.receive_status(&cancelled, RUNNER_HANDSHAKE_TIMEOUT);
             match status {
-                Ok(RunnerStatus::Applied { .. }) => {
+                Ok(RunnerStatus::Applied { .. }) if !requirements.uses_managed_connect() => {
                     evidence.landlock_applied();
                     // The isolated runner checks network state before reporting Landlock success.
                     evidence.loopback_applied();
                 }
+                Ok(RunnerStatus::ManagedConnectApplied { .. })
+                    if requirements.uses_managed_connect() =>
+                {
+                    evidence.landlock_applied();
+                    evidence.managed_connect_applied();
+                }
                 Ok(RunnerStatus::Unavailable { abi }) => {
                     evidence.landlock_unavailable();
+                    if requirements.uses_managed_connect() {
+                        evidence.managed_connect_unavailable();
+                    }
                     if landlock_requirement == LandlockRequirement::Required {
                         result.outcome = SandboxOutcome::SandboxUnavailable;
                         result.diagnostic = Some(format!(
@@ -288,6 +362,7 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                         ));
                         stop_after_runner_handshake_failure(
                             &mut child,
+                            broker_child.as_mut(),
                             &mut supervisor,
                             &mut result,
                         )?;
@@ -300,7 +375,27 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                     result.diagnostic = Some(format!(
                         "sandbox runner setup failed before payload execution (errno {errno})"
                     ));
-                    stop_after_runner_handshake_failure(&mut child, &mut supervisor, &mut result)?;
+                    stop_after_runner_handshake_failure(
+                        &mut child,
+                        broker_child.as_mut(),
+                        &mut supervisor,
+                        &mut result,
+                    )?;
+                    return Ok(());
+                }
+                Ok(_) => {
+                    evidence.runner_failed();
+                    result.outcome = SandboxOutcome::SandboxSetupFailed;
+                    result.diagnostic = Some(
+                        "fixed runner reported a status incompatible with the requested profile"
+                            .into(),
+                    );
+                    stop_after_runner_handshake_failure(
+                        &mut child,
+                        broker_child.as_mut(),
+                        &mut supervisor,
+                        &mut result,
+                    )?;
                     return Ok(());
                 }
                 Err(error) => {
@@ -311,7 +406,12 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                         result.outcome = SandboxOutcome::SandboxSetupFailed;
                     }
                     result.diagnostic = Some(format!("fixed runner handshake failed: {error}"));
-                    stop_after_runner_handshake_failure(&mut child, &mut supervisor, &mut result)?;
+                    stop_after_runner_handshake_failure(
+                        &mut child,
+                        broker_child.as_mut(),
+                        &mut supervisor,
+                        &mut result,
+                    )?;
                     return Ok(());
                 }
             }
@@ -321,7 +421,12 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
             if let Err(error) = handshake.acknowledge() {
                 result.outcome = SandboxOutcome::SandboxSetupFailed;
                 result.diagnostic = Some(format!("fixed runner acknowledgement failed: {error}"));
-                stop_after_runner_handshake_failure(&mut child, &mut supervisor, &mut result)?;
+                stop_after_runner_handshake_failure(
+                    &mut child,
+                    broker_child.as_mut(),
+                    &mut supervisor,
+                    &mut result,
+                )?;
                 return Ok(());
             }
         }
@@ -337,7 +442,7 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                 .ok_or_else(|| io::Error::other("missing stderr"))?;
             (out, err)
         };
-        supervision::supervise(
+        let managed_connect_broker_failed = supervision::supervise(
             supervision::PayloadInputs {
                 child: &mut child,
                 supervisor: &mut supervisor,
@@ -346,11 +451,15 @@ fn run_with_containment(request: SandboxRunRequest, contained: bool) -> SandboxR
                 cancelled: &cancelled,
                 started,
                 test_evidence_available: requirements.profile_id() == "offline_cargo_test",
+                broker_child: broker_child.as_mut(),
             },
             out,
             err,
         )?
         .apply_to(&mut result);
+        if managed_connect_broker_failed {
+            evidence.managed_connect_failed();
+        }
         Ok(())
     })();
     if let Err(e) = execution {
@@ -385,14 +494,127 @@ fn finish_before_launch(
     result
 }
 
+fn managed_connect_broker_command(
+    runner: &SandboxRunnerPin,
+    policy: &crate::ManagedConnectPolicy,
+    group: &std::path::Path,
+) -> io::Result<Command> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let executable = runner.executable().try_clone()?;
+    let executable_source_fd = executable.as_raw_fd();
+    let cgroup_attach = std::fs::OpenOptions::new()
+        .write(true)
+        .open(group.join("cgroup.procs"))?;
+    // SAFETY: getpid has no pointer arguments or preconditions.
+    let expected_parent_pid = unsafe { libc::getpid() };
+    let executable_path = format!("/proc/self/fd/{MANAGED_CONNECT_BROKER_EXEC_FD}");
+    let port = policy.port().to_string();
+    let mut command = Command::new(executable_path);
+    command
+        .args([
+            "--krypper-managed-connect-broker-v1",
+            "--hostname",
+            policy.hostname(),
+            "--port",
+            &port,
+        ])
+        .env_clear()
+        .env("LANG", "C")
+        // Bound common libc DNS retries. The supervisor's wall limit remains authoritative.
+        .env("RES_OPTIONS", "attempts:1 timeout:2")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    // SAFETY: only async-signal-safe libc calls operate on stack data and descriptors pinned
+    // before spawn. No allocation, locking, formatting, or Rust synchronization occurs here.
+    unsafe {
+        command.pre_exec(move || {
+            // Keep the pinned executable descriptor owned until this closure runs. The
+            // `/proc/self/fd` exec path is only valid while this source FD remains open.
+            if executable.as_raw_fd() != executable_source_fd {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "managed broker executable descriptor changed before spawn",
+                ));
+            }
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != expected_parent_pid {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "managed network broker parent exited during spawn",
+                ));
+            }
+
+            let pid = libc::getpid();
+            let mut digits = [0u8; 20];
+            let mut value = pid as u32;
+            let mut start = digits.len();
+            loop {
+                start -= 1;
+                digits[start] = b'0' + (value % 10) as u8;
+                value /= 10;
+                if value == 0 {
+                    break;
+                }
+            }
+            let length = digits.len() - start;
+            if libc::write(
+                cgroup_attach.as_raw_fd(),
+                digits[start..].as_ptr().cast(),
+                length,
+            ) != length as isize
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::dup2(executable_source_fd, MANAGED_CONNECT_BROKER_EXEC_FD) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(MANAGED_CONNECT_BROKER_EXEC_FD, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Retain only stdin/stdout/stderr and the pinned executable across exec.
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                (MANAGED_CONNECT_BROKER_EXEC_FD - 1) as u32,
+                0u32,
+            ) != 0
+                || libc::syscall(
+                    libc::SYS_close_range,
+                    (MANAGED_CONNECT_BROKER_EXEC_FD + 1) as u32,
+                    u32::MAX,
+                    0u32,
+                ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(command)
+}
+
 fn stop_after_runner_handshake_failure(
     child: &mut ManagedChild,
+    broker: Option<&mut ManagedChild>,
     supervisor: &mut Supervisor,
     result: &mut SandboxRunResult,
 ) -> io::Result<()> {
     let cgroup_clean = supervisor.clean();
     let child_reaped = process::reap(child.child_mut()?);
-    result.cleanup_confirmed = cgroup_clean && child_reaped;
+    let broker_reaped = match broker {
+        Some(broker) => process::reap(broker.child_mut()?),
+        None => true,
+    };
+    result.cleanup_confirmed = cgroup_clean && child_reaped && broker_reaped;
     Ok(())
 }
 
@@ -460,7 +682,7 @@ fn landlock_runner_command_args(
     ];
     if crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id()) {
         args.extend(["--profile".into(), requirements.profile_id().into()]);
-        if requirements.uses_isolated_loopback() {
+        if requirements.uses_isolated_loopback() || requirements.uses_managed_connect() {
             use std::os::unix::fs::MetadataExt;
             let namespace = std::fs::metadata("/proc/self/ns/net")?;
             args.extend([
@@ -630,8 +852,11 @@ mod internal_outcome_tests {
 
 #[cfg(test)]
 mod isolation_evidence_tests {
-    use super::confirm_setup;
-    use crate::{SandboxBackend, SandboxControl, SandboxEvidenceStatus, SandboxIsolationEvidence};
+    use super::{confirm_setup, landlock_runner_command_args};
+    use crate::{
+        OfflineReadOnlyExecRequest, SandboxBackend, SandboxControl, SandboxEvidenceStatus,
+        SandboxExecutable, SandboxIsolationEvidence,
+    };
     use std::cell::Cell;
     use std::io;
 
@@ -691,6 +916,86 @@ mod isolation_evidence_tests {
             .controls()
             .iter()
             .all(|record| record.status == SandboxEvidenceStatus::Applied));
+    }
+
+    #[test]
+    fn managed_connect_broker_failure_replaces_applied_setup_evidence() {
+        let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
+        evidence.request(SandboxControl::ManagedConnectProxy);
+        evidence.request(SandboxControl::ManagedBrokerSeccompFilter);
+        evidence.request(SandboxControl::ManagedBrokerNoFilesystemAccess);
+        evidence.managed_connect_applied();
+        evidence.managed_connect_failed();
+        evidence.mark_unknown();
+
+        assert_eq!(
+            evidence.controls(),
+            &[
+                crate::SandboxControlEvidence {
+                    control: SandboxControl::ManagedConnectProxy,
+                    status: SandboxEvidenceStatus::Failed,
+                },
+                crate::SandboxControlEvidence {
+                    control: SandboxControl::ManagedBrokerSeccompFilter,
+                    status: SandboxEvidenceStatus::Applied,
+                },
+                crate::SandboxControlEvidence {
+                    control: SandboxControl::ManagedBrokerNoFilesystemAccess,
+                    status: SandboxEvidenceStatus::Applied,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn managed_connect_runner_failure_keeps_broker_controls_unknown() {
+        let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
+        evidence.request(SandboxControl::ManagedConnectProxy);
+        evidence.request(SandboxControl::ManagedBrokerSeccompFilter);
+        evidence.request(SandboxControl::ManagedBrokerNoFilesystemAccess);
+        evidence.runner_failed();
+        evidence.mark_unknown();
+
+        assert!(evidence
+            .controls()
+            .iter()
+            .all(|record| { record.status == SandboxEvidenceStatus::Unknown }));
+    }
+
+    #[test]
+    fn managed_runner_command_includes_parent_network_namespace_before_cwd() {
+        use std::os::unix::fs::MetadataExt;
+
+        let request = OfflineReadOnlyExecRequest::new_managed_connect(
+            SandboxExecutable::Cargo,
+            vec!["check".into(), "--offline".into(), "--locked".into()],
+            ".",
+            "api.example.com",
+            443,
+        )
+        .unwrap();
+        let args = landlock_runner_command_args(
+            crate::LandlockRequirement::Required,
+            &request.requirements(),
+            None,
+        )
+        .unwrap();
+        let args = args
+            .iter()
+            .map(|argument| argument.to_string_lossy())
+            .collect::<Vec<_>>();
+        let namespace = std::fs::metadata("/proc/self/ns/net").unwrap();
+        let expected_namespace = format!("{}:{}", namespace.dev(), namespace.ino());
+        let parent_netns = args
+            .iter()
+            .position(|argument| argument == "--parent-netns-v1");
+        let cwd = args.iter().position(|argument| argument == "--cwd");
+
+        assert!(parent_netns.is_some());
+        let parent_netns = parent_netns.unwrap();
+        assert_eq!(args[parent_netns + 1], expected_namespace);
+        assert_eq!(args[parent_netns + 2], "--cwd");
+        assert_eq!(cwd, Some(parent_netns + 2));
     }
 
     #[test]

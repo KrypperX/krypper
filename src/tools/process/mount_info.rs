@@ -133,7 +133,7 @@ fn parse_mountinfo(contents: &[u8]) -> Result<Vec<MountEntry>, &'static str> {
             return Err("Linux mount information is malformed");
         }
         let (major, minor) = parse_device(fields[2])?;
-        let root = decode_mount_path(fields[3])?;
+        let root = decode_mount_root(fields[3])?;
         let mountpoint = decode_mount_path(fields[4])?;
         mounts.push(MountEntry {
             device: (major, minor),
@@ -164,6 +164,30 @@ fn parse_device(value: &[u8]) -> Result<(u32, u32), &'static str> {
 }
 
 fn decode_mount_path(value: &[u8]) -> Result<PathBuf, &'static str> {
+    let path = decode_mount_path_bytes(value)?;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err("Linux mount information contains an invalid path");
+    }
+    Ok(path)
+}
+
+// Mount roots are kernel-reported filesystem-relative paths, not paths to open from this process.
+// A namespace boundary can legitimately expose parent components (for example, `/../../..` for
+// a cgroup2 mount). Preserve that spelling and reject it later only if a queried path actually
+// resolves through that mount; mountpoints themselves must remain canonical and absolute.
+fn decode_mount_root(value: &[u8]) -> Result<PathBuf, &'static str> {
+    let path = decode_mount_path_bytes(value)?;
+    if !path.is_absolute() {
+        return Err("Linux mount information contains an invalid root path");
+    }
+    Ok(path)
+}
+
+fn decode_mount_path_bytes(value: &[u8]) -> Result<PathBuf, &'static str> {
     let mut decoded = Vec::with_capacity(value.len());
     let mut index = 0;
     while index < value.len() {
@@ -189,13 +213,6 @@ fn decode_mount_path(value: &[u8]) -> Result<PathBuf, &'static str> {
         index += 4;
     }
     let path = PathBuf::from(OsString::from_vec(decoded));
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
-    {
-        return Err("Linux mount information contains an invalid path");
-    }
     Ok(path)
 }
 
@@ -215,6 +232,16 @@ mod tests {
         let mounts = parse_mountinfo(input).unwrap();
         assert_eq!(mounts[0].root, Path::new("/folder with spaces"));
         assert_eq!(mounts[0].mountpoint, Path::new("/mnt with spaces"));
+    }
+
+    #[test]
+    fn namespace_parent_mount_roots_do_not_poison_unrelated_path_checks() {
+        let input = concat!(
+            "1 0 8:1 / / rw - ext4 /dev/root rw\n",
+            "2 1 0:28 /../../.. /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n"
+        );
+        assert!(!paths_overlap_with_mounts_from(input, "/workspace", "/private").unwrap());
+        assert!(paths_overlap_with_mounts_from(input, "/sys/fs/cgroup/agent", "/private").is_err());
     }
 
     #[test]

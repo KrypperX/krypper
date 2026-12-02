@@ -16,7 +16,10 @@ const FIXED_LINE: &str = "fn value() -> usize { 2 }";
 const GOAL: &str = "Locate value in src/parser.rs";
 
 pub fn run(request: &FixtureRequest) -> Result<Vec<FixtureResult>, String> {
-    request.config.validate()?;
+    request
+        .config
+        .validate()
+        .map_err(|error| error.to_string())?;
     for class in &request.fixtures {
         if *class != FixtureClass::BugFix {
             return Err(format!(
@@ -44,7 +47,7 @@ fn require_grant(config: &Config, grant: ToolGrant) -> Result<(), String> {
 
 fn run_bug_fix(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureResult, String> {
     let started = Instant::now();
-    let root = TempRoot::new(class.as_str())?;
+    let root = TempRoot::new(class.as_str()).map_err(|error| error.to_string())?;
     let workspace = root.path().join("workspace");
     let oversized = root.path().join("oversized");
     setup_workspace(&workspace)?;
