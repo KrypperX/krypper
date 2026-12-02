@@ -513,6 +513,13 @@ mod tests {
                 "Observation 3: search-tree in workspace failed: unsupported workspace action 'fixture'\n",
             ),
             (
+                WorkspaceObservation::ExtensionCompleted {
+                    name: "format".to_owned(),
+                    result: "formatted".to_owned(),
+                },
+                "Observation 3: extension format completed\nformatted\n",
+            ),
+            (
                 WorkspaceObservation::ActionFailed {
                     action: WorkspaceAction::Unsupported {
                         action: "not displayed".to_owned(),
@@ -558,6 +565,17 @@ mod tests {
 
         let mut output = BrokenWriter;
         let error = write_turn_outcome(&mut output, "", None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+
+        let error = write_observation(
+            &mut output,
+            1,
+            &WorkspaceObservation::FileCreated {
+                path: PathBuf::from("created.txt"),
+                bytes_written: 1,
+            },
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }
