@@ -2,14 +2,14 @@
 
 use super::model_selection::{prepare_model_source_for_selection, ProviderSelection};
 use super::settings::UserSettingsPaths;
-use super::task_routing_state::{TaskRoutingStateError, TaskRoutingStateStore};
+use super::task_routing_state::{TaskRoutingLease, TaskRoutingStateError, TaskRoutingStateStore};
 use crate::agent_loop::{
     BoundedDecisionSource, DecisionFailureCode, WorkspaceAction, WorkspaceObservation,
 };
 use crate::brain::{AdapterId, ModelDecisionSource, ModelProvider};
 use crate::fallback::{
-    FallbackCheckpoint, FallbackDecisionSource, FallbackProviderResponse, FallbackRuntime,
-    FallbackStopReason, FallbackTaskState, ProviderCompletion,
+    FallbackCheckpoint, FallbackCheckpointState, FallbackDecisionSource, FallbackProviderResponse,
+    FallbackRuntime, FallbackStopReason, FallbackTaskState, ProviderCompletion,
 };
 use crate::harness::context::ObservationCompactionReport;
 use crate::routing::{AutomaticRoutingRequest, RoutingCandidate, RoutingSelection};
@@ -30,6 +30,7 @@ static TASK_SIGNAL_HANDLER: OnceLock<io::Result<()>> = OnceLock::new();
 
 pub(super) struct CliFallbackRuntime {
     store: TaskRoutingStateStore,
+    _lease: TaskRoutingLease,
     task_state: FallbackTaskState,
     initial_source: Option<(RoutingSelection, ModelDecisionSource)>,
     action_budget: usize,
@@ -84,17 +85,16 @@ impl CliFallbackRuntime {
     pub(super) fn new(
         config: CliFallbackRuntimeConfig<'_>,
     ) -> Result<Self, CliFallbackRuntimeError> {
+        let lease = TaskRoutingLease::acquire(config.paths, config.task_id)
+            .map_err(CliFallbackRuntimeError::TaskRoutingState)?;
         let (store, _) = TaskRoutingStateStore::open(config.paths, config.task_id)
             .map_err(CliFallbackRuntimeError::TaskRoutingState)?;
         let cancellation = task_cancellation_signal()
             .map_err(CliFallbackRuntimeError::CancellationRegistration)?;
         Ok(Self {
+            task_state: cli_fallback_task_state(config.resumed, store.checkpoint().as_ref()),
             store,
-            task_state: if config.resumed {
-                FallbackTaskState::ResumedReconciled
-            } else {
-                FallbackTaskState::New
-            },
+            _lease: lease,
             initial_source: Some((config.initial_selection, config.initial_source)),
             action_budget: config.action_budget,
             ollama_endpoint: config.ollama_endpoint,
@@ -157,6 +157,22 @@ impl CliFallbackRuntime {
             true,
         )?
         .ok_or("automatic route could not create a provider adapter")
+    }
+}
+
+fn cli_fallback_task_state(
+    resumed: bool,
+    checkpoint: Option<&FallbackCheckpoint>,
+) -> FallbackTaskState {
+    if !resumed {
+        FallbackTaskState::New
+    } else if checkpoint.is_some_and(|checkpoint| {
+        checkpoint.state() == FallbackCheckpointState::ActionPendingReconciliation
+    }) {
+        // The CLI checkpoint has no durable action or observation to reconcile against.
+        FallbackTaskState::ResumedUnreconciled
+    } else {
+        FallbackTaskState::ResumedReconciled
     }
 }
 
@@ -373,6 +389,13 @@ impl BoundedDecisionSource for TaskDecisionSource {
         }
     }
 
+    fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
+        match self {
+            Self::Single { .. } => true,
+            Self::Fallback(source) => source.discard_unexecuted_action(action),
+        }
+    }
+
     fn needs_root_project_guidance(&self) -> bool {
         match self {
             Self::Single { source, .. } => source.needs_root_project_guidance(),
@@ -469,6 +492,30 @@ mod tests {
     use crate::test_support::TempDir;
     use std::error::Error;
     use std::fs;
+
+    #[test]
+    fn cli_resume_does_not_assume_pending_action_was_reconciled() {
+        let checkpoint = FallbackCheckpoint::restore(
+            crate::fallback::FallbackUsage {
+                total_provider_requests: 1,
+                total_estimated_cost_micro_usd: Some(10),
+            },
+            RoutingSelection {
+                provider: Some("fixture".into()),
+                model: "fixture".into(),
+                reason: crate::routing::SelectionReasonCode::StableTieBreak,
+            },
+            FallbackCheckpointState::ActionPendingReconciliation,
+        );
+        assert_eq!(
+            cli_fallback_task_state(true, Some(&checkpoint)),
+            FallbackTaskState::ResumedUnreconciled,
+        );
+        assert_eq!(
+            cli_fallback_task_state(false, Some(&checkpoint)),
+            FallbackTaskState::New
+        );
+    }
 
     #[test]
     fn cancellable_wait_returns_when_cancelled_and_completes_when_not_cancelled() {

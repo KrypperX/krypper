@@ -1,8 +1,9 @@
 //! Private, task-scoped routing snapshots and bounded fallback checkpoints.
 
 use super::settings::{
-    ensure_private_permissions_with_source, open_private_file, persist_private_file,
-    PrivatePermissionsError, UserSettingsPaths,
+    create_private_directory, ensure_private_permissions_with_source, open_private_file,
+    persist_private_file, set_private_directory_permissions, PrivatePermissionsError,
+    UserSettingsPaths,
 };
 use crate::fallback::FallbackPolicyError;
 use crate::fallback::{FallbackCheckpoint, FallbackLimits, FallbackPolicy};
@@ -26,6 +27,7 @@ pub(super) enum TaskRoutingStateIoAction {
     Read,
     InspectDirectory,
     Remove,
+    Lock,
 }
 
 impl TaskRoutingStateIoAction {
@@ -35,6 +37,7 @@ impl TaskRoutingStateIoAction {
             Self::Read => "cannot read task routing state",
             Self::InspectDirectory => "cannot inspect task routing state directory",
             Self::Remove => "cannot remove task routing state",
+            Self::Lock => "cannot lock task routing state",
         }
     }
 }
@@ -48,6 +51,7 @@ pub(super) enum TaskRoutingStateError {
     },
     Permissions(PrivatePermissionsError),
     NotRegularFile(PathBuf),
+    AlreadyRunning,
     TooLarge,
     InvalidFormat(serde_json::Error),
     UnsupportedVersion,
@@ -85,6 +89,9 @@ impl fmt::Display for TaskRoutingStateError {
                 "task routing state '{}' is not a regular file",
                 path.display()
             ),
+            Self::AlreadyRunning => {
+                formatter.write_str("this fallback task is active in another process")
+            }
             Self::TooLarge => formatter.write_str("task routing state exceeds its storage limit"),
             Self::InvalidFormat(_) => {
                 formatter.write_str("task routing state is invalid or unsupported")
@@ -107,6 +114,7 @@ impl Error for TaskRoutingStateError {
             Self::InvalidFormat(error) => Some(error),
             Self::FallbackPolicy(error) => Some(error),
             Self::NotRegularFile(_)
+            | Self::AlreadyRunning
             | Self::TooLarge
             | Self::UnsupportedVersion
             | Self::InconsistentDocument => None,
@@ -181,6 +189,60 @@ impl TaskRoutingDocument {
             snapshot: None,
             checkpoint: None,
         }
+    }
+}
+
+/// A stable lock inode separate from the atomically replaced routing record.
+/// Never unlink it while an invocation might still hold the inode.
+pub(super) struct TaskRoutingLease {
+    _file: fs::File,
+}
+
+impl TaskRoutingLease {
+    pub(super) fn acquire(
+        paths: &UserSettingsPaths,
+        task_id: Uuid,
+    ) -> Result<Self, TaskRoutingStateError> {
+        Self::for_state_file(&state_path(paths, task_id))
+    }
+
+    fn for_state_file(state_file: &Path) -> Result<Self, TaskRoutingStateError> {
+        let lock_path = state_file.with_extension("lock");
+        let lock_error =
+            |source| TaskRoutingStateError::io(TaskRoutingStateIoAction::Lock, &lock_path, source);
+        let parent = lock_path
+            .parent()
+            .ok_or_else(|| lock_error(io::Error::from(io::ErrorKind::InvalidInput)))?;
+        create_private_directory(parent).map_err(lock_error)?;
+        if !fs::symlink_metadata(parent).map_err(lock_error)?.is_dir() {
+            return Err(lock_error(io::Error::from(io::ErrorKind::NotADirectory)));
+        }
+        set_private_directory_permissions(parent).map_err(TaskRoutingStateError::Permissions)?;
+
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(&lock_path).map_err(lock_error)?;
+        let metadata = file.metadata().map_err(lock_error)?;
+        if !metadata.is_file() {
+            return Err(TaskRoutingStateError::NotRegularFile(lock_path));
+        }
+        ensure_private_permissions_with_source(&lock_path, &metadata, "task routing lock")
+            .map_err(TaskRoutingStateError::Permissions)?;
+        fs2::FileExt::try_lock_exclusive(&file).map_err(|source| {
+            if source.kind() == fs2::lock_contended_error().kind() {
+                TaskRoutingStateError::AlreadyRunning
+            } else {
+                lock_error(source)
+            }
+        })?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -313,7 +375,9 @@ where
             continue;
         };
         if name.starts_with(STATE_PREFIX) && name.ends_with(".json") {
-            remove_state_file_if_present(&entry.path())?;
+            let path = entry.path();
+            let _lease = TaskRoutingLease::for_state_file(&path)?;
+            remove_state_file_if_present(&path)?;
         }
     }
     Ok(())
@@ -795,6 +859,30 @@ mod tests {
             "task routing state is inconsistent or unsupported"
         );
         assert!(error_source(&error).is_none());
+    }
+
+    #[test]
+    fn same_task_has_one_routing_lease_until_its_owner_exits() {
+        let directory = TempDir::new();
+        let paths = paths(&directory);
+        let task_id = Uuid::new_v4();
+        let first = TaskRoutingLease::acquire(&paths, task_id).unwrap();
+        assert!(matches!(
+            TaskRoutingLease::acquire(&paths, task_id),
+            Err(TaskRoutingStateError::AlreadyRunning)
+        ));
+        assert!(TaskRoutingLease::acquire(&paths, Uuid::new_v4()).is_ok());
+        let state = state_path(&paths, task_id);
+        fs::write(&state, b"test record").unwrap();
+        assert!(matches!(
+            remove_task_routing_states(&paths),
+            Err(TaskRoutingStateError::AlreadyRunning)
+        ));
+        assert!(state.is_file());
+        drop(first);
+        assert!(TaskRoutingLease::acquire(&paths, task_id).is_ok());
+        remove_task_routing_states(&paths).unwrap();
+        assert!(!state.exists());
     }
 
     #[test]

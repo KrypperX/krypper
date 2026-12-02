@@ -71,6 +71,11 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
                         }
                     };
                     if applicable_guidance != decision_guidance {
+                        if !decision_source.discard_unexecuted_action(&action) {
+                            return Err(GoalTurnError::UnsupportedAction {
+                                action: "could not record discarded model proposal".to_owned(),
+                            });
+                        }
                         if actions_taken == max_actions {
                             activity.push(TurnActivitySummary::BudgetExhausted {
                                 actions: actions_taken,

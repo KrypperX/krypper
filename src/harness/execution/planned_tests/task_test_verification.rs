@@ -46,6 +46,72 @@ fn record_test(
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn restored_checkpoint_requires_fresh_test_evidence_without_forgetting_failed_filters() {
+    let workspace = crate::test_support::TempDir::new();
+    let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
+    let task_id = session.create_task("work across two invocations").id();
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .transition(TaskState::Running)
+        .unwrap();
+
+    fn record_turn(
+        session: &mut TaskSession,
+        task_id: uuid::Uuid,
+        activity: &[TurnActivitySummary],
+    ) {
+        let task = session.get_task_mut(task_id).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+        session
+            .complete_turn_with_activity(
+                task_id,
+                turn_id,
+                TurnOutcome::Success {
+                    result: "recorded".to_owned(),
+                },
+                activity,
+            )
+            .unwrap();
+    }
+
+    let filter = [2; 32];
+    let mut activity = Vec::new();
+    record_test(&mut activity, Some(filter), false, false);
+    record_test(&mut activity, Some(filter), true, false);
+    record_turn(&mut session, task_id, &activity);
+    assert_eq!(
+        task_test_verification(&session, task_id, None),
+        Some(ProcessTestVerificationStatus::Passed)
+    );
+    let checkpoint = session.export_checkpoint().unwrap();
+    std::fs::write(workspace.path().join("externally-edited.rs"), "changed").unwrap();
+
+    let mut resumed =
+        TaskSession::restore_checkpoint_in_workspace(&checkpoint, workspace.path()).unwrap();
+    assert_eq!(
+        task_test_verification(&resumed, task_id, None),
+        Some(ProcessTestVerificationStatus::Failed)
+    );
+    activity.clear();
+    record_test(&mut activity, Some([3; 32]), true, false);
+    record_turn(&mut resumed, task_id, &activity);
+    assert_eq!(
+        task_test_verification(&resumed, task_id, None),
+        Some(ProcessTestVerificationStatus::Failed)
+    );
+    activity.clear();
+    record_test(&mut activity, Some(filter), true, false);
+    record_turn(&mut resumed, task_id, &activity);
+    assert_eq!(
+        task_test_verification(&resumed, task_id, None),
+        Some(ProcessTestVerificationStatus::Passed)
+    );
+}
+
 #[test]
 fn all_failed_filters_must_be_rerun_or_covered_by_a_full_suite() {
     let filter_b = [2; 32];

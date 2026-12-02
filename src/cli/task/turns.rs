@@ -172,8 +172,9 @@ pub(super) fn run_task_turns(
         } else {
             let result = {
                 let mut decision_source = CliDecisionSource {
-                    needs_project_guidance: task_decision_source.is_some(),
-                    decide: |decision_goal: &str,
+                    source: task_decision_source,
+                    decide: |task_decision_source: &mut Option<TaskDecisionSource>,
+                             decision_goal: &str,
                              observations: &[WorkspaceObservation],
                              project_guidance: Option<&str>| {
                         while displayed_observations < observations.len() {
@@ -524,25 +525,36 @@ fn advance_task_turn(
     Ok(TaskTurnProgress::Next(turn_id))
 }
 
-struct CliDecisionSource<F> {
-    needs_project_guidance: bool,
+struct CliDecisionSource<'a, F> {
+    source: &'a mut Option<TaskDecisionSource>,
     decide: F,
 }
 
-impl<F> BoundedDecisionSource for CliDecisionSource<F>
+impl<F> BoundedDecisionSource for CliDecisionSource<'_, F>
 where
-    F: FnMut(&str, &[WorkspaceObservation], Option<&str>) -> WorkspaceAction,
+    F: FnMut(
+        &mut Option<TaskDecisionSource>,
+        &str,
+        &[WorkspaceObservation],
+        Option<&str>,
+    ) -> WorkspaceAction,
 {
     fn choose_action(
         &mut self,
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
-        (self.decide)(goal, observations, None)
+        (self.decide)(self.source, goal, observations, None)
+    }
+
+    fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
+        self.source
+            .as_mut()
+            .is_none_or(|source| source.discard_unexecuted_action(action))
     }
 
     fn needs_root_project_guidance(&self) -> bool {
-        self.needs_project_guidance
+        self.source.is_some()
     }
 
     fn choose_action_with_root_project_guidance(
@@ -551,6 +563,6 @@ where
         observations: &[WorkspaceObservation],
         guidance: Option<&str>,
     ) -> WorkspaceAction {
-        (self.decide)(goal, observations, guidance)
+        (self.decide)(self.source, goal, observations, guidance)
     }
 }

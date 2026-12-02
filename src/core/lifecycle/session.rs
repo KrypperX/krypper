@@ -29,6 +29,8 @@ pub struct TaskSession {
     pub(super) id: Uuid,
     pub(super) workspace_root: Option<Arc<WorkspaceRoot>>,
     pub(super) tasks: Vec<Task>,
+    /// Activity already present at restore is historical, not current workspace evidence.
+    pub(super) restored_activity_positions: std::collections::HashMap<Uuid, u64>,
     pub(super) process_grants:
         Mutex<std::collections::HashMap<Uuid, Arc<Mutex<ProcessGrantState>>>>,
     /// Ephemeral host-selected mode snapshots. They are never checkpointed or restored.
@@ -150,6 +152,7 @@ impl TaskSession {
             id: Uuid::new_v4(),
             workspace_root: None,
             tasks: Vec::new(),
+            restored_activity_positions: Default::default(),
             process_grants: Default::default(),
             permission_modes: Arc::new(Mutex::default()),
             #[cfg(test)]
@@ -194,6 +197,7 @@ impl TaskSession {
             id: Uuid::new_v4(),
             workspace_root: Some(Arc::new(workspace_root)),
             tasks: Vec::new(),
+            restored_activity_positions: Default::default(),
             process_grants: Default::default(),
             permission_modes: Arc::new(Mutex::default()),
             #[cfg(test)]
@@ -201,6 +205,10 @@ impl TaskSession {
             #[cfg(test)]
             test_process_filters: Default::default(),
         })
+    }
+
+    pub(crate) fn restored_activity_position(&self, task_id: Uuid) -> Option<u64> {
+        self.restored_activity_positions.get(&task_id).copied()
     }
 
     /// Returns the stable session identifier.

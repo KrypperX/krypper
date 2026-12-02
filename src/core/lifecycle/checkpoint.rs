@@ -640,10 +640,19 @@ impl TaskSession {
             tasks.push(task);
         }
 
+        let restored_activity_positions = tasks
+            .iter()
+            .filter_map(|task| {
+                task.activity_history()
+                    .last()
+                    .map(|event| (task.id(), event.sequence()))
+            })
+            .collect();
         Ok(Self {
             id: session_id,
             workspace_root: None,
             tasks,
+            restored_activity_positions,
             process_grants: Default::default(),
             permission_modes: Arc::new(std::sync::Mutex::default()),
             #[cfg(test)]

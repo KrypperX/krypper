@@ -212,7 +212,10 @@ remains used. Resume with `--verified`, repeat
 each `--verify-file`, select the local Ollama model, and supply a fresh
 `--max-actions` value. Checkpoints retain lifecycle metadata but do not store
 verified-mode settings or prior observations, so the resumed turn must establish
-file evidence again through TaskSession.
+file evidence again through TaskSession. A prior Cargo pass is historical
+evidence after a restore: directory identity does not prove test inputs are
+unchanged. Run fresh tests to re-establish a pass; outstanding failed filters
+still need matching reruns or a passing full suite.
 
 ### Task activity and event JSONL
 
@@ -752,8 +755,12 @@ before the first request. Only explicit rate-limit and server-error statuses
 can trigger a switch; ambiguous or partial replies require reconciliation.
 Each fallback task stores only its route, policy, and aggregate request/cost
 counters under the user's private settings directory. Safe pause/resume requires
-the routing snapshot to match exactly. `setup --reset` removes those task
-routing records and the model catalog cache.
+the routing snapshot to match exactly. The CLI stops if the last proposed action
+lacks a confirmed outcome, rather than treating the restored task checkpoint
+as proof that the action ran. Only one CLI invocation may own a given fallback
+task at a time; another invocation will report that the task is active.
+`setup --reset` removes idle task routing records and the model catalog cache;
+it does not remove an active task's routing record.
 
 Credential prompts do not echo the value. Krypper stores credentials separately
 from `config.toml`, in an authenticated encrypted envelope in `credentials.json`

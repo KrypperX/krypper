@@ -1142,7 +1142,7 @@ fn sync_parent_directory(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn create_private_directory(path: &Path) -> io::Result<()> {
+pub(super) fn create_private_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -1278,7 +1278,9 @@ fn current_user_id() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn set_private_directory_permissions(path: &Path) -> Result<(), PrivatePermissionsError> {
+pub(super) fn set_private_directory_permissions(
+    path: &Path,
+) -> Result<(), PrivatePermissionsError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
