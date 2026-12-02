@@ -1,16 +1,21 @@
 //! Bounded, advisory impact evidence for workspace plans.
 
+mod analysis;
+
 use crate::brain::WorkspacePlan;
-use crate::contracts::goal_turn::{workspace_mutation_target, WorkspaceAction};
+use crate::contracts::goal_turn::workspace_mutation_target;
 pub use crate::contracts::impact::{
     ImpactCoverage, ImpactEvidenceConfidence, ImpactFile, ImpactReference, ImpactReferenceKind,
     ImpactReport, PublicApiStatus,
 };
+#[cfg(test)]
 use crate::task_lifecycle::TaskSession;
-use crate::tools::{preview_replace_text, preview_workspace_patch, text_revision};
+#[cfg(test)]
+use crate::tools::text_revision;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use uuid::Uuid;
 
 const MAX_IMPACT_FILES: usize = 16;
@@ -62,209 +67,7 @@ impl fmt::Display for ImpactAnalysisError {
 
 impl std::error::Error for ImpactAnalysisError {}
 
-pub(crate) fn analyze_plan(
-    session: &TaskSession,
-    task_id: Uuid,
-    turn_id: Uuid,
-    plan: &WorkspacePlan,
-) -> Result<(ImpactReport, BTreeMap<PathBuf, String>), ImpactAnalysisError> {
-    let targets = unique_mutation_targets(plan)?;
-    if targets.len() > MAX_IMPACT_FILES {
-        return Err(ImpactAnalysisError::TooManyFiles);
-    }
-
-    let mut changed = Vec::new();
-    let mut expected_revisions = BTreeMap::new();
-    for action in plan.operations() {
-        let Some(path) = workspace_mutation_target(action) else {
-            continue;
-        };
-        match action {
-            WorkspaceAction::ReplaceText {
-                match_text,
-                replacement_text,
-                ..
-            } => {
-                let before = session
-                    .read_workspace_file(task_id, turn_id, path)
-                    .map_err(|_| ImpactAnalysisError::WorkspaceRead)?;
-                let after = preview_replace_text(&before, match_text, replacement_text)
-                    .map_err(|_| ImpactAnalysisError::InvalidPreview)?;
-                expected_revisions.insert(path.clone(), text_revision(&before));
-                changed.push(ChangedFile::new(path, Some(before), after));
-            }
-            WorkspaceAction::ApplyPatch { patch, .. } => {
-                let before = session
-                    .read_workspace_file(task_id, turn_id, path)
-                    .map_err(|_| ImpactAnalysisError::WorkspaceRead)?;
-                let relative = path
-                    .to_str()
-                    .ok_or(ImpactAnalysisError::UnsupportedMutation)?;
-                let after = preview_workspace_patch(relative, &before, patch)
-                    .map_err(|_| ImpactAnalysisError::InvalidPreview)?;
-                expected_revisions.insert(path.clone(), text_revision(&before));
-                changed.push(ChangedFile::new(path, Some(before), after));
-            }
-            WorkspaceAction::CreateFile { contents, .. } => {
-                changed.push(ChangedFile::new(path, None, contents.clone()));
-            }
-            WorkspaceAction::CreateDirectory { .. } => {}
-            _ => return Err(ImpactAnalysisError::UnsupportedMutation),
-        }
-    }
-
-    let mut report = ImpactReport {
-        coverage: Some(ImpactCoverage::Complete),
-        mutation_targets: targets
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect(),
-        ..ImpactReport::default()
-    };
-    let mut symbols = BTreeSet::new();
-    for file in &changed {
-        let (start_line, end_line, old_lines, new_lines) = changed_lines(&file.before, &file.after);
-        let changed_text = old_lines.iter().chain(new_lines.iter()).copied();
-        if changed_text.clone().any(|line| !line.is_ascii()) {
-            report.coverage = Some(ImpactCoverage::Partial);
-            report.unknowns.push(format!(
-                "references in non-ASCII changed text for {} were not searched",
-                file.path.display()
-            ));
-        }
-        symbols.extend(changed_identifiers(&old_lines, &new_lines));
-        let (public_api_status, public_api_symbols) = public_api_changes(&file.before, &file.after);
-        if public_api_status == PublicApiStatus::Unknown {
-            report.coverage = Some(ImpactCoverage::Partial);
-            report.unknowns.push(format!(
-                "public API status for {} is unknown",
-                file.path.display()
-            ));
-        }
-        report.files.push(ImpactFile {
-            path: file.path.to_string_lossy().into_owned(),
-            before_revision: file.before.as_deref().map(text_revision),
-            after_revision: Some(text_revision(&file.after)),
-            changed_start_line: start_line,
-            changed_end_line: end_line,
-            public_api_status,
-            public_api_symbols,
-        });
-    }
-
-    let all_candidates = symbols.into_iter().collect::<Vec<_>>();
-    let omitted_short_symbols = all_candidates
-        .iter()
-        .filter(|symbol| symbol.len() < 3)
-        .count();
-    if omitted_short_symbols > 0 {
-        report.coverage = Some(ImpactCoverage::Partial);
-        report.unknowns.push(format!(
-            "{omitted_short_symbols} short identifiers were not searched for references"
-        ));
-    }
-    let candidates = all_candidates
-        .into_iter()
-        .filter(|symbol| symbol.len() >= 3)
-        .collect::<Vec<_>>();
-    if candidates.len() > MAX_SYMBOL_QUERIES {
-        report.coverage = Some(ImpactCoverage::Partial);
-        report.truncated = true;
-        report.unknowns.push(format!(
-            "symbol search was limited to {MAX_SYMBOL_QUERIES} identifiers; remaining references are unknown"
-        ));
-    }
-    'symbol_search: for symbol in candidates.iter().take(MAX_SYMBOL_QUERIES) {
-        let locations =
-            match session.search_workspace_tree_text(task_id, turn_id, Path::new("."), symbol) {
-                Ok(locations) => locations,
-                Err(_) => {
-                    report.coverage = Some(ImpactCoverage::Partial);
-                    report.unknowns.push(format!(
-                        "references to {symbol} are unknown because bounded search failed"
-                    ));
-                    continue;
-                }
-            };
-        for location in locations {
-            if report.references.len() == MAX_IMPACT_REFERENCES {
-                report.coverage = Some(ImpactCoverage::Partial);
-                report.truncated = true;
-                report.unknowns.push(format!(
-                    "references were limited to {MAX_IMPACT_REFERENCES}; additional locations are unknown"
-                ));
-                break;
-            }
-            let Ok(contents) = session.read_workspace_file(task_id, turn_id, &location.path) else {
-                report.coverage = Some(ImpactCoverage::Partial);
-                report.unknowns.push(format!(
-                    "source range {}:{} changed or became unreadable during analysis",
-                    location.path.display(),
-                    location.line
-                ));
-                continue;
-            };
-            let Some(line) = contents.lines().nth(location.line.saturating_sub(1)) else {
-                report.coverage = Some(ImpactCoverage::Partial);
-                report.unknowns.push(format!(
-                    "source range {}:{} became stale during analysis",
-                    location.path.display(),
-                    location.line
-                ));
-                continue;
-            };
-            let changed_file = changed.iter().find(|file| {
-                workspace_path_comparison_key(&file.path, cfg!(windows))
-                    == workspace_path_comparison_key(&location.path, cfg!(windows))
-            });
-            let after_line = changed_file.and_then(|file| {
-                file.before
-                    .as_deref()
-                    .and_then(|before| corresponding_after_line(before, &file.after, location.line))
-            });
-            for (start_column, end_column) in identifier_ranges(line, symbol) {
-                if report.references.len() == MAX_IMPACT_REFERENCES {
-                    report.coverage = Some(ImpactCoverage::Partial);
-                    report.truncated = true;
-                    report.unknowns.push(format!(
-                        "references were limited to {MAX_IMPACT_REFERENCES}; additional locations are unknown"
-                    ));
-                    break 'symbol_search;
-                }
-                report.references.push(ImpactReference {
-                    symbol: symbol.clone(),
-                    path: location.path.to_string_lossy().into_owned(),
-                    line: location.line,
-                    start_column,
-                    end_column,
-                    kind: reference_kind(&location.path, line),
-                    confidence: ImpactEvidenceConfidence::ExactSourceRange,
-                    may_remain_after_plan: match changed_file {
-                        None => true,
-                        Some(_) => after_line
-                            .is_none_or(|after| !identifier_ranges(after, symbol).is_empty()),
-                    },
-                });
-            }
-        }
-    }
-
-    for (path, expected) in &expected_revisions {
-        let current = session
-            .read_workspace_file(task_id, turn_id, path)
-            .map_err(|_| ImpactAnalysisError::StaleDuringAnalysis)?;
-        if text_revision(&current) != *expected {
-            return Err(ImpactAnalysisError::StaleDuringAnalysis);
-        }
-    }
-    report.limitations.push(
-        "references use bounded ASCII lexical searches; semantic resolution, macros and generated code are not parsed".to_owned(),
-    );
-    report.limitations.push(
-        "workspace search respects applicable .gitignore rules and skips .git metadata directories; references in ignored paths are outside this report's scope".to_owned(),
-    );
-    Ok((report, expected_revisions))
-}
+pub(crate) use self::analysis::analyze_plan;
 
 fn unique_mutation_targets(plan: &WorkspacePlan) -> Result<BTreeSet<PathBuf>, ImpactAnalysisError> {
     unique_mutation_targets_with_case_sensitivity(plan, cfg!(windows))
