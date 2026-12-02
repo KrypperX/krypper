@@ -712,6 +712,13 @@ where
         action
     }
 
+    /// Only a dispatch owner that discarded the exact proposal before execution may call this.
+    pub(crate) fn discard_pending_proposal(&mut self, action: &WorkspaceAction) -> bool {
+        self.checkpoint.state == FallbackCheckpointState::ActionPendingReconciliation
+            && self.pending_action.as_ref() == Some(action)
+            && self.commit_resolved_action().is_ok()
+    }
+
     fn reconcile_pending_action(
         &mut self,
         observations: &[WorkspaceObservation],
@@ -724,6 +731,10 @@ where
             return Err(FallbackStopReason::ActionHandoffNotReconciled);
         }
 
+        self.commit_resolved_action()
+    }
+
+    fn commit_resolved_action(&mut self) -> Result<(), FallbackStopReason> {
         let mut ready_checkpoint = self.checkpoint.clone();
         ready_checkpoint.state = FallbackCheckpointState::Ready;
         if !self.runtime.persist_checkpoint(&ready_checkpoint) {
@@ -843,6 +854,10 @@ where
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
         self.decide_with_context(goal, observations, None)
+    }
+
+    fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
+        self.discard_pending_proposal(action)
     }
 
     fn needs_root_project_guidance(&self) -> bool {

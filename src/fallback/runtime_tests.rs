@@ -106,6 +106,7 @@ struct FakeRuntime {
     cancel_on_persist_call: Option<usize>,
     persisted_states: Vec<FallbackCheckpointState>,
     refuse_action_reconciliation: bool,
+    require_observation_for_reconciliation: bool,
     reconciliation_attempts: Vec<(WorkspaceAction, Vec<WorkspaceObservation>)>,
 }
 
@@ -169,6 +170,7 @@ impl FallbackRuntime for FakeRuntime {
         self.reconciliation_attempts
             .push((action.clone(), observations.to_vec()));
         !self.refuse_action_reconciliation
+            && (!self.require_observation_for_reconciliation || !observations.is_empty())
     }
 
     fn is_cancelled(&self) -> bool {
@@ -336,6 +338,70 @@ fn unreconciled_resume_rejects_a_pending_action_handoff() {
         construct(runtime),
         Err(FallbackInitializationError::TaskStateNotReconciled)
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_guidance_reconsiders_unexecuted_fallback_proposal() {
+    use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use std::path::PathBuf;
+
+    let workspace = crate::test_support::TempDir::new();
+    std::fs::create_dir(workspace.path().join("nested")).unwrap();
+    std::fs::write(workspace.path().join("nested/AGENTS.md"), "nested workflow").unwrap();
+    let path = PathBuf::from("nested/output.txt");
+    let mut source = construct(FakeRuntime {
+        responses: [
+            FallbackProviderResponse::complete(WorkspaceAction::CreateFile {
+                path: path.clone(),
+                contents: "first proposal".into(),
+            }),
+            FallbackProviderResponse::complete(WorkspaceAction::CreateFile {
+                path: path.clone(),
+                contents: "reviewed proposal".into(),
+            }),
+            FallbackProviderResponse::complete(WorkspaceAction::Complete {
+                result: "done".into(),
+            }),
+        ]
+        .into(),
+        require_observation_for_reconciliation: true,
+        ..FakeRuntime::default()
+    })
+    .unwrap();
+
+    let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
+    let task = session.create_task("write output");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let turn = task.create_turn().unwrap();
+    task.transition_turn(turn, TurnState::Running).unwrap();
+    let result = crate::agent_loop::run_goal_turn_with_budget(
+        &mut session,
+        task_id,
+        turn,
+        "write output",
+        4,
+        &mut source,
+    )
+    .unwrap();
+    assert_eq!(
+        result.stop_reason(),
+        crate::agent_loop::GoalTurnStopReason::Completed
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join(path)).unwrap(),
+        "reviewed proposal"
+    );
+    let calls = &source.runtime().calls;
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].guidance.is_none());
+    assert!(calls[1]
+        .guidance
+        .as_deref()
+        .unwrap()
+        .contains("nested workflow"));
+    assert!(calls[1].observations.is_empty());
 }
 
 #[test]

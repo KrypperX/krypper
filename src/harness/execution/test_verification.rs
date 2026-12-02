@@ -55,7 +55,15 @@ pub(crate) fn task_test_verification(
     let mut workspace_revision = 0_u64;
     let mut requirements = TestVerificationRequirements::default();
     let activity = task.activity_history();
+    let mut restored_through = session.restored_activity_position(task_id);
     for (index, event) in activity.iter().enumerate() {
+        // Restoring proves directory identity, not that the test inputs are unchanged.
+        // Advance the evidence revision at the boundary without clearing failed-filter obligations.
+        if restored_through.is_some_and(|position| event.sequence() > position) {
+            restored_through = None;
+            workspace_revision = workspace_revision.saturating_add(1);
+            passed_after_latest_change = false;
+        }
         match event.summary() {
             TurnActivitySummary::OfflineCargoTestFinished {
                 filter_hash,
@@ -126,6 +134,9 @@ pub(crate) fn task_test_verification(
         }
     }
 
+    if restored_through.is_some() {
+        passed_after_latest_change = false;
+    }
     if current_turn_status == Some(ProcessTestVerificationStatus::Failed) {
         return Some(ProcessTestVerificationStatus::Failed);
     }

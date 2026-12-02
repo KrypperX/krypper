@@ -345,6 +345,12 @@ pub trait BoundedDecisionSource {
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction;
 
+    /// Records that the Harness discarded this exact proposal before dispatch.
+    /// Sources with durable handoff state must acknowledge the discard before a new decision.
+    fn discard_unexecuted_action(&mut self, _action: &WorkspaceAction) -> bool {
+        true
+    }
+
     /// Returns a full content revision precondition for the next selected file mutation.
     /// Sources that do not bind edits to an earlier read keep the default unrestricted behavior.
     fn expected_file_revision(&mut self, _action: &WorkspaceAction) -> Option<String> {
