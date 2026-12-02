@@ -1,0 +1,100 @@
+name: Verify runner recovery
+
+# Only the trusted default-branch workflow handles completed Verify runs.
+on:
+  workflow_run:
+    workflows: [Verify]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+
+concurrency:
+  group: verify-recovery-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    # One automatic retry per run, not an indefinite retry loop. Do not retry
+    # whole-workflow cancellations or pull requests from forks.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retry only an unstarted macOS job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No checkout, artifacts, or execution of PR-provided code with write access.
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+          if ! jq -e --arg repo "$GH_REPO" '
+            .path == ".github/workflows/verify.yml" and
+            .head_repository.full_name == $repo and
+            .status == "completed" and .conclusion == "failure" and
+            .run_attempt == 1
+          ' <<< "$run" >/dev/null; then
+            echo "Run no longer eligible for recovery."
+            exit 0
+          fi
+
+          head=$(jq -er '.head_sha' <<< "$run")
+          event=$(jq -er '.event' <<< "$run")
+          # Do not resurrect superseded commits, merged/closed PRs or fork runs.
+          case "$event" in
+            push)
+              [[ $(jq -r '.head_branch' <<< "$run") == main ]] || exit 0
+              current=$(gh api "repos/$GH_REPO/branches/main" --jq '.commit.sha')
+              [[ "$current" == "$head" ]] || exit 0
+              ;;
+            pull_request)
+              pr=$(jq -r 'if (.pull_requests | length) == 1 then .pull_requests[0].number else empty end' <<< "$run")
+              [[ "$pr" =~ ^[0-9]+$ ]] || exit 0
+              current=$(gh api "repos/$GH_REPO/pulls/$pr")
+              if ! jq -e --arg repo "$GH_REPO" --arg head "$head" '
+                .state == "open" and .base.ref == "main" and
+                .head.repo.full_name == $repo and .head.sha == $head
+              ' <<< "$current" >/dev/null; then
+                exit 0
+              fi
+              ;;
+            *) exit 0 ;;
+          esac
+
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100")
+          job=$(jq -r '
+            def one($name; $result):
+              [.jobs[] | select(.name == $name and .status == "completed" and .conclusion == $result)] | length == 1;
+            if .total_count == 4 and (.jobs | length) == 4 and
+               one("verify-platforms (ubuntu-latest, true)"; "success") and
+               one("verify-platforms (windows-latest, false)"; "success") and
+               one("verify"; "failure")
+            then
+              [.jobs[] | select(
+                (.name == "verify-platforms (macos-15, false)" or
+                 .name == "verify-platforms (macos-latest, false)") and
+                .status == "completed" and .conclusion == "cancelled" and
+                ((.steps // []) | length) == 0
+              ) | .id] | if length == 1 then .[0] else empty end
+            else empty end
+          ' <<< "$jobs")
+
+          if [[ ! "$job" =~ ^[0-9]+$ ]]; then
+            echo "No isolated, unstarted macOS cancellation; leaving the original result unchanged."
+            exit 0
+          fi
+          # Recheck attempt before mutation; a manual rerun may have begun.
+          if ! gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq '[.status, .conclusion, .run_attempt] | @tsv' | grep -Fxq $'completed\tfailure\t1'; then
+            exit 0
+          fi
+          gh api --method POST "repos/$GH_REPO/actions/jobs/$job/rerun"
+          echo "Requested one targeted macOS rerun; the original verify gate still requires actual success."
