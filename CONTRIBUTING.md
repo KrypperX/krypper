@@ -43,6 +43,12 @@ which fixtures actually ran. Do not treat ignored tests or a local mock as
 host-containment evidence. Live provider checks require explicit credentials;
 never put those credentials or private request content in a pull request.
 
+## CI queue and recovery
+
+Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
+
+Each workflow cancels superseded runs only within the same pull request. Main pushes, scheduled runs and manual runs retain independent evidence. A queued job with no setup steps has not demonstrated a code or test failure. Inspect the job status and logs before retrying; if GitHub reports cancellation or a runner provisioning failure, rerun only the affected job and its dependent gate on the same revision once, then reassess. Do not repeatedly retry an unchanged failing test or count missing, cancelled, or skipped platform verification as a pass. Persistent runner allocation problems should be investigated via GitHub Actions status/support rather than weakening required checks.
+
 ## Pull requests
 
 Independent review follows the [code review guidelines](AGENTS.md#code-review-guidelines). These guidelines do not replace required CI or repository protections.
