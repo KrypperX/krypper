@@ -361,7 +361,13 @@ pub(super) fn sandbox(
             environment_args.extend(["--setenv", name, value]);
         }
     }
-    let pwd = working_directory.trim_end_matches('/');
+    // Bubblewrap enters the empty tmpfs. Only the trusted runner enters the nested copy and
+    // sets the payload PWD after it can pin that directory.
+    let pwd = if bounded_copy {
+        WORKSPACE_MOUNT.1
+    } else {
+        working_directory.trim_end_matches('/')
+    };
     environment_args.extend(["--setenv", "PWD", pwd]);
     push_control_args(
         &mut command,
@@ -835,7 +841,7 @@ mod tests {
         ]);
         let tmpfs = find(&["--size", "268435456", "--tmpfs", "/workspace"]);
         let chdir = find(&["--chdir", "/workspace"]);
-        let pwd = find(&["--setenv", "PWD", "/workspace/nested/project"]);
+        let pwd = find(&["--setenv", "PWD", "/workspace"]);
         let runner_pos = find(&[
             "--",
             crate::runner_contract::RUNNER_MOUNT_PATH,

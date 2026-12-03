@@ -424,9 +424,8 @@ fn current_network_namespace_identity() -> Option<String> {
 /// Confirm the fixed payload tail and the payload cwd/environment encoded in the Sandbox command.
 /// The helper's other arguments remain owned by the closed Sandbox implementation.
 pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessIntent) -> bool {
-    // Do not let a known intent fall through to the legacy mount verifier.
-    if intent.facts.requirements.workspace() != WorkspaceRequirement::ReadOnly {
-        return false;
+    if intent.facts.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+        return bounded_workspace_command_matches_intent(command, intent);
     }
     let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
     let read_only_exec =
@@ -557,6 +556,143 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
             .iter()
             .zip(expected_tail.iter())
             .all(|(actual, expected)| *actual == OsStr::new(expected))
+}
+
+/// Check the complete bounded-copy launcher shape. Unlike the older read-only checks, this
+/// profile adds a writable mount: do not accept unrecognized mount options or an extra overlay,
+/// even if the command also happens to contain the required read-only bind and tmpfs.
+fn bounded_workspace_command_matches_intent(command: &Command, intent: &ProcessIntent) -> bool {
+    use krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+    if command.get_program() != OsStr::new("/usr/bin/bwrap")
+        || command.get_current_dir().is_some()
+        || intent.operation != BOUNDED_COPY_EXEC_PROFILE_ID
+        || intent.facts.profile_id != BOUNDED_COPY_EXEC_PROFILE_ID
+        || intent.digest().is_err()
+    {
+        return false;
+    }
+    let status = STATUS_FD.to_string();
+    let ack = ACK_FD.to_string();
+    let fixed = bounded_workspace_launch_prefix();
+    let launcher_matches =
+        fixed
+            .iter()
+            .map(OsStr::new)
+            .chain(intent.facts.environment.iter().flat_map(|(name, value)| {
+                [
+                    OsStr::new("--setenv"),
+                    OsStr::new(name),
+                    OsStr::new(if name == "PWD" {
+                        WORKSPACE_MOUNT.1
+                    } else {
+                        value
+                    }),
+                ]
+            }));
+    let runner = [
+        "--remount-ro",
+        "/",
+        "--",
+        RUNNER_MOUNT_PATH,
+        "--krypper-landlock-runner-v1",
+        "--status-fd",
+        &status,
+        "--ack-fd",
+        &ack,
+        "--required",
+        "--profile",
+        BOUNDED_COPY_EXEC_PROFILE_ID,
+        "--cwd",
+        &intent.facts.working_directory,
+        "--",
+        &intent.facts.executable,
+    ];
+    command.get_args().eq(launcher_matches
+        .chain(runner.into_iter().map(OsStr::new))
+        .chain(intent.facts.arguments.iter().map(OsStr::new)))
+}
+
+fn bounded_workspace_launch_prefix() -> Vec<String> {
+    use krypper_sandbox::runner_contract::{
+        BOUNDED_COPY_SOURCE_MOUNT, OFFLINE_CARGO_HOME, OFFLINE_CARGO_REGISTRY,
+        OFFLINE_CARGO_TARGET_DIR, OFFLINE_CARGO_TMPDIR, REGISTRY_MOUNT, RUNNER_MOUNT,
+        TOOLCHAIN_MOUNT, WORKSPACE_TMPFS_BYTES,
+    };
+    // The effect gate independently recognizes only this fixed order from Sandbox. Never
+    // broaden this to an arbitrary set of otherwise syntactically valid Bubblewrap flags.
+    [
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-net",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup",
+        "--disable-userns",
+        "--assert-userns-disabled",
+        "--die-with-parent",
+        "--new-session",
+        "--seccomp",
+        "203",
+        "--cap-drop",
+        "ALL",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--symlink",
+        "usr/bin",
+        "/bin",
+        "--ro-bind",
+        "/lib",
+        "/lib",
+        "--ro-bind",
+        "/lib64",
+        "/lib64",
+        "--ro-bind-fd",
+        &BOUNDED_COPY_SOURCE_MOUNT.0.to_string(),
+        BOUNDED_COPY_SOURCE_MOUNT.1,
+        "--size",
+        &WORKSPACE_TMPFS_BYTES.to_string(),
+        "--tmpfs",
+        WORKSPACE_MOUNT.1,
+        "--ro-bind-fd",
+        &TOOLCHAIN_MOUNT.0.to_string(),
+        TOOLCHAIN_MOUNT.1,
+        "--size",
+        "16777216",
+        "--tmpfs",
+        "/cargo",
+        "--ro-bind-fd",
+        &REGISTRY_MOUNT.0.to_string(),
+        REGISTRY_MOUNT.1,
+        "--proc",
+        "/proc",
+        "--remount-ro",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--size",
+        "1073741824",
+        "--tmpfs",
+        "/tmp",
+        "--dir",
+        OFFLINE_CARGO_HOME,
+        "--dir",
+        OFFLINE_CARGO_TARGET_DIR,
+        "--dir",
+        OFFLINE_CARGO_TMPDIR,
+        "--symlink",
+        REGISTRY_MOUNT.1,
+        OFFLINE_CARGO_REGISTRY,
+        "--chdir",
+        WORKSPACE_MOUNT.1,
+        "--ro-bind-fd",
+        &RUNNER_MOUNT.0.to_string(),
+        RUNNER_MOUNT.1,
+        "--clearenv",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 fn mode_tag(mode: GrantMode) -> u8 {
@@ -1088,6 +1224,82 @@ mod tests {
         assert!(matches!(result, Err(ProcessStartError::Denied)));
         assert_eq!(spawned.load(Ordering::SeqCst), 0);
         assert!(!state.current.as_ref().unwrap().consumed);
+    }
+
+    #[test]
+    fn bounded_workspace_mount_and_runner_shape_is_exact() {
+        use krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+
+        let (_, read_only) = read_only_intent(NetworkRequirement::DenyAll);
+        let mut bounded = read_only.clone();
+        bounded.operation = BOUNDED_COPY_EXEC_PROFILE_ID.into();
+        bounded.facts.profile_id = BOUNDED_COPY_EXEC_PROFILE_ID.into();
+        bounded.facts.requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Cargo,
+            bounded.facts.arguments.clone(),
+            "nested/project",
+        )
+        .unwrap();
+        bounded.facts.working_directory = "nested/project".into();
+        for (name, value) in &mut bounded.facts.environment {
+            if name == "PWD" {
+                *value = "/workspace/nested/project".into();
+            }
+        }
+        let mut args = super::bounded_workspace_launch_prefix();
+        for (name, value) in &bounded.facts.environment {
+            let value = if name == "PWD" { "/workspace" } else { value };
+            args.extend(["--setenv".into(), name.clone(), value.into()]);
+        }
+        args.extend(
+            [
+                "--remount-ro",
+                "/",
+                "--",
+                RUNNER_MOUNT_PATH,
+                "--krypper-landlock-runner-v1",
+                "--status-fd",
+                &STATUS_FD.to_string(),
+                "--ack-fd",
+                &ACK_FD.to_string(),
+                "--required",
+                "--profile",
+                BOUNDED_COPY_EXEC_PROFILE_ID,
+                "--cwd",
+                "nested/project",
+                "--",
+                "/toolchain/bin/cargo",
+                "check",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        let verify = |args: &[String], intent| {
+            let mut command = Command::new("/usr/bin/bwrap");
+            command.args(args);
+            launch_command_matches_intent(&command, intent)
+        };
+        assert!(verify(&args, &bounded));
+        assert!(!verify(&args, &read_only));
+        for (original, replacement) in [
+            ("268435456", "536870912"),
+            ("--ro-bind-fd", "--bind-fd"),
+            ("/run/krypper-workspace-source", "/workspace"),
+            ("--required", "--optional"),
+            ("--remount-ro", "--remount-rw"),
+        ] {
+            let mut changed = args.clone();
+            let position = changed.iter().position(|arg| arg == original).unwrap();
+            changed[position] = replacement.into();
+            assert!(!verify(&changed, &bounded), "{original} changed");
+        }
+        let mut mismatched_pwd = args.clone();
+        let pwd = args.iter().position(|arg| arg == "PWD").unwrap();
+        mismatched_pwd[pwd + 1] = "/workspace/nested/project".into();
+        assert!(!verify(&mismatched_pwd, &bounded));
+        let mut added = args.clone();
+        added.insert(0, "--tmpfs".into());
+        assert!(!verify(&added, &bounded));
     }
 
     #[test]

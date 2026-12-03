@@ -50,7 +50,10 @@ mod linux {
             eprintln!("sandbox runner invocation validation failed before payload");
             return report_failure(libc::EINVAL);
         };
-        if !valid_execution_context(&invocation) {
+        let Some((setup_cwd, payload_cwd)) = expected_working_directories(&invocation) else {
+            return report_failure(libc::EINVAL);
+        };
+        if !valid_execution_context(&setup_cwd) {
             return report_failure(libc::EPERM);
         }
         if let Some(parent) = invocation.parent_netns {
@@ -146,6 +149,9 @@ mod linux {
 
         let mut payload = Command::new(invocation.executable);
         payload.args(&invocation.payload_arguments);
+        if bounded_copy {
+            payload.env("PWD", payload_cwd);
+        }
         if let RunnerStatus::ManagedConnectApplied { proxy_port, .. } = status {
             let proxy = format!("http://127.0.0.1:{proxy_port}");
             for name in [
@@ -291,12 +297,9 @@ mod linux {
         Some((setup_cwd, payload_cwd))
     }
 
-    fn valid_execution_context(invocation: &Invocation) -> bool {
-        let Some((setup_cwd, expected_pwd)) = expected_working_directories(invocation) else {
-            return false;
-        };
+    fn valid_execution_context(setup_cwd: &str) -> bool {
         if std::env::current_exe().ok().as_deref() != Some(Path::new(RUNNER_MOUNT_PATH))
-            || std::env::current_dir().ok().as_deref() != Some(Path::new(&setup_cwd))
+            || std::env::current_dir().ok().as_deref() != Some(Path::new(setup_cwd))
         {
             return false;
         }
@@ -312,7 +315,7 @@ mod linux {
                 (
                     (*name).to_owned(),
                     if *name == "PWD" {
-                        expected_pwd.to_owned()
+                        setup_cwd.to_owned()
                     } else {
                         (*value).to_owned()
                     },
