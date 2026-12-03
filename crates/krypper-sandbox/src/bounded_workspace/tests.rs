@@ -39,7 +39,7 @@ impl Drop for Fixture {
 fn bounded_copy_rejects_a_destination_that_is_not_tmpfs() {
     let f = Fixture::new();
     let lower = File::open(&f.lower).unwrap();
-    let workspace = File::open(&f.upper).unwrap();
+    let workspace = File::open("/proc/self").unwrap();
 
     let error = copy_bounded_workspace(&lower, &workspace, ".").unwrap_err();
 

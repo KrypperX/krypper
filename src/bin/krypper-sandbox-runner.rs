@@ -160,42 +160,57 @@ mod linux {
             );
             return 125;
         };
-        if !runner_setup_allows_payload(status, invocation.requirement) {
-            let _ = write_status(&mut status_pipe, status);
-            return 125;
-        }
-        if write_status(&mut status_pipe, status).is_err() {
-            return 125;
-        }
-        let mut ack = [0u8; ACK_FRAME.len()];
-        if acknowledgement.read_exact(&mut ack).is_err() || &ack != ACK_FRAME {
-            return 125;
-        }
-        drop(status_pipe);
-        drop(acknowledgement);
-
-        let mut payload = Command::new(invocation.executable);
-        payload.args(&invocation.payload_arguments);
-        if bounded_copy {
-            payload.env("PWD", payload_cwd);
-        }
-        if let RunnerStatus::ManagedConnectApplied { proxy_port, .. } = status {
-            let proxy = format!("http://127.0.0.1:{proxy_port}");
-            for name in [
-                "HTTP_PROXY",
-                "http_proxy",
-                "HTTPS_PROXY",
-                "https_proxy",
-                "ALL_PROXY",
-                "all_proxy",
-            ] {
-                payload.env(name, &proxy);
+        let mut status_pipe = Some(status_pipe);
+        let mut acknowledgement = Some(acknowledgement);
+        match run_after_runner_setup(status, invocation.requirement, || {
+            let Some(mut status_pipe) = status_pipe.take() else {
+                return 125;
+            };
+            let Some(mut acknowledgement) = acknowledgement.take() else {
+                return 125;
+            };
+            if write_status(&mut status_pipe, status).is_err() {
+                return 125;
             }
-            payload.env("NO_PROXY", "").env("no_proxy", "");
+            let mut ack = [0u8; ACK_FRAME.len()];
+            if acknowledgement.read_exact(&mut ack).is_err() || &ack != ACK_FRAME {
+                return 125;
+            }
+            drop(status_pipe);
+            drop(acknowledgement);
+
+            let mut payload = Command::new(invocation.executable);
+            payload.args(&invocation.payload_arguments);
+            if bounded_copy {
+                payload.env("PWD", payload_cwd);
+            }
+            if let RunnerStatus::ManagedConnectApplied { proxy_port, .. } = status {
+                let proxy = format!("http://127.0.0.1:{proxy_port}");
+                for name in [
+                    "HTTP_PROXY",
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "https_proxy",
+                    "ALL_PROXY",
+                    "all_proxy",
+                ] {
+                    payload.env(name, &proxy);
+                }
+                payload.env("NO_PROXY", "").env("no_proxy", "");
+            }
+            let error = payload.exec();
+            eprintln!("offline process exec failed: {error}");
+            126
+        }) {
+            Ok(result) => result,
+            Err(status) => {
+                let Some(mut status_pipe) = status_pipe else {
+                    return 126;
+                };
+                let _ = write_status(&mut status_pipe, status);
+                125
+            }
         }
-        let error = payload.exec();
-        eprintln!("offline process exec failed: {error}");
-        126
     }
 
     fn runner_status_after_landlock_setup(
@@ -221,6 +236,18 @@ mod linux {
             RunnerStatus::Applied { .. }
             | RunnerStatus::BoundedWorkspaceApplied { .. }
             | RunnerStatus::ManagedConnectApplied { .. } => true,
+        }
+    }
+
+    fn run_after_runner_setup<T>(
+        status: RunnerStatus,
+        requirement: Requirement,
+        payload: impl FnOnce() -> T,
+    ) -> Result<T, RunnerStatus> {
+        if runner_setup_allows_payload(status, requirement) {
+            Ok(payload())
+        } else {
+            Err(status)
         }
     }
 
@@ -482,7 +509,7 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::{
-            parse_invocation, runner_setup_allows_payload, runner_status_after_landlock_setup,
+            parse_invocation, run_after_runner_setup, runner_status_after_landlock_setup,
             Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD,
         };
         use krypper_sandbox::runner_contract::RUNNER_MOUNT_PATH;
@@ -523,11 +550,12 @@ mod linux {
             );
 
             assert!(matches!(status, RunnerStatus::Failed { .. }));
-            assert!(!runner_setup_allows_payload(status, Requirement::Required));
-            if runner_setup_allows_payload(status, Requirement::Required) {
+            let outcome = run_after_runner_setup(status, Requirement::Required, || {
                 payload_started.set(true);
-            }
+                0
+            });
 
+            assert_eq!(outcome, Err(status));
             assert!(!payload_started.get());
         }
 
@@ -538,8 +566,14 @@ mod linux {
                 true,
             );
 
-            assert!(!runner_setup_allows_payload(status, Requirement::Required));
-            assert!(runner_setup_allows_payload(status, Requirement::Optional));
+            assert_eq!(
+                run_after_runner_setup(status, Requirement::Required, || true),
+                Err(status)
+            );
+            assert_eq!(
+                run_after_runner_setup(status, Requirement::Optional, || true),
+                Ok(true)
+            );
         }
 
         #[test]
