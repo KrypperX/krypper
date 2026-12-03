@@ -4,8 +4,8 @@ use crate::host::effective_uid;
 use crate::{
     runner_contract::RUNNER_MOUNT_PATH,
     runner_protocol::{ACK_FD, STATUS_FD},
-    LandlockRequirement, SandboxBackend, SandboxExecutionBackend, SandboxIsolationEvidence,
-    SandboxRunRequest, SandboxRunResult, ValidatedExecutionRequirements,
+    LandlockRequirement, ProcessOutputObserver, SandboxBackend, SandboxExecutionBackend,
+    SandboxIsolationEvidence, SandboxRunRequest, SandboxRunResult, ValidatedExecutionRequirements,
 };
 use std::io;
 
@@ -54,14 +54,18 @@ impl SandboxExecutionBackend for Backend {
         }
     }
 
-    fn run(&self, request: SandboxRunRequest) -> SandboxRunResult {
-        run_with_containment(request, effective_uid() != 0)
+    fn run(
+        &self,
+        request: SandboxRunRequest,
+        observer: &mut dyn ProcessOutputObserver,
+    ) -> SandboxRunResult {
+        run_with_containment(request, effective_uid() != 0, observer)
     }
 }
 
 #[cfg(test)]
 fn run_without_containment(request: SandboxRunRequest) -> SandboxRunResult {
-    run_with_containment(request, false)
+    run_with_containment(request, false, &mut crate::DiscardProcessOutputObserver)
 }
 
 fn confirm_setup(
@@ -258,7 +262,7 @@ mod internal_outcome_tests {
 
         let result = {
             let _guard = super::recovery::try_active_lock().unwrap();
-            super::run_with_containment(request, true)
+            super::run_with_containment(request, true, &mut crate::DiscardProcessOutputObserver)
         };
 
         assert_eq!(result.outcome, SandboxOutcome::Denied);

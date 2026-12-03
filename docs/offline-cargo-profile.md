@@ -245,6 +245,35 @@ events, then the observed stop condition (output cap, cancellation, wall or CPU
 budget, exit, or signal). A recovery hold is a non-success state and blocks the
 next run until host cleanup is established.
 
+## Bounded process-output streaming
+
+`TaskSession` provides opt-in observer variants for the fixed Cargo test,
+offline direct-argv, and Full Access host-process profiles. Each invocation
+still performs its existing task, turn, grant, approval, and spawn checks. The
+observer receives raw stdout/stderr chunks of at most 8 KiB, in the order the
+supervisor reads them, with a run ID and a sequence shared by both streams.
+Only bytes retained within that profile's combined output cap are emitted.
+The final `ProcessResult` continues to contain its bounded, separately decoded
+stdout and stderr.
+
+The streaming adapter projects each chunk into a `process_output_delta` event
+with task, turn, item, and run correlation. Its outer stream-envelope sequence
+is independent from the per-run process-output sequence. Delivery is
+synchronous and adds no queue, buffering, retry, or replay. A sink rejection
+stops further delivery, cancels the process, and returns a non-success result
+after the normal cleanup path; the adapter exposes the sink error to its
+caller. A failed sink may have written part of an event, so delivery is not
+atomic. Consumers must handle a possible final partial prefix and must not
+interpret output as instructions or trusted diagnostics.
+Task and turn correlation uses UUIDs; the item ID must be nonempty,
+control-free, and at most 128 bytes. Event metadata therefore has a fixed size
+bound alongside the 8 KiB output chunk cap.
+
+Process output is not added to task history, activity records, or checkpoints.
+The CLI does not opt into these observer methods. Full Access retains its
+existing limitation that cleanup evidence covers the original process group
+and captured pipes, not a descendant that escapes that group.
+
 ## Authorization and dispatch
 
 ```text

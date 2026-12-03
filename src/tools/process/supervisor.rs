@@ -6,9 +6,9 @@ use super::result::ProcessResult;
 use crate::tools::WorkspaceRoot;
 use crate::ProcessExecutionProfile;
 #[cfg(target_os = "linux")]
-use krypper_sandbox::run_process;
+use krypper_sandbox::run_process_with_output_observer;
 use krypper_sandbox::{
-    run_offline_cargo, DirectoryDescriptors, LandlockRequirement, OfflineReadOnlyExecRequest,
+    DirectoryDescriptors, LandlockRequirement, OfflineReadOnlyExecRequest, ProcessOutputObserver,
     RunLimits, SandboxOutcome, SandboxResource, SandboxRunRequest, SandboxRunResult,
     SpawnAuthorizationGate,
 };
@@ -34,12 +34,29 @@ pub(crate) fn run(
     test_filter: Option<&str>,
     spawn_gate: SpawnAuthorizationGate,
 ) -> ProcessResult {
-    run_with_landlock_requirement(
+    run_observed(
+        root,
+        policy,
+        test_filter,
+        spawn_gate,
+        &mut super::discard_process_output,
+    )
+}
+
+pub(crate) fn run_observed(
+    root: &WorkspaceRoot,
+    policy: &OfflineCargoPolicy,
+    test_filter: Option<&str>,
+    spawn_gate: SpawnAuthorizationGate,
+    observer: &mut dyn ProcessOutputObserver,
+) -> ProcessResult {
+    run_with_landlock_requirement_and_observer(
         root,
         policy,
         test_filter,
         spawn_gate,
         LandlockRequirement::Optional,
+        observer,
     )
 }
 
@@ -49,6 +66,22 @@ pub(crate) fn run_read_only_exec(
     policy: &OfflineCargoPolicy,
     request: &OfflineReadOnlyExecRequest,
     spawn_gate: SpawnAuthorizationGate,
+) -> ProcessResult {
+    run_read_only_exec_observed(
+        root,
+        policy,
+        request,
+        spawn_gate,
+        &mut super::discard_process_output,
+    )
+}
+
+pub(crate) fn run_read_only_exec_observed(
+    root: &WorkspaceRoot,
+    policy: &OfflineCargoPolicy,
+    request: &OfflineReadOnlyExecRequest,
+    spawn_gate: SpawnAuthorizationGate,
+    observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
     #[cfg(target_os = "linux")]
     {
@@ -97,11 +130,12 @@ pub(crate) fn run_read_only_exec(
             limits,
             directories,
             spawn_gate,
+            observer,
         )
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (root, policy, request, spawn_gate);
+        let _ = (root, policy, request, spawn_gate, observer);
         ProcessResult::empty_read_only_exec_for_network(
             ProcessOutcome::SandboxUnavailable,
             request.network(),
@@ -115,6 +149,24 @@ fn run_with_landlock_requirement(
     test_filter: Option<&str>,
     spawn_gate: SpawnAuthorizationGate,
     landlock_requirement: LandlockRequirement,
+) -> ProcessResult {
+    run_with_landlock_requirement_and_observer(
+        root,
+        policy,
+        test_filter,
+        spawn_gate,
+        landlock_requirement,
+        &mut super::discard_process_output,
+    )
+}
+
+fn run_with_landlock_requirement_and_observer(
+    root: &WorkspaceRoot,
+    policy: &OfflineCargoPolicy,
+    test_filter: Option<&str>,
+    spawn_gate: SpawnAuthorizationGate,
+    landlock_requirement: LandlockRequirement,
+    observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
     #[cfg(target_os = "linux")]
     {
@@ -134,6 +186,7 @@ fn run_with_landlock_requirement(
                 landlock_requirement,
             },
             spawn_gate,
+            observer,
         )
     }
     #[cfg(not(target_os = "linux"))]
@@ -150,6 +203,7 @@ fn run_with_landlock_requirement(
             None,
             spawn_gate,
             landlock_requirement,
+            observer,
         )
     }
 }
@@ -187,6 +241,7 @@ pub(crate) fn run_with_bounds(
             landlock_requirement: LandlockRequirement::Optional,
         },
         spawn_gate,
+        &mut super::discard_process_output,
     )
 }
 
@@ -197,6 +252,7 @@ fn run_with_bounds_and_options(
     test_filter: Option<&str>,
     options: RunOptions,
     spawn_gate: SpawnAuthorizationGate,
+    observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
     let RunOptions {
         wall,
@@ -283,6 +339,7 @@ fn run_with_bounds_and_options(
         directories,
         spawn_gate,
         landlock_requirement,
+        observer,
     )
 }
 
@@ -323,6 +380,7 @@ fn execute(
     directories: Option<DirectoryDescriptors>,
     spawn_gate: SpawnAuthorizationGate,
     landlock_requirement: LandlockRequirement,
+    observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
     if validate_test_filter(test_filter).is_err() {
         return ProcessResult::invalid_test_filter();
@@ -342,7 +400,7 @@ fn execute(
     .with_landlock_requirement(landlock_requirement)
     .with_spawn_gate(spawn_gate);
     from_runner(
-        run_offline_cargo(request),
+        run_process_with_output_observer(request, observer),
         test_filter,
         ProcessExecutionProfile::OfflineCargoTest,
     )
@@ -356,6 +414,7 @@ fn execute_read_only_exec(
     limits: RunLimits,
     directories: DirectoryDescriptors,
     spawn_gate: SpawnAuthorizationGate,
+    observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
     let process_profile =
         crate::contracts::process_execution::read_only_profile_for_network(request.network());
@@ -369,7 +428,11 @@ fn execute_read_only_exec(
     )
     .with_landlock_requirement(LandlockRequirement::Required)
     .with_spawn_gate(spawn_gate);
-    from_runner(run_process(request), None, process_profile)
+    from_runner(
+        krypper_sandbox::run_process_with_output_observer(request, observer),
+        None,
+        process_profile,
+    )
 }
 
 #[cfg(target_os = "linux")]

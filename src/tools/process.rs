@@ -18,8 +18,9 @@ mod host_fixtures;
 mod tests;
 
 // Keep the historical module paths available to internal callers.
-pub(crate) use self::host::run as run_host_process;
 pub use self::host::HostProcessRequest;
+#[allow(dead_code, unused_imports)]
+pub(crate) use self::host::{run as run_host_process, run_observed as run_host_process_observed};
 pub(crate) use self::host::{
     MAX_HOST_EXEC_ARGUMENTS, MAX_HOST_EXEC_ARGUMENT_BYTES, MAX_HOST_EXEC_TEXT_BYTES,
 };
@@ -29,8 +30,20 @@ pub(crate) use self::policy::{validate_test_filter, ProcessPolicyFacts, MAX_TEST
 pub use self::policy::{OfflineCargoPolicy, OfflineCargoPolicyError};
 #[allow(unused_imports)]
 pub use self::result::ProcessResult;
-pub(crate) use self::supervisor::{run, run_read_only_exec};
+#[allow(dead_code, unused_imports)]
+pub(crate) use self::supervisor::{
+    run, run_observed, run_read_only_exec, run_read_only_exec_observed,
+};
 pub use krypper_sandbox::{OfflineReadOnlyExecRequest, SandboxExecutable};
+
+pub(crate) fn discard_process_output(
+    _run_id: uuid::Uuid,
+    _sequence: u64,
+    _stream: krypper_sandbox::ProcessOutputStream,
+    _bytes: &[u8],
+) -> std::ops::ControlFlow<()> {
+    std::ops::ControlFlow::Continue(())
+}
 
 /// Check whether two paths overlap directly or through a Linux bind-mount alias.
 ///

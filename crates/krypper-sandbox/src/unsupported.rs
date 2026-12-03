@@ -1,6 +1,6 @@
 use crate::{
-    SandboxBackend, SandboxControl, SandboxExecutionBackend, SandboxIsolationEvidence,
-    SandboxOutcome, SandboxRunRequest, SandboxRunResult,
+    ProcessOutputObserver, SandboxBackend, SandboxControl, SandboxExecutionBackend,
+    SandboxIsolationEvidence, SandboxOutcome, SandboxRunRequest, SandboxRunResult,
 };
 
 struct Backend;
@@ -19,7 +19,11 @@ impl SandboxExecutionBackend for Backend {
         false
     }
 
-    fn run(&self, request: SandboxRunRequest) -> SandboxRunResult {
+    fn run(
+        &self,
+        request: SandboxRunRequest,
+        _observer: &mut dyn ProcessOutputObserver,
+    ) -> SandboxRunResult {
         run_unsupported(request)
     }
 }

@@ -7,8 +7,9 @@ use super::recovery::{
 };
 use crate::seccomp::compile_filter_for;
 use crate::{
-    validate_test_filter, LandlockRequirement, RunLimits, SandboxBackend, SandboxIsolationEvidence,
-    SandboxOutcome, SandboxRunRequest, SandboxRunResult, SandboxRunnerPin,
+    validate_test_filter, LandlockRequirement, ProcessOutputObserver, RunLimits, SandboxBackend,
+    SandboxIsolationEvidence, SandboxOutcome, SandboxRunRequest, SandboxRunResult,
+    SandboxRunnerPin,
 };
 use std::io;
 use std::sync::atomic::Ordering;
@@ -17,6 +18,7 @@ use std::time::Instant;
 pub(super) fn run_with_containment(
     request: SandboxRunRequest,
     contained: bool,
+    observer: &mut dyn ProcessOutputObserver,
 ) -> SandboxRunResult {
     let prepared = match PreparedRun::prepare(request, contained) {
         Ok(prepared) => prepared,
@@ -26,7 +28,7 @@ pub(super) fn run_with_containment(
         Ok(active) => active,
         Err(result) => return *result,
     };
-    active.run()
+    active.run(observer)
 }
 
 struct PreparedRun {
@@ -230,8 +232,8 @@ impl ActiveRun {
         })
     }
 
-    fn run(mut self) -> SandboxRunResult {
-        let execution = launch::execute_payload(&mut self);
+    fn run(mut self, observer: &mut dyn ProcessOutputObserver) -> SandboxRunResult {
+        let execution = launch::execute_payload(&mut self, observer);
         self.finish(execution)
     }
 
