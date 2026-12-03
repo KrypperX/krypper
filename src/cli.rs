@@ -21,6 +21,7 @@ mod setup;
 mod setup_probe;
 mod task;
 mod task_args;
+mod task_history;
 mod task_routing_state;
 use self::help::{
     contains_help_before_terminator, starts_with_option, unrecognized_arguments, usage_error,
@@ -78,6 +79,7 @@ fn run_with(
         "list" => run_list(arguments, output, error),
         "write" => run_write(arguments, input, output, error),
         "task" => run_task(arguments, input, output, error),
+        "task-history" => task_history::run(arguments, output, error),
         "models" => models::run(arguments, output, error),
         "context" => context::run(arguments, output, error),
         "setup" => setup::run(arguments, input, output, error),
@@ -90,7 +92,7 @@ fn run_with(
             error,
             None,
             &format!(
-                "invalid choice: '{command_name}' (choose from 'show', 'list', 'write', 'task', 'models', 'context', 'setup')"
+                "invalid choice: '{command_name}' (choose from 'show', 'list', 'write', 'task', 'task-history', 'models', 'context', 'setup')"
             ),
         ),
     }
