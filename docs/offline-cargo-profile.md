@@ -49,6 +49,37 @@ descriptors. No host path or environment value is accepted in the request.
 The optional test filter remains a separate, validated literal argument after
 Cargo's fixed `--` separator.
 
+## Draft disposable bounded-workspace profile
+
+The draft `offline_bounded_workspace_exec` contract has a distinct request,
+Harness action and exact one-shot TaskSession grant. It is not in the provider
+tool registry, is not advertised to models, and is unavailable in default CLI
+runs. The ignored host fixture exercises that action through Harness. The
+request accepts only host-pinned `cargo` or `rustc`, direct argv and a normalized
+workspace-relative working directory; it does not accept shell text, paths,
+environment, network, sandbox options or resource limits. Its digest includes
+the workspace mode, so a read-only grant cannot authorize it and the one-shot
+cannot be replayed.
+
+Before acknowledging runner setup or launching the payload, the trusted runner
+copies the captured read-only workspace into a fresh 256 MiB tmpfs. The copy
+rejects files larger than 32 MiB, total copied data above 128 MiB, more than
+8,192 entries or depth above 32. It preserves symlinks as link entries,
+rejects special files and checks pinned source identities and metadata while
+copying. The requested cwd must resolve through real directories inside the
+completed copy. The runner then requires Landlock: writes are allowed in the
+copy and fixed scratch roots while the lower source mount is denied.
+Workspace changes are disposable when the sandbox exits; this profile does
+not promote changes to the host workspace.
+
+The host-only fixture is gated behind the `bounded-workspace-host-fixture`
+feature and requires `KRYPPER_REAL_SANDBOX=1` plus
+`KRYPPER_REAL_BOUNDED_WORKSPACE=1`. The bounded runner path remains disabled in
+default builds. Generic CI checks request, authorization, launch construction
+and fail-closed paths, but does not prove host mount or Landlock behavior. A
+successful fixture is required before a separate change could enable or
+advertise the profile.
+
 ## Network policy categories
 
 The execution contract keeps its network policy separate from filesystem resource access and the

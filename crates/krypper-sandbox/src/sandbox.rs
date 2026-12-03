@@ -51,10 +51,11 @@ pub(super) fn sandbox(
         network_handoff,
     } = launch;
     let bounded_copy = requirements.workspace() == WorkspaceRequirement::BoundedCopyV1;
-    if bounded_copy && (runner.is_none() || handshake.is_none() || network_handoff.is_some()) {
+    // The setup probe shares this builder and intentionally has no runner handshake.
+    if bounded_copy && (runner.is_none() || network_handoff.is_some()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "bounded workspace requires the pinned offline runner and handshake",
+            "bounded workspace requires the pinned offline runner and no network handoff",
         ));
     }
     if handshake.is_some() && runner.is_none() {
@@ -803,13 +804,15 @@ mod tests {
             &mut evidence
         )
         .is_err());
-        assert!(sandbox(
+        let probe = sandbox(
             &directories,
             &requirements,
             launch(Some(&runner), None),
-            &mut evidence
+            &mut evidence,
         )
-        .is_err());
+        .expect("the setup probe uses the pinned runner without launching it");
+        assert_eq!(probe.get_program(), "/usr/bin/bwrap");
+        drop(probe);
         let mut command = sandbox(
             &directories,
             &requirements,

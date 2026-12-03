@@ -129,6 +129,8 @@ fn real_bounded_workspace_writes_are_disposable_and_setup_fails_closed() {
     for attempt in 1..=2 {
         let result = run_fixture(root.path(), &host);
         assert!(result.succeeded(), "run {attempt}: {result:?}");
+        assert!(result.cleanup_confirmed, "run {attempt}: {result:?}");
+        assert!(!result.recovery_hold, "run {attempt}: {result:?}");
         assert!(result
             .stdout
             .contains("bounded workspace fixture payload completed"));
@@ -164,6 +166,11 @@ fn real_bounded_workspace_writes_are_disposable_and_setup_fails_closed() {
         "{denied:?}"
     );
     assert!(denied.cleanup_confirmed, "{denied:?}");
+    assert!(!denied.recovery_hold, "{denied:?}");
+    assert!(denied
+        .diagnostic
+        .as_deref()
+        .is_some_and(|diagnostic| { diagnostic.contains("before payload execution") }));
     assert!(!denied
         .stdout
         .contains("bounded workspace fixture payload completed"));
@@ -182,6 +189,7 @@ fn real_bounded_workspace_writes_are_disposable_and_setup_fails_closed() {
         "{denied:?}"
     );
     assert!(denied.cleanup_confirmed, "{denied:?}");
+    assert!(!denied.recovery_hold, "{denied:?}");
     assert!(!denied
         .stdout
         .contains("bounded workspace fixture payload completed"));
