@@ -120,10 +120,10 @@ impl SseDecoder {
 /// cannot interrupt a callback blocked on downstream delivery.
 /// `max_stream_bytes` limits both an individual frame and the complete
 /// response body. At most 65,536 complete frames, including empty and heartbeat
-/// frames, are accepted. The callback's error stops consumption
-/// (for cancellation, sink backpressure, or a disconnected consumer). Callers
-/// must validate provider-specific event payloads before using them for model
-/// decisions.
+/// frames, are accepted. A callback error stops consumption, including when
+/// downstream delivery fails or the consumer disconnects; a slow callback
+/// that succeeds only delays later parsing and reads. Callers must validate
+/// provider-specific event payloads before using them for model decisions.
 pub fn consume_sse<R, F, E>(
     reader: &mut R,
     max_stream_bytes: usize,
