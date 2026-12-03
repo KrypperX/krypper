@@ -16,17 +16,20 @@ pub use crate::brain::provider_streaming::{
     ResponsesFinalActions,
 };
 pub use crate::contracts::sse::{consume_sse, SseDecodeError, SseDecoder, SseFrame, SseReadError};
+pub use crate::task_lifecycle::TaskActivityKind;
 pub use emitter::{
     EmitError, EventSink, ProcessOutputEventObserver, StreamEmitter,
     MAX_PROCESS_OUTPUT_CORRELATION_ID_BYTES,
 };
 pub use events::{
     ItemKind, ProcessOutputStream, StreamEnvelope, StreamEvent, TaskInvocationOutcome,
+    TaskLifecycleTransition,
 };
 pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub(crate) use projection::project_task_outcome;
 pub use projection::{
-    emit_activity_positions, emit_changed_activity_positions, snapshot_positions, ActivityPosition,
+    emit_activity_positions, emit_changed_activity_positions, emit_task_history_page,
+    snapshot_positions, ActivityPosition,
 };
 pub use provider::emit_provider_text_delta;
 pub(crate) use replay::read_checkpoint_history_page;

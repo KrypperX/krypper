@@ -1,4 +1,199 @@
 use super::*;
+use crate::task_lifecycle::{
+    TaskState, TurnActivityAction, TurnActivitySummary, TurnOutcome, TurnState,
+};
+use uuid::Uuid;
+
+fn session_with_history_records() -> (crate::task_lifecycle::TaskSession, Uuid, Uuid) {
+    let mut session = crate::task_lifecycle::TaskSession::new();
+    let task_id = session.create_task("PRIVATE_GOAL_SENTINEL").id();
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .transition(TaskState::Running)
+        .unwrap();
+    let turn_id = {
+        let task = session.get_task_mut(task_id).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+        turn_id
+    };
+    session
+        .complete_turn_with_activity(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "PRIVATE_RESULT_SENTINEL".into(),
+            },
+            &[
+                TurnActivitySummary::FileRead { bytes_read: 37 },
+                TurnActivitySummary::ActionFailed {
+                    action: TurnActivityAction::ReadFile,
+                },
+            ],
+        )
+        .unwrap();
+    (session, task_id, turn_id)
+}
+
+struct FailOnSecondRecord {
+    attempts: usize,
+    delivered: Vec<StreamEnvelope>,
+}
+
+impl EventSink for FailOnSecondRecord {
+    type Error = &'static str;
+
+    fn send(&mut self, event: &StreamEnvelope) -> Result<(), Self::Error> {
+        self.attempts += 1;
+        if self.attempts == 2 {
+            return Err("disconnected");
+        }
+        self.delivered.push(event.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn task_history_page_projects_correlated_records_with_separate_positions_and_redacted_payloads() {
+    let (session, task_id, turn_id) = session_with_history_records();
+    let before = session.snapshot();
+    let page = read_task_history_page(&session, task_id, None, 128).unwrap();
+    assert_eq!(page.lifecycle.len(), 4);
+    assert_eq!(page.activity.len(), 2);
+
+    let mut emitter = StreamEmitter::new(RecordingSink::default());
+    emit_task_history_page(&page, &mut emitter).unwrap();
+    let events = emitter.into_inner().0;
+    assert_eq!(events.len(), 6);
+    assert!(events
+        .iter()
+        .enumerate()
+        .all(|(index, event)| event.version == 1 && event.sequence == index as u64 + 1));
+
+    assert_eq!(
+        events[0].event,
+        StreamEvent::TaskLifecycleChanged {
+            task_id: task_id.to_string(),
+            history_position: 1,
+            transition: TaskLifecycleTransition::Task {
+                from: TaskState::Pending,
+                to: TaskState::Running,
+            },
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&events[0]).unwrap(),
+        serde_json::json!({
+            "version": 1,
+            "sequence": 1,
+            "type": "task_lifecycle_changed",
+            "task_id": task_id.to_string(),
+            "history_position": 1,
+            "transition": {"type": "task", "from": "pending", "to": "running"}
+        })
+    );
+    assert_eq!(
+        events[1].event,
+        StreamEvent::TaskLifecycleChanged {
+            task_id: task_id.to_string(),
+            history_position: 2,
+            transition: TaskLifecycleTransition::TurnCreated {
+                turn_id: turn_id.to_string(),
+                state: TurnState::Pending,
+            },
+        }
+    );
+    assert_eq!(
+        events[4].event,
+        StreamEvent::TaskActivityRecorded {
+            task_id: task_id.to_string(),
+            turn_id: turn_id.to_string(),
+            activity_position: 1,
+            kind: TaskActivityKind::FileRead,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&events[4]).unwrap(),
+        serde_json::json!({
+            "version": 1,
+            "sequence": 5,
+            "type": "task_activity_recorded",
+            "task_id": task_id.to_string(),
+            "turn_id": turn_id.to_string(),
+            "activity_position": 1,
+            "kind": "file_read"
+        })
+    );
+    assert_eq!(
+        events[5].event,
+        StreamEvent::TaskActivityRecorded {
+            task_id: task_id.to_string(),
+            turn_id: turn_id.to_string(),
+            activity_position: 2,
+            kind: TaskActivityKind::ActionFailed,
+        }
+    );
+    let json = serde_json::to_string(&events).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<StreamEnvelope>>(&json).unwrap(),
+        events
+    );
+    assert!(!json.contains("PRIVATE_GOAL_SENTINEL"));
+    assert!(!json.contains("PRIVATE_RESULT_SENTINEL"));
+    assert!(!json.contains("bytes_read"));
+    assert_eq!(session.snapshot(), before);
+    assert_eq!(page.next.lifecycle_position(), 4);
+    assert_eq!(page.next.activity_position(), 2);
+}
+
+#[test]
+fn activity_summaries_expose_the_shared_bounded_category_for_stream_and_cli_consumers() {
+    assert_eq!(
+        TurnActivitySummary::FileRead { bytes_read: 37 }
+            .kind()
+            .as_str(),
+        "file_read"
+    );
+    assert_eq!(
+        TurnActivitySummary::ActionFailed {
+            action: TurnActivityAction::ReadFile,
+        }
+        .kind()
+        .as_str(),
+        "action_failed"
+    );
+}
+
+#[test]
+fn partial_task_history_projection_keeps_authoritative_state_and_page_cursor_unchanged() {
+    let (session, task_id, _) = session_with_history_records();
+    let before = session.snapshot();
+    let page = read_task_history_page(&session, task_id, None, 128).unwrap();
+    let next = page.next;
+    let mut emitter = StreamEmitter::new(FailOnSecondRecord {
+        attempts: 0,
+        delivered: Vec::new(),
+    });
+
+    assert_eq!(
+        emit_task_history_page(&page, &mut emitter),
+        Err(EmitError::Sink("disconnected"))
+    );
+    assert_eq!(page.next, next);
+    assert_eq!(emitter.next_sequence(), 2);
+    let sink = emitter.into_inner();
+    assert_eq!(sink.delivered.len(), 1);
+    assert_eq!(sink.delivered[0].sequence, 1);
+    assert!(matches!(
+        sink.delivered[0].event,
+        StreamEvent::TaskLifecycleChanged {
+            history_position: 1,
+            ..
+        }
+    ));
+    assert_eq!(session.snapshot(), before);
+}
 
 #[test]
 fn activity_projection_reuses_snapshot_positions_without_mutating_session() {

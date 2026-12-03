@@ -333,6 +333,18 @@ checkpoint may have the same session and task IDs but can branch, so older
 cursors expire and the client must rebuild its view from a fresh read. This
 is not a wire protocol, durable replay queue, or permission check.
 
+`streaming::emit_task_history_page` projects those existing lifecycle and
+activity records into versioned events. It emits the lifecycle slice before the
+activity slice for deterministic delivery, but that order does not combine the
+two histories. Event sequence numbers record successful delivery order only;
+consumers deduplicate using the task ID and the matching lifecycle or activity
+position. Retain the page cursor only after every event has been accepted. A
+partial sink failure may cause an already delivered prefix to repeat on retry.
+Activity events include task and turn IDs and a bounded action category;
+TaskSession does not retain provider tool-call IDs, so the projection cannot
+correlate those IDs. Event payloads exclude goals, results, paths, prompts,
+provider data, arguments, credentials, and secrets.
+
 ## Migration rules
 
 - Move one boundary per reviewed PR.

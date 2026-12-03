@@ -1,4 +1,5 @@
 use crate::tools::{capture_workspace_root, CliError, FileIdentity, WorkspaceRoot};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard,
 use uuid::Uuid;
 
 /// The lifecycle states supported by a task.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Pending,
     Running,
@@ -156,7 +158,8 @@ impl TaskEvent {
 }
 
 /// The lifecycle states supported by a task turn.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnState {
     Pending,
     Running,
@@ -298,6 +301,81 @@ pub enum TurnActivitySummary {
     Cancelled,
     /// A workspace or unsupported action failed.
     ActionFailed { action: TurnActivityAction },
+}
+
+/// A bounded category shared by read-only activity consumers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskActivityKind {
+    ProcessFinished,
+    OfflineCargoTestFinished,
+    OfflineReadOnlyExecFinished,
+    FileRead,
+    FileRangeRead,
+    DirectoryCreated,
+    FileCreated,
+    TextReplaced,
+    DirectoryListed,
+    TextSearched,
+    TreeTextSearched,
+    Completed,
+    ExtensionCompleted,
+    Continued,
+    BudgetExhausted,
+    Cancelled,
+    ActionFailed,
+}
+
+impl TaskActivityKind {
+    /// Returns the stable category name used by metadata-only consumers.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessFinished => "process_finished",
+            Self::OfflineCargoTestFinished => "offline_cargo_test_finished",
+            Self::OfflineReadOnlyExecFinished => "offline_read_only_exec_finished",
+            Self::FileRead => "file_read",
+            Self::FileRangeRead => "file_range_read",
+            Self::DirectoryCreated => "directory_created",
+            Self::FileCreated => "file_created",
+            Self::TextReplaced => "text_replaced",
+            Self::DirectoryListed => "directory_listed",
+            Self::TextSearched => "text_searched",
+            Self::TreeTextSearched => "tree_text_searched",
+            Self::Completed => "completed",
+            Self::ExtensionCompleted => "extension_completed",
+            Self::Continued => "continued",
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::Cancelled => "cancelled",
+            Self::ActionFailed => "action_failed",
+        }
+    }
+}
+
+impl TurnActivitySummary {
+    /// Returns the bounded category without exposing the summary's values.
+    pub fn kind(self) -> TaskActivityKind {
+        match self {
+            Self::ProcessFinished { .. } => TaskActivityKind::ProcessFinished,
+            Self::OfflineCargoTestFinished { .. } => TaskActivityKind::OfflineCargoTestFinished,
+            Self::OfflineReadOnlyExecFinished { .. } => {
+                TaskActivityKind::OfflineReadOnlyExecFinished
+            }
+            Self::FileRead { .. } => TaskActivityKind::FileRead,
+            Self::FileRangeRead { .. } => TaskActivityKind::FileRangeRead,
+            Self::DirectoryCreated => TaskActivityKind::DirectoryCreated,
+            Self::FileCreated { .. } => TaskActivityKind::FileCreated,
+            Self::TextReplaced { .. } => TaskActivityKind::TextReplaced,
+            Self::DirectoryListed { .. } => TaskActivityKind::DirectoryListed,
+            Self::TextSearched { .. } => TaskActivityKind::TextSearched,
+            Self::TreeTextSearched { .. } => TaskActivityKind::TreeTextSearched,
+            Self::Completed => TaskActivityKind::Completed,
+            Self::ExtensionCompleted => TaskActivityKind::ExtensionCompleted,
+            Self::Continued => TaskActivityKind::Continued,
+            Self::BudgetExhausted { .. } => TaskActivityKind::BudgetExhausted,
+            Self::Cancelled => TaskActivityKind::Cancelled,
+            Self::ActionFailed { .. } => TaskActivityKind::ActionFailed,
+        }
+    }
 }
 
 /// An attempted transition that is not valid for a turn's current state.

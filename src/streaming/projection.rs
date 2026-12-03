@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::emitter::{EmitError, EventSink, StreamEmitter};
-use super::events::StreamEvent;
+use super::events::{StreamEvent, TaskLifecycleTransition};
+use super::replay::TaskHistoryPage;
+use crate::task_lifecycle::TaskHistoryTransition;
 
 /// Read-only projection of the authoritative TaskSession snapshot.
 ///
@@ -77,6 +79,65 @@ pub fn emit_changed_activity_positions<S: EventSink>(
                 activity_position: current.activity_position,
             })?;
         }
+    }
+    Ok(())
+}
+
+/// Emits the lifecycle and activity records from one bounded TaskSession page.
+///
+/// Lifecycle records are delivered before activity records for deterministic
+/// output; this delivery order does not establish a combined history order.
+/// Their positions remain independent, while envelope sequence numbers only
+/// record successful delivery order. The caller may retain `page.next` only
+/// after this function succeeds. On a partial sink failure, retrying the page
+/// can redeliver a prefix, so consumers should deduplicate by task and the
+/// corresponding history position. No task/turn state or cursor is mutated.
+///
+/// TaskSession activity records contain action summaries but no provider
+/// tool-call identifiers; the projection does not invent them.
+pub fn emit_task_history_page<S: EventSink>(
+    page: &TaskHistoryPage<'_>,
+    emitter: &mut StreamEmitter<S>,
+) -> Result<(), EmitError<S::Error>> {
+    for event in page.lifecycle {
+        let transition = match event.transition() {
+            TaskHistoryTransition::Task {
+                previous_state,
+                new_state,
+            } => TaskLifecycleTransition::Task {
+                from: previous_state,
+                to: new_state,
+            },
+            TaskHistoryTransition::TurnCreated {
+                turn_id,
+                initial_state,
+            } => TaskLifecycleTransition::TurnCreated {
+                turn_id: turn_id.to_string(),
+                state: initial_state,
+            },
+            TaskHistoryTransition::Turn {
+                turn_id,
+                previous_state,
+                new_state,
+            } => TaskLifecycleTransition::Turn {
+                turn_id: turn_id.to_string(),
+                from: previous_state,
+                to: new_state,
+            },
+        };
+        emitter.emit(StreamEvent::TaskLifecycleChanged {
+            task_id: event.task_id().to_string(),
+            history_position: event.sequence(),
+            transition,
+        })?;
+    }
+    for event in page.activity {
+        emitter.emit(StreamEvent::TaskActivityRecorded {
+            task_id: event.task_id().to_string(),
+            turn_id: event.turn_id().to_string(),
+            activity_position: event.sequence(),
+            kind: event.summary().kind(),
+        })?;
     }
     Ok(())
 }

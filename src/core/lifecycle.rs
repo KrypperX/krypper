@@ -24,7 +24,7 @@ pub use errors::{
 pub use session::{TaskSession, TaskSessionSnapshot, TaskSnapshot, TurnSnapshot};
 
 pub use super::task::{
-    Task, TaskActivityEvent, TaskEvent, TaskHistoryEvent, TaskHistoryTransition, TaskState,
-    TransitionError, Turn, TurnActivityAction, TurnActivitySummary, TurnCompletionError,
+    Task, TaskActivityEvent, TaskActivityKind, TaskEvent, TaskHistoryEvent, TaskHistoryTransition,
+    TaskState, TransitionError, Turn, TurnActivityAction, TurnActivitySummary, TurnCompletionError,
     TurnCreationError, TurnEvent, TurnOutcome, TurnState, TurnTransitionError,
 };

@@ -210,25 +210,5 @@ struct Activity {
 }
 
 fn activity_kind(value: TurnActivitySummary) -> &'static str {
-    match value {
-        TurnActivitySummary::ProcessFinished { .. } => "process_finished",
-        TurnActivitySummary::OfflineCargoTestFinished { .. } => "offline_cargo_test_finished",
-        TurnActivitySummary::OfflineReadOnlyExecFinished { .. } => {
-            "offline_read_only_exec_finished"
-        }
-        TurnActivitySummary::FileRead { .. } => "file_read",
-        TurnActivitySummary::FileRangeRead { .. } => "file_range_read",
-        TurnActivitySummary::DirectoryCreated => "directory_created",
-        TurnActivitySummary::FileCreated { .. } => "file_created",
-        TurnActivitySummary::TextReplaced { .. } => "text_replaced",
-        TurnActivitySummary::DirectoryListed { .. } => "directory_listed",
-        TurnActivitySummary::TextSearched { .. } => "text_searched",
-        TurnActivitySummary::TreeTextSearched { .. } => "tree_text_searched",
-        TurnActivitySummary::Completed => "completed",
-        TurnActivitySummary::ExtensionCompleted => "extension_completed",
-        TurnActivitySummary::Continued => "continued",
-        TurnActivitySummary::BudgetExhausted { .. } => "budget_exhausted",
-        TurnActivitySummary::Cancelled => "cancelled",
-        TurnActivitySummary::ActionFailed { .. } => "action_failed",
-    }
+    value.kind().as_str()
 }
