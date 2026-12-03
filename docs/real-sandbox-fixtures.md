@@ -189,8 +189,9 @@ The disposable profile is not enabled for ordinary Product calls. On a compatibl
 the fixture-only feature plus both exact environment opt-ins stage the same typed approval,
 TaskSession gate, Bubblewrap command, trusted runner and cgroup supervisor for the behavioral
 test. The host also needs a working Landlock ABI supported by the runner (currently 3 through 12)
-and Bubblewrap support for pinned FD binds and sized tmpfs mounts. No deployment is implied by
-building the test fixture.
+and Bubblewrap support for pinned FD binds and sized tmpfs mounts. The kernel must report mount
+identity for pinned descriptors; the copy rejects entries outside the captured lower mount.
+No deployment is implied by building the test fixture.
 
 ```bash
 git rev-parse HEAD

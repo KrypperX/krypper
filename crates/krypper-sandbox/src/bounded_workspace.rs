@@ -1,7 +1,7 @@
 //! Descriptor-relative copying for a disposable Linux runner workspace.
 
 use crate::runner_contract::WORKSPACE_TMPFS_BYTES;
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir, Stat};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir, Stat, StatxFlags};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fs::File;
@@ -78,7 +78,7 @@ impl Budget {
 }
 
 #[derive(Clone, Copy)]
-struct Stamp(Stat);
+struct Stamp(Stat, u64);
 
 impl Stamp {
     fn kind(&self) -> FileType {
@@ -87,7 +87,8 @@ impl Stamp {
 
     fn matches(&self, other: &Self) -> bool {
         let (a, b) = (&self.0, &other.0);
-        a.st_dev == b.st_dev
+        self.1 == other.1
+            && a.st_dev == b.st_dev
             && a.st_ino == b.st_ino
             && a.st_mode == b.st_mode
             && a.st_nlink == b.st_nlink
@@ -98,6 +99,14 @@ impl Stamp {
             && a.st_mtime_nsec == b.st_mtime_nsec
             && a.st_ctime == b.st_ctime
             && a.st_ctime_nsec == b.st_ctime_nsec
+    }
+
+    fn check_same_mount(&self, parent: &Self) -> io::Result<()> {
+        if self.1 == parent.1 && self.0.st_dev == parent.0.st_dev {
+            Ok(())
+        } else {
+            Err(invalid("workspace snapshot crosses a mount boundary"))
+        }
     }
 
     fn check(&self, actual: Self) -> io::Result<()> {
@@ -136,7 +145,23 @@ fn directory_at<F: AsFd>(parent: F, path: &CStr) -> io::Result<File> {
 }
 
 fn stat<F: AsFd>(fd: F) -> io::Result<Stamp> {
-    Ok(Stamp(fs::fstat(fd)?))
+    let fd = fd.as_fd();
+    let metadata = fs::fstat(fd)?;
+    let identity = fs::statx(fd, c"", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?;
+    if identity.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+        return Err(invalid("workspace snapshot cannot verify mount identity"));
+    }
+    Ok(Stamp(metadata, identity.stx_mnt_id))
+}
+
+fn pin_path(src: &File, name: &CStr) -> io::Result<File> {
+    // O_PATH pins the entry without opening special-file content or following links.
+    Ok(File::from(fs::openat(
+        src,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
 }
 
 fn names(dir: &File, limit: usize) -> io::Result<BTreeMap<CString, Stamp>> {
@@ -154,7 +179,7 @@ fn names(dir: &File, limit: usize) -> io::Result<BTreeMap<CString, Stamp>> {
         if found.len() >= limit {
             return Err(invalid("workspace snapshot exceeds entry limit"));
         }
-        let observed = Stamp(fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?);
+        let observed = stat(pin_path(dir, name)?)?;
         if entry.ino() != observed.0.st_ino || found.insert(name.to_owned(), observed).is_some() {
             return Err(invalid("workspace directory entry changed during snapshot"));
         }
@@ -208,9 +233,7 @@ fn copy_directory(
     budget.entries += listing.len();
     let mut entries = BTreeMap::new();
     for (name, entry) in listing {
-        if entry.0.st_dev != stamp.0.st_dev {
-            return Err(invalid("workspace snapshot crosses a filesystem boundary"));
-        }
+        entry.check_same_mount(&stamp)?;
         let children = match entry.kind() {
             FileType::Directory => {
                 let source = directory_at(src, &name)?;
@@ -231,7 +254,7 @@ fn copy_directory(
             }
             _ => return Err(invalid("workspace snapshot rejects special files")),
         };
-        entry.check(Stamp(fs::statat(src, &name, AtFlags::SYMLINK_NOFOLLOW)?))?;
+        entry.check(stat(pin_path(src, &name)?)?)?;
         entries.insert(
             name,
             Entry {
@@ -247,14 +270,9 @@ fn copy_directory(
 fn pin_entry(src: &File, name: &CStr, stamp: &Stamp) -> io::Result<File> {
     // O_PATH does not open devices or follow a substituted symlink. Confirm
     // metadata on the pinned object before attempting data access.
-    let fd = fs::openat(
-        src,
-        name,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let fd = pin_path(src, name)?;
     stamp.check(stat(&fd)?)?;
-    Ok(File::from(fd))
+    Ok(fd)
 }
 
 fn copy_regular(

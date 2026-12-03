@@ -148,6 +148,18 @@ fn final_verification_rejects_file_changes_and_replaced_entries() {
 }
 
 #[test]
+fn pinned_workspace_stamp_rejects_a_different_mount_even_on_the_same_device() {
+    let f = Fixture::new();
+    let root = File::open(&f.lower).unwrap();
+    let expected = stat(&root).unwrap();
+    let mut other_mount = expected;
+    other_mount.1 ^= 1;
+    assert!(other_mount.check_same_mount(&expected).is_err());
+    assert!(expected.check(other_mount).is_err());
+    assert!(stat(&root).unwrap().check_same_mount(&expected).is_ok());
+}
+
+#[test]
 fn rejects_a_nonempty_destination_without_overwriting() {
     let f = Fixture::new();
     host_fs::write(f.lower.join("a"), b"source").unwrap();

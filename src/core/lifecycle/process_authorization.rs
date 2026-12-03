@@ -941,7 +941,6 @@ impl CanonicalEncoder {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
     use super::{launch_command_matches_intent, ACK_FD, RUNNER_MOUNT_PATH, STATUS_FD};
     use super::{
         network_tag, start_if_authorized, GrantExpiry, GrantMode, GrantScope, ProcessGrant,
@@ -958,7 +957,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
     use std::fs;
-    #[cfg(target_os = "linux")]
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier, Mutex};
