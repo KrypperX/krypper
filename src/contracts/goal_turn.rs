@@ -9,7 +9,12 @@ use crate::task_lifecycle::{
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
+
+pub(crate) fn task_cancellation_requested(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 
 /// Stable, secret-free classification for a model decision failure.
 ///
@@ -344,6 +349,28 @@ pub trait BoundedDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction;
+
+    /// Selects an action with an optional task cancellation signal.
+    ///
+    /// The default checks cancellation before choosing. Decision sources that perform bounded
+    /// incremental work may override this method to stop between work units. A source blocked in
+    /// an underlying synchronous read may return only when that read completes or times out.
+    fn choose_action_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        if task_cancellation_requested(cancellation) {
+            return WorkspaceAction::Cancel;
+        }
+        if self.needs_root_project_guidance() {
+            self.choose_action_with_root_project_guidance(goal, observations, guidance)
+        } else {
+            self.choose_action(goal, observations)
+        }
+    }
 
     /// Records that the Harness discarded this exact proposal before dispatch.
     /// Sources with durable handoff state must acknowledge the discard before a new decision.

@@ -8,15 +8,18 @@ use super::{
     build_responses_request_with_extensions, consume_decision_budget, enable_responses_streaming,
     encode_model_request, gemini_generate_content_endpoint, hosted_model_agent,
     parse_anthropic_response, parse_gemini_response, parse_responses_response, post_hosted,
-    post_hosted_sse, post_hosted_sse_with_headers, post_hosted_with_headers,
-    post_profile_with_bearer, post_responses_text_stream, tool_definitions, validate_endpoint,
-    validate_model_name, validate_model_name_for_provider, AdvertisedToolNames, ModelError,
-    OllamaDecisionSource, SYSTEM_INSTRUCTIONS,
+    post_hosted_sse_with_headers_cancellation, post_hosted_with_headers, post_profile_with_bearer,
+    post_responses_text_stream, tool_definitions, validate_endpoint, validate_model_name,
+    validate_model_name_for_provider, AdvertisedToolNames, ModelError, OllamaDecisionSource,
+    SYSTEM_INSTRUCTIONS,
 };
-use crate::contracts::goal_turn::{BoundedDecisionSource, WorkspaceAction, WorkspaceObservation};
+use crate::contracts::goal_turn::{
+    task_cancellation_requested, BoundedDecisionSource, WorkspaceAction, WorkspaceObservation,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use ureq::Agent;
 
 mod anthropic;
@@ -706,6 +709,33 @@ impl BoundedDecisionSource for ModelDecisionSource {
             Err(error) => action_from_error(error),
         }
     }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        if task_cancellation_requested(cancellation) {
+            return WorkspaceAction::Cancel;
+        }
+        match self.model_observations(observations) {
+            Ok(Some(compacted)) => self.source.choose_action_with_cancellation(
+                goal,
+                &compacted,
+                guidance,
+                cancellation,
+            ),
+            Ok(None) => self.source.choose_action_with_cancellation(
+                goal,
+                observations,
+                guidance,
+                cancellation,
+            ),
+            Err(error) => action_from_error(error),
+        }
+    }
 }
 
 /// State and common budget handling shared by hosted decision sources.
@@ -742,8 +772,7 @@ impl HostedSourceCore {
 }
 
 macro_rules! impl_hosted_bounded_decision_source {
-    ($($source:ty),+ $(,)?) => {
-        $(
+    ($source:ty $(, $cancellation_method:ident)? ) => {
         impl BoundedDecisionSource for $source {
             fn choose_action(
                 &mut self,
@@ -767,8 +796,20 @@ macro_rules! impl_hosted_bounded_decision_source {
                 self.choose(goal, observations, guidance)
                     .unwrap_or_else(action_from_error)
             }
+
+            $(
+            fn choose_action_with_cancellation(
+                &mut self,
+                goal: &str,
+                observations: &[WorkspaceObservation],
+                guidance: Option<&str>,
+                cancellation: Option<&AtomicBool>,
+            ) -> WorkspaceAction {
+                self.$cancellation_method(goal, observations, guidance, cancellation)
+                    .unwrap_or_else(action_from_error)
+            }
+            )?
         }
-        )+
     };
 }
 

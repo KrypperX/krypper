@@ -395,8 +395,14 @@ TaskSession lifecycle or activity histories. The independent lifecycle and
 activity high-water marks remain authoritative for read-only observability.
 A failed delivery does not advance the emitter's sequence, but a partially
 written JSONL record may have reached a failed writer; consumers must not
-assume that a failed write is atomic. No replay, resumption, transport
-reconnection, or automatic cancellation is provided by this foundation.
+assume that a failed write is atomic. The presentation-stream foundation does
+not provide replay, resumption, transport reconnection, or automatic
+cancellation.
+
+Separately, task cancellation is passed to the opt-in native Responses and
+Anthropic decision-stream paths. Those paths stop before another read or frame
+after cancellation; a synchronous socket read already in progress remains
+bounded by the request timeout and cannot be interrupted immediately.
 
 The streaming module is transport-only and never grants tool authority,
 mutates task state, or persists event payloads. Future runtime integration

@@ -9,7 +9,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use ureq::Agent;
 
-use crate::contracts::sse::{consume_sse, SseDecodeError, SseFrame, SseReadError};
+use crate::contracts::goal_turn::task_cancellation_requested;
+use crate::contracts::sse::{
+    consume_sse_with_optional_cancellation, CancellableSseReadError, SseDecodeError, SseFrame,
+    SseReadError,
+};
 
 use super::errors::*;
 use super::limits::*;
@@ -310,6 +314,35 @@ pub(crate) fn post_hosted_sse_with_headers<F>(
 where
     F: FnMut(SseFrame) -> Result<(), ModelError>,
 {
+    post_hosted_sse_with_headers_cancellation(
+        agent,
+        provider,
+        endpoint,
+        api_key,
+        extra_headers,
+        body,
+        None,
+        on_frame,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // Keeps the existing request inputs explicit at the transport boundary.
+pub(crate) fn post_hosted_sse_with_headers_cancellation<F>(
+    agent: &Agent,
+    provider: ModelProvider,
+    endpoint: &str,
+    api_key: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+    cancellation: Option<&std::sync::atomic::AtomicBool>,
+    on_frame: F,
+) -> Result<(), ModelError>
+where
+    F: FnMut(SseFrame) -> Result<(), ModelError>,
+{
+    if task_cancellation_requested(cancellation) {
+        return Ok(());
+    }
     validate_endpoint(endpoint)?;
     if body.len() > MAX_MODEL_REQUEST_BYTES {
         return Err(ModelError::RequestTooLarge);
@@ -341,17 +374,25 @@ where
     })?;
     let mut response_body = response.into_body();
     let mut reader = response_body.as_reader();
-    consume_sse(&mut reader, MAX_MODEL_RESPONSE_BYTES, on_frame).map_err(|error| match error {
-        SseReadError::Io(_) => ModelError::ProviderTransport(provider),
-        SseReadError::Decode(SseDecodeError::FrameTooLarge) => {
-            ModelError::ProviderResponseTooLarge(provider)
-        }
-        SseReadError::StreamTooLarge | SseReadError::TooManyFrames => {
-            ModelError::ProviderResponseTooLarge(provider)
-        }
-        SseReadError::Decode(_) => ModelError::ProviderInvalidJson(provider),
-        SseReadError::Consumer(error) => error,
-    })
+    match consume_sse_with_optional_cancellation(
+        &mut reader,
+        MAX_MODEL_RESPONSE_BYTES,
+        cancellation,
+        on_frame,
+    ) {
+        Ok(()) | Err(CancellableSseReadError::Cancelled) => Ok(()),
+        Err(CancellableSseReadError::Read(error)) => Err(match error {
+            SseReadError::Io(_) => ModelError::ProviderTransport(provider),
+            SseReadError::Decode(SseDecodeError::FrameTooLarge) => {
+                ModelError::ProviderResponseTooLarge(provider)
+            }
+            SseReadError::StreamTooLarge | SseReadError::TooManyFrames => {
+                ModelError::ProviderResponseTooLarge(provider)
+            }
+            SseReadError::Decode(_) => ModelError::ProviderInvalidJson(provider),
+            SseReadError::Consumer(error) => error,
+        }),
+    }
 }
 
 pub(crate) fn post_hosted_text_stream<F>(

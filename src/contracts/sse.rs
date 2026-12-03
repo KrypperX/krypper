@@ -122,23 +122,46 @@ impl SseDecoder {
 pub fn consume_sse<R, F, E>(
     reader: &mut R,
     max_stream_bytes: usize,
-    mut on_frame: F,
+    on_frame: F,
 ) -> Result<(), SseReadError<E>>
 where
     R: std::io::Read + ?Sized,
     F: FnMut(SseFrame) -> Result<(), E>,
 {
+    consume_sse_with_cancel_error(reader, max_stream_bytes, || None, on_frame)
+}
+
+fn consume_sse_with_cancel_error<R, F, E, C>(
+    reader: &mut R,
+    max_stream_bytes: usize,
+    mut cancellation_error: C,
+    mut on_frame: F,
+) -> Result<(), SseReadError<E>>
+where
+    R: std::io::Read + ?Sized,
+    F: FnMut(SseFrame) -> Result<(), E>,
+    C: FnMut() -> Option<E>,
+{
     let mut decoder = SseDecoder::new(max_stream_bytes);
     let mut buffer = [0u8; 4096];
     let mut total_bytes = 0usize;
     loop {
+        if let Some(error) = cancellation_error() {
+            return Err(SseReadError::Consumer(error));
+        }
         let read_limit = max_stream_bytes
             .saturating_sub(total_bytes)
             .saturating_add(1)
             .min(buffer.len());
-        let count = reader
-            .read(&mut buffer[..read_limit])
-            .map_err(SseReadError::Io)?;
+        let count = match reader.read(&mut buffer[..read_limit]) {
+            Ok(count) => count,
+            Err(error) => {
+                if let Some(error) = cancellation_error() {
+                    return Err(SseReadError::Consumer(error));
+                }
+                return Err(SseReadError::Io(error));
+            }
+        };
         if count == 0 {
             return decoder.finish().map_err(SseReadError::Decode);
         }
@@ -150,11 +173,17 @@ where
         // read. A corrupt successor must not hide a valid prefix or preempt
         // consumer cancellation merely because the transport coalesced reads.
         for line in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+            if let Some(error) = cancellation_error() {
+                return Err(SseReadError::Consumer(error));
+            }
             let frames = decoder.push(line).map_err(SseReadError::Decode)?;
             if decoder.completed_frames() > MAX_SSE_FRAME_COUNT {
                 return Err(SseReadError::TooManyFrames);
             }
             for frame in frames {
+                if let Some(error) = cancellation_error() {
+                    return Err(SseReadError::Consumer(error));
+                }
                 on_frame(frame).map_err(SseReadError::Consumer)?;
             }
         }
@@ -168,4 +197,73 @@ pub enum SseReadError<E> {
     StreamTooLarge,
     TooManyFrames,
     Consumer(E),
+}
+
+pub(crate) enum CancellableSseReadError<E> {
+    Cancelled,
+    Read(SseReadError<E>),
+}
+
+pub(crate) fn consume_sse_cancellable<R, F, E>(
+    reader: &mut R,
+    max_stream_bytes: usize,
+    cancellation: &std::sync::atomic::AtomicBool,
+    mut on_frame: F,
+) -> Result<(), CancellableSseReadError<E>>
+where
+    R: std::io::Read + ?Sized,
+    F: FnMut(SseFrame) -> Result<(), E>,
+{
+    enum CallbackOrCancellation<E> {
+        Cancelled,
+        Callback(E),
+    }
+
+    match consume_sse_with_cancel_error(
+        reader,
+        max_stream_bytes,
+        || {
+            crate::contracts::goal_turn::task_cancellation_requested(Some(cancellation))
+                .then_some(CallbackOrCancellation::Cancelled)
+        },
+        |frame| on_frame(frame).map_err(CallbackOrCancellation::Callback),
+    ) {
+        Ok(()) => Ok(()),
+        Err(SseReadError::Consumer(CallbackOrCancellation::Cancelled)) => {
+            Err(CancellableSseReadError::Cancelled)
+        }
+        Err(SseReadError::Consumer(CallbackOrCancellation::Callback(error))) => {
+            Err(CancellableSseReadError::Read(SseReadError::Consumer(error)))
+        }
+        Err(SseReadError::Io(error)) => Err(CancellableSseReadError::Read(SseReadError::Io(error))),
+        Err(SseReadError::Decode(error)) => {
+            Err(CancellableSseReadError::Read(SseReadError::Decode(error)))
+        }
+        Err(SseReadError::StreamTooLarge) => {
+            Err(CancellableSseReadError::Read(SseReadError::StreamTooLarge))
+        }
+        Err(SseReadError::TooManyFrames) => {
+            Err(CancellableSseReadError::Read(SseReadError::TooManyFrames))
+        }
+    }
+}
+
+pub(crate) fn consume_sse_with_optional_cancellation<R, F, E>(
+    reader: &mut R,
+    max_stream_bytes: usize,
+    cancellation: Option<&std::sync::atomic::AtomicBool>,
+    on_frame: F,
+) -> Result<(), CancellableSseReadError<E>>
+where
+    R: std::io::Read + ?Sized,
+    F: FnMut(SseFrame) -> Result<(), E>,
+{
+    match cancellation {
+        Some(cancellation) => {
+            consume_sse_cancellable(reader, max_stream_bytes, cancellation, on_frame)
+        }
+        None => {
+            consume_sse(reader, max_stream_bytes, on_frame).map_err(CancellableSseReadError::Read)
+        }
+    }
 }

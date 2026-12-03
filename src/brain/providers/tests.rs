@@ -679,6 +679,101 @@ fn openai_responses_stream_validates_completed_action() {
     assert_responses_stream_validates_action(super::ResponsesProvider::OpenAi);
 }
 
+fn serve_local_sse(body: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+    let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept request");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set read timeout");
+        let mut request = [0_u8; 16384];
+        let count = socket.read(&mut request).expect("read request");
+        assert!(String::from_utf8_lossy(&request[..count]).contains("POST "));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket
+            .write_all(response.as_bytes())
+            .expect("send SSE frames");
+    });
+
+    (endpoint, server)
+}
+
+#[test]
+fn responses_stream_stops_processing_frames_after_task_cancellation() {
+    use super::{ResponsesDecisionSource, ResponsesProvider};
+    use crate::agent_loop::WorkspaceAction;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let body = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"delta\":\"first\"}\n\n",
+        "event: response.output_text.delta\n",
+        "data: malformed-json\n\n",
+    );
+    let (endpoint, server) = serve_local_sse(body);
+
+    let mut source = ResponsesDecisionSource::with_endpoint(
+        "test-model",
+        ResponsesProvider::OpenAi,
+        "local-test-key",
+        2,
+        endpoint,
+    );
+    let cancellation = AtomicBool::new(false);
+    let mut forwarded_text = Vec::new();
+    let action = source
+        .stream_validated_action("goal", &[], None, Some(&cancellation), |text| {
+            forwarded_text.push(text);
+            cancellation.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .expect("cancellation returns a task-control action");
+
+    assert_eq!(action, WorkspaceAction::Cancel);
+    assert_eq!(forwarded_text, ["first"]);
+    server.join().expect("server completed");
+}
+
+#[test]
+fn anthropic_stream_stops_processing_frames_after_task_cancellation() {
+    use super::AnthropicDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let body = concat!(
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: malformed-json\n\n",
+    );
+    let (endpoint, server) = serve_local_sse(body);
+
+    let mut source =
+        AnthropicDecisionSource::with_endpoint("test-model", "local-test-key", 2, endpoint);
+    let cancellation = AtomicBool::new(false);
+    let mut forwarded_text = Vec::new();
+    let action = source
+        .stream_validated_action_with_text("goal", &[], None, Some(&cancellation), |text| {
+            forwarded_text.push(text);
+            cancellation.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .expect("cancellation returns a task-control action");
+
+    assert_eq!(action, WorkspaceAction::Cancel);
+    assert_eq!(forwarded_text, ["first"]);
+    server.join().expect("server completed");
+}
+
 #[test]
 fn xai_responses_stream_validates_completed_action() {
     assert_responses_stream_validates_action(super::ResponsesProvider::Xai);
