@@ -398,6 +398,15 @@ pub enum ProcessTreeRequirement {
     EphemeralTree,
 }
 
+/// Host-selected workspace access. Neither variant permits writing to the host workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceRequirement {
+    /// Payload sees the pinned source mounted read-only.
+    ReadOnly,
+    /// Payload may write only to a bounded, disposable copy; source stays read-only.
+    BoundedCopyV1,
+}
+
 /// Validation errors for a bounded host-owned execution requirements contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionRequirementsError {
@@ -427,6 +436,7 @@ pub struct ValidatedExecutionRequirements {
     profile_limits: ProfileLimits,
     network: NetworkRequirement,
     managed_connect: Option<ManagedConnectPolicy>,
+    workspace: WorkspaceRequirement,
     syscall: SyscallRequirement,
     process_tree: ProcessTreeRequirement,
 }
@@ -459,6 +469,7 @@ impl ValidatedExecutionRequirements {
             profile_limits,
             network,
             managed_connect: None,
+            workspace: WorkspaceRequirement::ReadOnly,
             syscall,
             process_tree,
         };
@@ -516,6 +527,22 @@ impl ValidatedExecutionRequirements {
             SyscallRequirement::OfflineReadOnlyExecV1,
             ProcessTreeRequirement::EphemeralTree,
         )
+    }
+
+    /// Construct the exact host-owned offline temporary-workspace contract. This describes
+    /// required isolation; it does not authorize or enable a launch.
+    pub fn offline_bounded_copy_exec_v1(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        // Reuse the offline direct-argv validation, ceilings, environment and pinned roles.
+        // Filesystem access is distinct from the syscall/network presets.
+        let mut requirements =
+            Self::offline_read_only_exec_v1(executable, arguments, working_directory)?;
+        requirements.profile_id = runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID.to_owned();
+        requirements.workspace = WorkspaceRequirement::BoundedCopyV1;
+        Ok(requirements)
     }
 
     /// Build direct argv for the pinned Cargo or rustc executable with isolated loopback only.
@@ -684,6 +711,11 @@ impl ValidatedExecutionRequirements {
         self.managed_connect.as_ref()
     }
 
+    /// Workspace access required by the host-owned profile.
+    pub fn workspace(&self) -> WorkspaceRequirement {
+        self.workspace
+    }
+
     /// Requested host syscall policy.
     pub fn syscall(&self) -> SyscallRequirement {
         self.syscall
@@ -746,6 +778,10 @@ impl ValidatedExecutionRequirements {
     }
 
     fn has_supported_shape(&self) -> bool {
+        // The temporary workspace contract remains inert until the exact backend is wired.
+        if self.workspace != WorkspaceRequirement::ReadOnly {
+            return false;
+        }
         if self.is_fixed_offline_cargo_test() {
             return true;
         }
@@ -2367,6 +2403,35 @@ mod execution_contract_tests {
                 Err(ExecutionRequirementsError::InvalidWorkingDirectory)
             );
         }
+    }
+
+    #[test]
+    fn bounded_copy_requirements_are_distinct_and_cannot_launch_on_read_only_backend() {
+        let requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Rustc,
+            vec!["--version".into()],
+            "nested/dir",
+        )
+        .unwrap();
+        assert_eq!(
+            requirements.profile_id(),
+            runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID
+        );
+        assert_eq!(
+            requirements.workspace(),
+            WorkspaceRequirement::BoundedCopyV1
+        );
+        assert_eq!(requirements.network(), NetworkRequirement::DenyAll);
+        assert_eq!(requirements.resources(), fixed_resource_requirements());
+        assert!(!requirements.has_supported_shape());
+        assert_eq!(
+            ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+                SandboxExecutable::Rustc,
+                vec!["--version".into()],
+                "../outside",
+            ),
+            Err(ExecutionRequirementsError::InvalidWorkingDirectory)
+        );
     }
 
     #[test]

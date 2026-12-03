@@ -2,6 +2,8 @@
 
 pub const FIXED_CARGO_ARGUMENTS: &[&str] = &["test", "--offline", "--locked", "--all-targets"];
 pub const READ_ONLY_EXEC_PROFILE_ID: &str = "offline_read_only_exec_v1";
+/// Distinct offline profile; reserved until the bounded-copy backend enforces it.
+pub const BOUNDED_COPY_EXEC_PROFILE_ID: &str = "offline_bounded_copy_exec_v1";
 pub const ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID: &str = "isolated_loopback_read_only_exec_v1";
 pub const RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID: &str = "restricted_egress_read_only_exec_v1";
 pub const MAX_READ_ONLY_EXEC_ARGUMENTS: usize = 32;

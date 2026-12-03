@@ -6,7 +6,7 @@ use krypper_sandbox::runner_contract::{FIXED_FD_MOUNTS, RUNNER_MOUNT_PATH, WORKS
 use krypper_sandbox::runner_protocol::{ACK_FD, STATUS_FD};
 use krypper_sandbox::{
     NetworkRequirement, PinnedResourceAccess, PinnedResourceId, ProcessTreeRequirement, RunLimits,
-    SandboxExecutable, SyscallRequirement,
+    SandboxExecutable, SyscallRequirement, ValidatedExecutionRequirements, WorkspaceRequirement,
 };
 use ring::digest::{digest, SHA256};
 use std::ffi::OsStr;
@@ -288,7 +288,21 @@ impl ProcessIntent {
                 && requirements.network() == NetworkRequirement::RestrictedEgress
                 && requirements.syscall() == SyscallRequirement::ManagedConnectReadOnlyExecV1
                 && requirements.uses_managed_connect());
-        let is_read_only_exec = is_read_only_exec
+        let is_read_only_exec =
+            is_read_only_exec && requirements.workspace() == WorkspaceRequirement::ReadOnly;
+        let bounded_copy_profile = krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+        let is_bounded_copy_exec = self.operation == bounded_copy_profile
+            && self.facts.profile_id == bounded_copy_profile
+            && self.mode == GrantMode::OneShot
+            && self.expiry.is_some()
+            && ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+                requirements.executable(),
+                requirements.arguments().to_vec(),
+                requirements.working_directory(),
+            )
+            .as_ref()
+                == Ok(requirements);
+        let is_direct_exec = (is_read_only_exec || is_bounded_copy_exec)
             && self.scope == GrantScope::ExactIntent
             && self.filter.is_none()
             && self.facts.profile_version == requirements.version()
@@ -323,7 +337,7 @@ impl ProcessIntent {
                 .eq(read_only_exec_environment(&self.facts.working_directory)
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str())));
-        if !(is_fixed_cargo || is_read_only_exec)
+        if !(is_fixed_cargo || is_direct_exec)
             || self
                 .facts
                 .effective_limits
@@ -381,6 +395,10 @@ impl ProcessIntent {
             encoder.string(36, policy.hostname());
             encoder.u16(37, policy.port());
         }
+        // Preserve every historical read-only encoding. Only the new profile writes this tag.
+        if requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+            encoder.u8(38, 1);
+        }
         let digest = digest(&SHA256, &encoder.0);
         digest
             .as_ref()
@@ -406,6 +424,10 @@ fn current_network_namespace_identity() -> Option<String> {
 /// Confirm the fixed payload tail and the payload cwd/environment encoded in the Sandbox command.
 /// The helper's other arguments remain owned by the closed Sandbox implementation.
 pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessIntent) -> bool {
+    // Do not let a known intent fall through to the legacy mount verifier.
+    if intent.facts.requirements.workspace() != WorkspaceRequirement::ReadOnly {
+        return false;
+    }
     let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
     let read_only_exec =
         krypper_sandbox::runner_contract::is_read_only_exec_profile_id(&intent.facts.profile_id);
@@ -1008,6 +1030,28 @@ mod tests {
     }
 
     #[test]
+    fn read_only_intent_digest_compatibility() {
+        let (_, mut intent) = read_only_intent(NetworkRequirement::DenyAll);
+        intent.expiry = Some((1_800_000_000, 0));
+        intent.facts.toolchain_identity = Some(FileIdentity {
+            volume: 13,
+            file: 14,
+        });
+        intent.facts.registry_identity = Some(FileIdentity {
+            volume: 15,
+            file: 16,
+        });
+        assert_eq!(
+            intent.digest().unwrap(),
+            [
+                0x69, 0x12, 0xb9, 0xa3, 0x45, 0x89, 0x12, 0x17, 0x8c, 0x46, 0x17, 0xef, 0xd1, 0x81,
+                0x7c, 0x76, 0x62, 0x41, 0xb7, 0x89, 0x4a, 0xa3, 0xd5, 0x13, 0x05, 0x69, 0xdc, 0x69,
+                0xca, 0x8e, 0xaa, 0xc8
+            ]
+        );
+    }
+
+    #[test]
     fn canonical_network_tags_preserve_deny_all_and_distinguish_future_categories() {
         assert_eq!(network_tag(NetworkRequirement::DenyAll), 1);
         assert_eq!(network_tag(NetworkRequirement::IsolatedLoopback), 2);
@@ -1043,6 +1087,69 @@ mod tests {
 
         assert!(matches!(result, Err(ProcessStartError::Denied)));
         assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        assert!(!state.current.as_ref().unwrap().consumed);
+    }
+
+    #[test]
+    fn bounded_copy_intent_requires_exact_one_shot_and_is_not_replayable() {
+        let (mut grant, read_only) = read_only_intent(NetworkRequirement::DenyAll);
+        let read_only_digest = read_only.digest().unwrap();
+        let mut bounded = read_only.clone();
+        bounded.facts.requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Cargo,
+            read_only.facts.arguments.clone(),
+            &read_only.facts.working_directory,
+        )
+        .unwrap();
+        assert!(bounded.digest().is_err());
+        let profile = krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+        bounded.operation = profile.into();
+        bounded.facts.profile_id = profile.into();
+        let bounded_digest = bounded.digest().unwrap();
+        assert_ne!(read_only_digest, bounded_digest);
+
+        let mut changed = bounded.clone();
+        changed.mode = GrantMode::Standing;
+        assert!(changed.digest().is_err());
+        changed.mode = GrantMode::OneShot;
+        changed.scope = GrantScope::Session;
+        assert!(changed.digest().is_err());
+        changed.scope = GrantScope::ExactIntent;
+        changed.expiry = None;
+        assert!(changed.digest().is_err());
+        changed.expiry = bounded.expiry;
+        changed.facts.requirements = read_only.facts.requirements.clone();
+        assert!(changed.digest().is_err());
+        changed.facts.requirements = bounded.facts.requirements.clone();
+        changed.operation = "transactional_workspace_exec_v1".into();
+        assert!(changed.digest().is_err());
+
+        grant.approved_digest = Some(read_only_digest);
+        let mut state = ProcessGrantState {
+            epoch: grant.epoch,
+            current: Some(grant.clone()),
+        };
+        let start = || -> Result<(), ()> { panic!("unapproved action reached spawn") };
+        assert!(matches!(
+            start_if_authorized(
+                &mut state,
+                &grant,
+                read_only_digest,
+                Some(bounded_digest),
+                start
+            ),
+            Err(ProcessStartError::Denied)
+        ));
+        assert!(matches!(
+            start_if_authorized(
+                &mut state,
+                &grant,
+                bounded_digest,
+                Some(bounded_digest),
+                start
+            ),
+            Err(ProcessStartError::Denied)
+        ));
         assert!(!state.current.as_ref().unwrap().consumed);
     }
 
