@@ -347,6 +347,15 @@ the validated opaque provider tool-call ID when one was recorded on that
 activity. Event payloads exclude goals, results, paths, prompts, provider text
 and full responses, arguments, credentials, and secrets.
 
+The read-only `task-history` CLI uses a separate durable cursor. New version 2
+cursors bind the TaskSession/task IDs and hash the projected lifecycle and
+activity prefixes through the acknowledged positions. They can continue against
+a later checkpoint when those prefixes are unchanged, and expire if acknowledged
+history changes or is shortened. Version 1 cursors remain valid only for their
+original checkpoint bytes. This supports reconnecting to saved checkpoint
+history; it does not tail a running task or recover events that were never
+saved.
+
 ## Migration rules
 
 - Move one boundary per reviewed PR.

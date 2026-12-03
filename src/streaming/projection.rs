@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::emitter::{EmitError, EventSink, StreamEmitter};
 use super::events::{StreamEvent, TaskLifecycleTransition};
 use super::replay::TaskHistoryPage;
-use crate::task_lifecycle::TaskHistoryTransition;
+use crate::task_lifecycle::{TaskActivityEvent, TaskHistoryEvent, TaskHistoryTransition};
 
 /// Read-only projection of the authoritative TaskSession snapshot.
 ///
@@ -100,49 +100,57 @@ pub fn emit_task_history_page<S: EventSink>(
     emitter: &mut StreamEmitter<S>,
 ) -> Result<(), EmitError<S::Error>> {
     for event in page.lifecycle {
-        let transition = match event.transition() {
-            TaskHistoryTransition::Task {
-                previous_state,
-                new_state,
-            } => TaskLifecycleTransition::Task {
-                from: previous_state,
-                to: new_state,
-            },
-            TaskHistoryTransition::TurnCreated {
-                turn_id,
-                initial_state,
-            } => TaskLifecycleTransition::TurnCreated {
-                turn_id: turn_id.to_string(),
-                state: initial_state,
-            },
-            TaskHistoryTransition::Turn {
-                turn_id,
-                previous_state,
-                new_state,
-            } => TaskLifecycleTransition::Turn {
-                turn_id: turn_id.to_string(),
-                from: previous_state,
-                to: new_state,
-            },
-        };
-        emitter.emit(StreamEvent::TaskLifecycleChanged {
-            task_id: event.task_id().to_string(),
-            history_position: event.sequence(),
-            transition,
-        })?;
+        emitter.emit(project_task_lifecycle_event(event))?;
     }
     for event in page.activity {
-        emitter.emit(StreamEvent::TaskActivityRecorded {
-            task_id: event.task_id().to_string(),
-            turn_id: event.turn_id().to_string(),
-            activity_position: event.sequence(),
-            kind: event.summary().kind(),
-            tool_call_id: event
-                .tool_call_id()
-                .map(|tool_call_id| tool_call_id.as_str().to_owned()),
-        })?;
+        emitter.emit(project_task_activity_event(event))?;
     }
     Ok(())
+}
+
+pub(crate) fn project_task_lifecycle_event(event: &TaskHistoryEvent) -> StreamEvent {
+    let transition = match event.transition() {
+        TaskHistoryTransition::Task {
+            previous_state,
+            new_state,
+        } => TaskLifecycleTransition::Task {
+            from: previous_state,
+            to: new_state,
+        },
+        TaskHistoryTransition::TurnCreated {
+            turn_id,
+            initial_state,
+        } => TaskLifecycleTransition::TurnCreated {
+            turn_id: turn_id.to_string(),
+            state: initial_state,
+        },
+        TaskHistoryTransition::Turn {
+            turn_id,
+            previous_state,
+            new_state,
+        } => TaskLifecycleTransition::Turn {
+            turn_id: turn_id.to_string(),
+            from: previous_state,
+            to: new_state,
+        },
+    };
+    StreamEvent::TaskLifecycleChanged {
+        task_id: event.task_id().to_string(),
+        history_position: event.sequence(),
+        transition,
+    }
+}
+
+pub(crate) fn project_task_activity_event(event: &TaskActivityEvent) -> StreamEvent {
+    StreamEvent::TaskActivityRecorded {
+        task_id: event.task_id().to_string(),
+        turn_id: event.turn_id().to_string(),
+        activity_position: event.sequence(),
+        kind: event.summary().kind(),
+        tool_call_id: event
+            .tool_call_id()
+            .map(|tool_call_id| tool_call_id.as_str().to_owned()),
+    }
 }
 
 /// A metadata-only projection from an already-authoritative runtime record.
