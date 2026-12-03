@@ -31,6 +31,7 @@ pub use projection::{
     emit_activity_positions, emit_changed_activity_positions, emit_task_history_page,
     snapshot_positions, ActivityPosition,
 };
+pub(crate) use projection::{project_task_activity_event, project_task_lifecycle_event};
 pub use provider::emit_provider_text_delta;
 pub(crate) use replay::read_checkpoint_history_page;
 pub use replay::{

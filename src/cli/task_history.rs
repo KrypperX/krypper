@@ -3,24 +3,33 @@
 use super::checkpoint_files::read_regular_task_checkpoint;
 use super::help::usage_error;
 use crate::streaming::{
-    emit_task_history_page, read_checkpoint_history_page, EventSink, StreamEmitter, StreamEnvelope,
-    MAX_HISTORY_PAGE_PER_LOG,
+    emit_task_history_page, project_task_activity_event, project_task_lifecycle_event,
+    read_checkpoint_history_page, EventSink, StreamEmitter, StreamEnvelope, StreamEvent,
+    TaskHistoryReadError, MAX_HISTORY_PAGE_PER_LOG,
 };
 use crate::task_lifecycle::{TaskHistoryTransition, TaskSession, TurnActivitySummary};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use ring::digest::{Context, SHA256};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
+use uuid::Uuid;
 
 pub(super) const USAGE: &str =
     "usage: krypper task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR]";
 
-// One version byte, a checkpoint digest, and two big-endian positions.
-const CURSOR_BYTES: usize = 1 + 32 + 8 + 8;
-const CURSOR_TEXT_BYTES: usize = 66;
-const VERSION: u8 = 1;
+// V1 binds a checkpoint digest and positions; v2 binds session/task IDs,
+// independent positions, and an acknowledged projected-history digest.
+const CURSOR_V1_BYTES: usize = 1 + 32 + 8 + 8;
+const CURSOR_V1_TEXT_BYTES: usize = 66;
+const CURSOR_V2_BYTES: usize = 1 + 16 + 16 + 8 + 8 + 32;
+const CURSOR_V2_TEXT_BYTES: usize = 108;
+const CURSOR_V1_VERSION: u8 = 1;
+const CURSOR_V2_VERSION: u8 = 2;
+// The projected event schema version is part of every v2 prefix fingerprint.
+const PAGE_VERSION: u8 = 1;
 
 pub(super) fn run(
     arguments: &[OsString],
@@ -44,7 +53,7 @@ pub(super) fn run(
         )?;
         writeln!(
             output,
-            "  --after CURSOR      continue from a cursor for these checkpoint bytes"
+            "  --after CURSOR      continue from an acknowledged history cursor"
         )?;
         return Ok(0);
     }
@@ -53,7 +62,7 @@ pub(super) fn run(
     };
     let mut format = None;
     let mut limit = None;
-    let mut after = None;
+    let mut after: Option<DecodedCursor> = None;
     for pair in rest.chunks(2) {
         match pair {
             [option, value] if option == "--format" && format.is_none() => {
@@ -102,21 +111,6 @@ pub(super) fn run(
         }
     }
     let bytes = read_regular_task_checkpoint(Path::new(path))?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-    let position = match after {
-        Some(after) if digest.as_ref() != &after[1..33] => {
-            return usage_error(
-                error,
-                Some("task-history"),
-                "cursor expired: checkpoint changed; start without --after",
-            );
-        }
-        Some(after) => (
-            u64::from_be_bytes(after[33..41].try_into().map_err(io::Error::other)?),
-            u64::from_be_bytes(after[41..49].try_into().map_err(io::Error::other)?),
-        ),
-        None => (0, 0),
-    };
     let session = TaskSession::restore_checkpoint(&bytes).map_err(io::Error::other)?;
     let [task] = session.list_tasks() else {
         return usage_error(
@@ -125,27 +119,67 @@ pub(super) fn run(
             "checkpoint must contain exactly one task",
         );
     };
-    let page = read_checkpoint_history_page(
+    let positions = match after {
+        Some(DecodedCursor::CheckpointV1 {
+            checkpoint_digest: expected_digest,
+            lifecycle_position,
+            activity_position,
+        }) => {
+            let actual_digest = ring::digest::digest(&SHA256, &bytes);
+            if actual_digest.as_ref() != expected_digest.as_ref() {
+                return expired_cursor(error);
+            }
+            (lifecycle_position, activity_position)
+        }
+        Some(DecodedCursor::HistoryPrefixV2 {
+            session_id,
+            task_id,
+            lifecycle_position,
+            activity_position,
+            prefix_digest,
+        }) => {
+            if session.id() != session_id || task.id() != task_id {
+                return expired_cursor(error);
+            }
+            let positions = (lifecycle_position, activity_position);
+            let Some(actual_digest) = history_prefix_digest(&session, task.id(), positions) else {
+                return expired_cursor(error);
+            };
+            if actual_digest != prefix_digest {
+                return expired_cursor(error);
+            }
+            positions
+        }
+        None => (0, 0),
+    };
+    let page = match read_checkpoint_history_page(
         &session,
         task.id(),
-        position,
+        positions,
         limit.unwrap_or(MAX_HISTORY_PAGE_PER_LOG),
-    )
-    .map_err(io::Error::other)?;
+    ) {
+        Ok(page) => page,
+        Err(TaskHistoryReadError::PositionAhead) if after.is_some() => {
+            return expired_cursor(error);
+        }
+        Err(cause) => return Err(io::Error::other(cause)),
+    };
     let format = format.unwrap_or_default();
-    let mut next = [0; CURSOR_BYTES];
-    next[0] = VERSION;
-    next[1..33].copy_from_slice(digest.as_ref());
-    next[33..41].copy_from_slice(&page.next.lifecycle_position().to_be_bytes());
-    next[41..49].copy_from_slice(&page.next.activity_position().to_be_bytes());
-    let next_cursor = URL_SAFE_NO_PAD.encode(next);
+    let next_positions = (
+        page.next.lifecycle_position(),
+        page.next.activity_position(),
+    );
+    let Some(prefix_digest) = history_prefix_digest(&session, task.id(), next_positions) else {
+        return Err(io::Error::other("could not fingerprint task history page"));
+    };
+    let next_cursor = encode_v2_cursor(session.id(), task.id(), next_positions, prefix_digest);
     if format == OutputFormat::Events {
         let mut emitter = StreamEmitter::new(CollectingEventSink::default());
         emit_task_history_page(&page, &mut emitter).map_err(|error| {
             io::Error::other(format!("failed to project checkpoint history: {error:?}"))
         })?;
         let response = EventPageView {
-            version: VERSION,
+            version: PAGE_VERSION,
             format: "events",
             task_id: task.id().to_string(),
             task_state: task.state().as_str(),
@@ -160,7 +194,7 @@ pub(super) fn run(
     }
 
     let page = View {
-        version: VERSION,
+        version: PAGE_VERSION,
         task_id: task.id().to_string(),
         task_state: task.state().as_str(),
         lifecycle: page
@@ -234,12 +268,131 @@ impl EventSink for CollectingEventSink {
     }
 }
 
-fn decode_cursor(value: &str) -> Option<[u8; CURSOR_BYTES]> {
-    if value.len() != CURSOR_TEXT_BYTES {
+#[derive(Clone, Copy)]
+enum DecodedCursor {
+    CheckpointV1 {
+        checkpoint_digest: [u8; 32],
+        lifecycle_position: u64,
+        activity_position: u64,
+    },
+    HistoryPrefixV2 {
+        session_id: Uuid,
+        task_id: Uuid,
+        lifecycle_position: u64,
+        activity_position: u64,
+        prefix_digest: [u8; 32],
+    },
+}
+
+fn decode_cursor(value: &str) -> Option<DecodedCursor> {
+    if value.len() != CURSOR_V1_TEXT_BYTES && value.len() != CURSOR_V2_TEXT_BYTES {
         return None;
     }
-    let bytes: [u8; CURSOR_BYTES] = URL_SAFE_NO_PAD.decode(value).ok()?.try_into().ok()?;
-    (bytes[0] == VERSION).then_some(bytes)
+    let bytes = URL_SAFE_NO_PAD.decode(value).ok()?;
+    match (bytes.first().copied()?, bytes.len()) {
+        (CURSOR_V1_VERSION, CURSOR_V1_BYTES) => Some(DecodedCursor::CheckpointV1 {
+            checkpoint_digest: bytes[1..33].try_into().ok()?,
+            lifecycle_position: u64::from_be_bytes(bytes[33..41].try_into().ok()?),
+            activity_position: u64::from_be_bytes(bytes[41..49].try_into().ok()?),
+        }),
+        (CURSOR_V2_VERSION, CURSOR_V2_BYTES) => Some(DecodedCursor::HistoryPrefixV2 {
+            session_id: Uuid::from_slice(&bytes[1..17]).ok()?,
+            task_id: Uuid::from_slice(&bytes[17..33]).ok()?,
+            lifecycle_position: u64::from_be_bytes(bytes[33..41].try_into().ok()?),
+            activity_position: u64::from_be_bytes(bytes[41..49].try_into().ok()?),
+            prefix_digest: bytes[49..81].try_into().ok()?,
+        }),
+        _ => None,
+    }
+}
+
+fn encode_v2_cursor(
+    session_id: Uuid,
+    task_id: Uuid,
+    positions: (u64, u64),
+    prefix_digest: [u8; 32],
+) -> String {
+    let mut cursor = [0; CURSOR_V2_BYTES];
+    cursor[0] = CURSOR_V2_VERSION;
+    cursor[1..17].copy_from_slice(session_id.as_bytes());
+    cursor[17..33].copy_from_slice(task_id.as_bytes());
+    cursor[33..41].copy_from_slice(&positions.0.to_be_bytes());
+    cursor[41..49].copy_from_slice(&positions.1.to_be_bytes());
+    cursor[49..81].copy_from_slice(&prefix_digest);
+    URL_SAFE_NO_PAD.encode(cursor)
+}
+
+fn history_prefix_digest(
+    session: &TaskSession,
+    task_id: Uuid,
+    positions: (u64, u64),
+) -> Option<[u8; 32]> {
+    // The checkpoint reader caps the restored source at 1 MiB. Hash only the
+    // metadata projection, so private outcome and workspace data stay outside
+    // cursor identity as well as outside the event payload.
+    let task = session.get_task(task_id)?;
+    let lifecycle_count = usize::try_from(positions.0).ok()?;
+    let activity_count = usize::try_from(positions.1).ok()?;
+    let lifecycle = task.history().get(..lifecycle_count)?;
+    let activity = task.activity_history().get(..activity_count)?;
+
+    let mut lifecycle_context = Context::new(&SHA256);
+    lifecycle_context.update(b"krypper:task-history-cursor:v2:lifecycle\0");
+    lifecycle_context.update(&[PAGE_VERSION]);
+    lifecycle_context.update(session.id().as_bytes());
+    lifecycle_context.update(task_id.as_bytes());
+    for (index, record) in lifecycle.iter().enumerate() {
+        let expected = u64::try_from(index).ok()?.checked_add(1)?;
+        if record.sequence() != expected {
+            return None;
+        }
+        update_event_digest(
+            &mut lifecycle_context,
+            &project_task_lifecycle_event(record),
+        )?;
+    }
+
+    let mut activity_context = Context::new(&SHA256);
+    activity_context.update(b"krypper:task-history-cursor:v2:activity\0");
+    activity_context.update(&[PAGE_VERSION]);
+    activity_context.update(session.id().as_bytes());
+    activity_context.update(task_id.as_bytes());
+    for (index, record) in activity.iter().enumerate() {
+        let expected = u64::try_from(index).ok()?.checked_add(1)?;
+        if record.sequence() != expected {
+            return None;
+        }
+        update_event_digest(&mut activity_context, &project_task_activity_event(record))?;
+    }
+
+    let lifecycle_digest = lifecycle_context.finish();
+    let activity_digest = activity_context.finish();
+    let mut combined = Context::new(&SHA256);
+    combined.update(b"krypper:task-history-cursor:v2\0");
+    combined.update(session.id().as_bytes());
+    combined.update(task_id.as_bytes());
+    combined.update(&positions.0.to_be_bytes());
+    combined.update(&positions.1.to_be_bytes());
+    combined.update(lifecycle_digest.as_ref());
+    combined.update(activity_digest.as_ref());
+    let digest = combined.finish();
+    Some(digest.as_ref().try_into().ok()?)
+}
+
+fn update_event_digest(context: &mut Context, event: &StreamEvent) -> Option<()> {
+    let encoded = serde_json::to_vec(event).ok()?;
+    let length = u64::try_from(encoded.len()).ok()?;
+    context.update(&length.to_be_bytes());
+    context.update(&encoded);
+    Some(())
+}
+
+fn expired_cursor(error: &mut dyn Write) -> io::Result<i32> {
+    usage_error(
+        error,
+        Some("task-history"),
+        "cursor expired: acknowledged history changed or is unavailable; start without --after",
+    )
 }
 
 #[derive(Serialize)]
