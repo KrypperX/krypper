@@ -153,7 +153,7 @@ mod linux {
         let Some(mut status_pipe) = take_fd(STATUS_FD) else {
             return 126;
         };
-        let Some(mut acknowledgement) = take_fd(ACK_FD) else {
+        let Some(acknowledgement) = take_fd(ACK_FD) else {
             let _ = write_status(
                 &mut status_pipe,
                 RunnerStatus::Failed { errno: libc::EBADF },
