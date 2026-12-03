@@ -24,6 +24,60 @@ use super::request::*;
 
 const MAX_PRE_SEND_RETRIES: usize = 1;
 const PRE_SEND_RETRY_DELAY: Duration = Duration::from_millis(100);
+const CANCELLATION_SSE_READ_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Retries only the bounded per-read timeout installed for cancellation-aware SSE requests.
+/// Other transport errors remain terminal, and cancellation is checked between read attempts.
+struct CancellableSseBodyReader<'a, R> {
+    reader: R,
+    cancellation: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl<'a, R> CancellableSseBodyReader<'a, R> {
+    fn new(reader: R, cancellation: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            reader,
+            cancellation,
+        }
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for CancellableSseBodyReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if task_cancellation_requested(self.cancellation) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "task cancelled",
+                ));
+            }
+            match self.reader.read(buffer) {
+                Err(error) if self.cancellation.is_some() && is_per_read_timeout(&error) => {
+                    continue;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+fn is_per_read_timeout(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<ureq::Error>())
+        .is_some_and(|source| matches!(source, ureq::Error::Timeout(ureq::Timeout::PerRead)))
+}
+
+fn is_cancelled_poll_timeout(
+    error: &ureq::Error,
+    cancellation: Option<&std::sync::atomic::AtomicBool>,
+) -> bool {
+    task_cancellation_requested(cancellation)
+        && matches!(error, ureq::Error::Timeout(ureq::Timeout::PerRead))
+}
 
 /// Retry only failures whose error kind guarantees that request transmission
 /// has not begun. Generic I/O and send/receive timeouts are ambiguous.
@@ -348,14 +402,19 @@ where
         return Err(ModelError::RequestTooLarge);
     }
     let response = send_with_pre_send_retry(|| {
-        let request = apply_auth(
-            provider,
-            agent
-                .post(endpoint)
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/event-stream"),
-            api_key,
-        );
+        let request = agent.post(endpoint);
+        let request = if cancellation.is_some() {
+            request
+                .config()
+                .timeout_per_read(Some(CANCELLATION_SSE_READ_POLL_INTERVAL))
+                .build()
+        } else {
+            request
+        };
+        let request = request
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream");
+        let request = apply_auth(provider, request, api_key);
         let request = if provider == ModelProvider::Anthropic {
             request.header("anthropic-version", providers::ANTHROPIC_API_VERSION)
         } else {
@@ -367,13 +426,18 @@ where
                 request.header(*name, *value)
             });
         request.send(body)
-    })
-    .map_err(|error| match error {
-        ureq::Error::StatusCode(status) => ModelError::ProviderHttpStatus(provider, status),
-        _ => ModelError::ProviderTransport(provider),
-    })?;
+    });
+    let response = match response {
+        Ok(response) => response,
+        Err(error) if is_cancelled_poll_timeout(&error, cancellation) => return Ok(()),
+        Err(ureq::Error::StatusCode(status)) => {
+            return Err(ModelError::ProviderHttpStatus(provider, status));
+        }
+        Err(_) => return Err(ModelError::ProviderTransport(provider)),
+    };
     let mut response_body = response.into_body();
-    let mut reader = response_body.as_reader();
+    let reader = response_body.as_reader();
+    let mut reader = CancellableSseBodyReader::new(reader, cancellation);
     match consume_sse_with_optional_cancellation(
         &mut reader,
         MAX_MODEL_RESPONSE_BYTES,
@@ -544,6 +608,34 @@ mod transport_configuration_tests {
     use super::*;
     use std::cell::Cell;
 
+    struct TimeoutThenByte {
+        timeout: Option<ureq::Timeout>,
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl std::io::Read for TimeoutThenByte {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(timeout) = self.timeout.take() {
+                return Err(std::io::Error::other(ureq::Error::Timeout(timeout)));
+            }
+            buffer[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    struct FailingRead {
+        error: Option<std::io::Error>,
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl std::io::Read for FailingRead {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(self.error.take().expect("only one read is expected"))
+        }
+    }
+
     #[test]
     fn loopback_and_hosted_agents_have_distinct_connection_budgets() {
         assert_eq!(
@@ -558,6 +650,129 @@ mod transport_configuration_tests {
             hosted_model_agent().config().timeouts().global,
             Some(REQUEST_TIMEOUT)
         );
+    }
+
+    #[test]
+    fn cancellable_sse_reader_retries_only_per_read_timeouts() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let cancellation = AtomicBool::new(false);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source = TimeoutThenByte {
+            timeout: Some(ureq::Timeout::PerRead),
+            reads: Arc::clone(&reads),
+        };
+        let mut reader = CancellableSseBodyReader::new(source, Some(&cancellation));
+        let mut byte = [0; 1];
+
+        assert_eq!(reader.read(&mut byte).expect("poll then receive data"), 1);
+        assert_eq!(byte, [b'x']);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn cancellable_sse_reader_keeps_overall_and_body_timeouts_terminal() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        for timeout in [ureq::Timeout::Global, ureq::Timeout::RecvBody] {
+            let cancellation = AtomicBool::new(false);
+            let reads = Arc::new(AtomicUsize::new(0));
+            let source = TimeoutThenByte {
+                timeout: Some(timeout),
+                reads: Arc::clone(&reads),
+            };
+            let mut reader = CancellableSseBodyReader::new(source, Some(&cancellation));
+            let error = reader
+                .read(&mut [0; 1])
+                .expect_err("overall timeout is terminal");
+
+            assert!(matches!(
+                error
+                    .get_ref()
+                    .and_then(|source| source.downcast_ref::<ureq::Error>()),
+                Some(ureq::Error::Timeout(
+                    ureq::Timeout::Global | ureq::Timeout::RecvBody
+                ))
+            ));
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn cancellable_sse_reader_keeps_ordinary_transport_errors_terminal() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let cancellation = AtomicBool::new(false);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source = FailingRead {
+            error: Some(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset",
+            )),
+            reads: Arc::clone(&reads),
+        };
+        let mut reader = CancellableSseBodyReader::new(source, Some(&cancellation));
+        let error = reader
+            .read(&mut [0; 1])
+            .expect_err("connection reset is terminal");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sse_reader_without_cancellation_does_not_retry_per_read_timeout() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source = TimeoutThenByte {
+            timeout: Some(ureq::Timeout::PerRead),
+            reads: Arc::clone(&reads),
+        };
+        let mut reader = CancellableSseBodyReader::new(source, None);
+        let error = reader
+            .read(&mut [0; 1])
+            .expect_err("no signal keeps existing behavior");
+
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<ureq::Error>()),
+            Some(ureq::Error::Timeout(ureq::Timeout::PerRead))
+        ));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn send_error_is_cancelled_only_for_an_active_per_read_poll_timeout() {
+        use std::sync::atomic::AtomicBool;
+
+        let cancellation = AtomicBool::new(true);
+        assert!(is_cancelled_poll_timeout(
+            &ureq::Error::Timeout(ureq::Timeout::PerRead),
+            Some(&cancellation)
+        ));
+        for error in [
+            ureq::Error::Timeout(ureq::Timeout::Global),
+            ureq::Error::Timeout(ureq::Timeout::RecvBody),
+            ureq::Error::StatusCode(503),
+        ] {
+            assert!(!is_cancelled_poll_timeout(&error, Some(&cancellation)));
+        }
+
+        cancellation.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!is_cancelled_poll_timeout(
+            &ureq::Error::Timeout(ureq::Timeout::PerRead),
+            Some(&cancellation)
+        ));
     }
 
     #[test]

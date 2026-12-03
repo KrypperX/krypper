@@ -122,7 +122,8 @@ fn approved_registered_dispatch_revalidates_and_invokes_once_per_approval() {
             .to_owned()
     }
 
-    let mut session = TaskSession::new();
+    let workspace = crate::test_support::TempDir::with_prefix("krypper-extension-approval-");
+    let mut session = TaskSession::new_in_workspace(workspace.path()).expect("workspace session");
     let task_id = session.create_task("approved extension").id();
     let turn_id = {
         let task = session.get_task_mut(task_id).expect("task");
