@@ -1,5 +1,6 @@
 //! Descriptor-relative copying for a disposable Linux runner workspace.
 
+use crate::runner_contract::WORKSPACE_TMPFS_BYTES;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir, Stat};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -8,8 +9,6 @@ use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd};
 
-/// Total tmpfs capacity, including copy overhead and post-copy write headroom.
-pub const WORKSPACE_TMPFS_BYTES: u64 = 256 * 1024 * 1024;
 const PROFILE_LIMITS: Limits = Limits {
     file_bytes: 32 * 1024 * 1024,
     total_bytes: 128 * 1024 * 1024,

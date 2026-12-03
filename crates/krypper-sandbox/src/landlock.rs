@@ -46,7 +46,7 @@ const WRITE_ACCESS_ABI_1: u64 = ACCESS_FS_WRITE_FILE
     | ACCESS_FS_MAKE_BLOCK
     | ACCESS_FS_MAKE_SYM;
 
-const BROKER_READ_ACCESS_ABI_1: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
+const READ_EXECUTE_ACCESS_ABI_1: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
 
 #[repr(C)]
 struct RulesetAttr {
@@ -85,41 +85,21 @@ pub(crate) fn apply_fixed_write_policy() -> io::Result<LandlockSetupStatus> {
     if abi >= 5 {
         handled_access_fs |= ACCESS_FS_IOCTL_DEV;
     }
-    let ruleset_attr = RulesetAttr { handled_access_fs };
-    // SAFETY: `ruleset_attr` has the UAPI's C layout and remains valid for this call; its exact
-    // size and the fixed zero flags select the handled-filesystem-rights ruleset operation.
-    let ruleset_fd = unsafe {
-        libc::syscall(
-            LANDLOCK_CREATE_RULESET,
-            std::ptr::addr_of!(ruleset_attr).cast::<libc::c_void>(),
-            std::mem::size_of::<RulesetAttr>(),
-            0u32,
-        )
-    };
-    if ruleset_fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the successful syscall returned a fresh owned descriptor, transferred to File.
-    let ruleset = unsafe { std::fs::File::from_raw_fd(ruleset_fd as RawFd) };
+    let ruleset = create_filesystem_ruleset(handled_access_fs)?;
 
     for scratch in [
         crate::runner_contract::OFFLINE_CARGO_HOME,
         crate::runner_contract::OFFLINE_CARGO_TARGET_DIR,
         crate::runner_contract::OFFLINE_CARGO_TMPDIR,
     ] {
-        add_write_rule(ruleset.as_raw_fd(), scratch, handled_access_fs)?;
+        add_directory_rule(ruleset.as_raw_fd(), scratch, handled_access_fs)?;
     }
     // Subprocesses commonly request Stdio::null() for stdout/stderr. Bubblewrap supplies a
     // private /dev tree, so allow only file writes to its null device; this rule never grants the
     // device-ioctl right, which Landlock can enforce starting with ABI 5.
     add_null_device_write_rule(ruleset.as_raw_fd())?;
 
-    // SAFETY: `ruleset` owns a live Landlock ruleset descriptor and the fixed zero flags are valid.
-    let result = unsafe { libc::syscall(LANDLOCK_RESTRICT_SELF, ruleset.as_raw_fd(), 0u32) };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
+    restrict_filesystem(&ruleset)?;
     Ok(LandlockSetupStatus::Applied { abi })
 }
 
@@ -141,10 +121,74 @@ pub(crate) fn apply_broker_no_filesystem_access_policy() -> io::Result<LandlockS
         return Ok(LandlockSetupStatus::Unavailable { abi: Some(abi) });
     }
 
+    let ruleset = create_filesystem_ruleset(broker_handled_access(abi))?;
+    restrict_filesystem(&ruleset)?;
+    Ok(LandlockSetupStatus::Applied { abi })
+}
+
+/// Confine payload path-based data access after the temporary workspace copy. The lower
+/// mount and shared mount ancestors are deliberately absent. Landlock does not revoke open
+/// descriptors, so the runner must close the lower handles before entering this policy.
+pub(crate) fn apply_bounded_workspace_policy() -> io::Result<LandlockSetupStatus> {
+    use crate::runner_contract::{
+        OFFLINE_CARGO_HOME, OFFLINE_CARGO_TARGET_DIR, OFFLINE_CARGO_TMPDIR, REGISTRY_MOUNT,
+        TOOLCHAIN_MOUNT, WORKSPACE_MOUNT,
+    };
+    apply_bounded_workspace_allowlist(
+        &["/usr", "/lib", "/lib64", TOOLCHAIN_MOUNT.1],
+        &[REGISTRY_MOUNT.1, "/dev"],
+        &[
+            WORKSPACE_MOUNT.1,
+            OFFLINE_CARGO_HOME,
+            OFFLINE_CARGO_TARGET_DIR,
+            OFFLINE_CARGO_TMPDIR,
+        ],
+        true,
+    )
+}
+
+fn apply_bounded_workspace_allowlist(
+    read_execute: &[&str],
+    read_only: &[&str],
+    writable: &[&str],
+    allow_private_null: bool,
+) -> io::Result<LandlockSetupStatus> {
+    let abi = match query_abi() {
+        Ok(abi) => abi,
+        Err(error) if abi_unavailable(&error) => {
+            return Ok(LandlockSetupStatus::Unavailable { abi: None });
+        }
+        Err(error) => return Err(error),
+    };
+    if !(MIN_LANDLOCK_ABI..=MAX_LANDLOCK_ABI).contains(&abi) {
+        return Ok(LandlockSetupStatus::Unavailable { abi: Some(abi) });
+    }
     let handled_access_fs = broker_handled_access(abi);
+    let ruleset = create_filesystem_ruleset(handled_access_fs)?;
+    for path in read_execute {
+        add_directory_rule(ruleset.as_raw_fd(), path, READ_EXECUTE_ACCESS_ABI_1)?;
+    }
+    for path in read_only {
+        add_directory_rule(
+            ruleset.as_raw_fd(),
+            path,
+            ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR,
+        )?;
+    }
+    for path in writable {
+        add_directory_rule(ruleset.as_raw_fd(), path, handled_access_fs)?;
+    }
+    if allow_private_null {
+        add_null_device_write_rule(ruleset.as_raw_fd())?;
+    }
+    restrict_filesystem(&ruleset)?;
+    Ok(LandlockSetupStatus::Applied { abi })
+}
+
+fn create_filesystem_ruleset(handled_access_fs: u64) -> io::Result<std::fs::File> {
     let ruleset_attr = RulesetAttr { handled_access_fs };
-    // SAFETY: the attribute uses the kernel UAPI layout and remains live through the call. A
-    // ruleset with no allow rules denies all handled filesystem rights after restriction.
+    // SAFETY: `ruleset_attr` has the UAPI's C layout and remains valid for this call; its exact
+    // size and the fixed zero flags select the handled-filesystem-rights ruleset operation.
     let ruleset_fd = unsafe {
         libc::syscall(
             LANDLOCK_CREATE_RULESET,
@@ -156,17 +200,22 @@ pub(crate) fn apply_broker_no_filesystem_access_policy() -> io::Result<LandlockS
     if ruleset_fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the successful syscall returned a fresh descriptor owned by this File.
-    let ruleset = unsafe { std::fs::File::from_raw_fd(ruleset_fd as RawFd) };
-    // SAFETY: the live ruleset descriptor is valid and the fixed zero flags are supported.
-    if unsafe { libc::syscall(LANDLOCK_RESTRICT_SELF, ruleset.as_raw_fd(), 0u32) } < 0 {
+    // SAFETY: the successful syscall returned a fresh owned descriptor, transferred to File.
+    Ok(unsafe { std::fs::File::from_raw_fd(ruleset_fd as RawFd) })
+}
+
+fn restrict_filesystem(ruleset: &std::fs::File) -> io::Result<()> {
+    // SAFETY: `ruleset` owns a live Landlock ruleset descriptor and the fixed zero flags are valid.
+    let result = unsafe { libc::syscall(LANDLOCK_RESTRICT_SELF, ruleset.as_raw_fd(), 0u32) };
+    if result < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(LandlockSetupStatus::Applied { abi })
+
+    Ok(())
 }
 
 fn broker_handled_access(abi: i32) -> u64 {
-    let mut handled_access_fs = BROKER_READ_ACCESS_ABI_1 | WRITE_ACCESS_ABI_1;
+    let mut handled_access_fs = READ_EXECUTE_ACCESS_ABI_1 | WRITE_ACCESS_ABI_1;
     if abi >= 2 {
         handled_access_fs |= ACCESS_FS_REFER;
     }
@@ -197,7 +246,7 @@ fn query_abi() -> io::Result<i32> {
     }
 }
 
-fn add_write_rule(ruleset_fd: RawFd, path: &str, access: u64) -> io::Result<()> {
+fn add_directory_rule(ruleset_fd: RawFd, path: &str, access: u64) -> io::Result<()> {
     let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
@@ -249,7 +298,7 @@ mod tests {
         abi_unavailable, apply_broker_no_filesystem_access_policy, broker_handled_access,
         PathBeneathAttr, ACCESS_FS_EXECUTE, ACCESS_FS_IOCTL_DEV, ACCESS_FS_READ_DIR,
         ACCESS_FS_READ_FILE, ACCESS_FS_REFER, ACCESS_FS_TRUNCATE, ACCESS_FS_WRITE_FILE,
-        BROKER_READ_ACCESS_ABI_1, NULL_DEVICE_WRITE_ACCESS, WRITE_ACCESS_ABI_1,
+        NULL_DEVICE_WRITE_ACCESS, READ_EXECUTE_ACCESS_ABI_1, WRITE_ACCESS_ABI_1,
     };
     use std::fs::OpenOptions;
     use std::io;
@@ -276,12 +325,12 @@ mod tests {
     #[test]
     fn broker_policy_handles_read_execution_and_write_rights() {
         assert_eq!(
-            BROKER_READ_ACCESS_ABI_1,
+            READ_EXECUTE_ACCESS_ABI_1,
             ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR
         );
         assert_eq!(
             broker_handled_access(1),
-            BROKER_READ_ACCESS_ABI_1 | WRITE_ACCESS_ABI_1
+            READ_EXECUTE_ACCESS_ABI_1 | WRITE_ACCESS_ABI_1
         );
         assert_eq!(broker_handled_access(2) & ACCESS_FS_REFER, ACCESS_FS_REFER);
         assert_eq!(
@@ -385,6 +434,63 @@ mod tests {
             file_write_denied,
             "Landlock must deny opening a host file for writing"
         );
+    }
+
+    #[test]
+    fn bounded_workspace_rules_allow_copy_writes_without_opening_source_data() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "krypper-bounded-landlock-{}-{unique}",
+            std::process::id()
+        ));
+        let (source, copy, read_only) = (root.join("lower"), root.join("copy"), root.join("read"));
+        for dir in [&source, &copy, &read_only] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("canary"), b"original").unwrap();
+        }
+        let cleanup_root = root.clone();
+        let result = std::thread::spawn(move || -> io::Result<Option<()>> {
+            // SAFETY: restrict only this disposable worker; the parent owns fixture cleanup.
+            if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let state = super::apply_bounded_workspace_allowlist(
+                &[],
+                &[read_only.to_str().unwrap()],
+                &[copy.to_str().unwrap()],
+                false,
+            )?;
+            if !matches!(state, crate::LandlockSetupStatus::Applied { .. }) {
+                return Ok(None);
+            }
+            let denied = |error: io::Error| {
+                assert!(matches!(
+                    error.raw_os_error(),
+                    Some(libc::EACCES | libc::EPERM)
+                ));
+            };
+            assert_eq!(fs::read(read_only.join("canary"))?, b"original");
+            denied(fs::write(read_only.join("canary"), b"denied").unwrap_err());
+            denied(fs::read(source.join("canary")).unwrap_err());
+            denied(fs::read_dir(&source).unwrap_err());
+            denied(fs::write(source.join("canary"), b"denied").unwrap_err());
+            fs::write(copy.join("canary"), b"copy changed")?;
+            assert_eq!(fs::read(copy.join("canary"))?, b"copy changed");
+            Ok(Some(()))
+        })
+        .join();
+        let unchanged = fs::read(cleanup_root.join("lower/canary"));
+        fs::remove_dir_all(cleanup_root).unwrap();
+        if result.unwrap().unwrap().is_none() {
+            eprintln!("skipped bounded workspace data checks: Landlock unavailable");
+        }
+        assert_eq!(unchanged.unwrap(), b"original");
     }
 
     #[test]

@@ -36,7 +36,9 @@ mod bounded_workspace;
     )
 ))]
 #[doc(hidden)]
-pub use bounded_workspace::{copy_bounded_workspace, WORKSPACE_TMPFS_BYTES};
+pub use bounded_workspace::copy_bounded_workspace;
+#[doc(hidden)]
+pub use runner_contract::WORKSPACE_TMPFS_BYTES;
 
 pub use crate::managed_connect::{ManagedConnectPolicy, ManagedConnectPolicyError};
 
@@ -73,6 +75,13 @@ pub fn apply_landlock_write_policy() -> io::Result<LandlockSetupStatus> {
     {
         Ok(LandlockSetupStatus::Unavailable { abi: None })
     }
+}
+
+/// Apply the fixed bounded-copy workspace filesystem allowlist from the trusted runner.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn apply_bounded_workspace_landlock_policy() -> io::Result<LandlockSetupStatus> {
+    landlock::apply_bounded_workspace_policy()
 }
 
 /// Entry point for the fixed, pinned Linux managed CONNECT helper executable.
@@ -1329,6 +1338,7 @@ pub enum SandboxControl {
     CapabilityDrop,
     ReadOnlySystemMounts,
     ReadOnlyWorkspace,
+    BoundedWorkspaceSnapshot,
     ReadOnlyToolchain,
     ReadOnlyRegistry,
     TemporaryFilesystems,
@@ -1479,6 +1489,7 @@ impl SandboxIsolationEvidence {
                 && !matches!(
                     record.control,
                     SandboxControl::LandlockFilesystemWrites
+                        | SandboxControl::BoundedWorkspaceSnapshot
                         | SandboxControl::IsolatedLoopbackNetwork
                         | SandboxControl::ManagedConnectProxy
                         | SandboxControl::ManagedBrokerSeccompFilter
@@ -1499,6 +1510,14 @@ impl SandboxIsolationEvidence {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn bounded_workspace_applied(&mut self) {
+        self.set_status(
+            SandboxControl::BoundedWorkspaceSnapshot,
+            SandboxEvidenceStatus::Applied,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn landlock_unavailable(&mut self) {
         self.set_status(
             SandboxControl::LandlockFilesystemWrites,
@@ -1514,6 +1533,7 @@ impl SandboxIsolationEvidence {
             if matches!(
                 record.control,
                 SandboxControl::LandlockFilesystemWrites
+                    | SandboxControl::BoundedWorkspaceSnapshot
                     | SandboxControl::IsolatedLoopbackNetwork
                     | SandboxControl::ManagedConnectProxy
                     | SandboxControl::ManagedBrokerSeccompFilter

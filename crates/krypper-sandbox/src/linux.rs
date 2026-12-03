@@ -111,11 +111,18 @@ fn cargo_command_args(
     args
 }
 
-fn landlock_runner_command_args(
+pub(super) fn landlock_runner_command_args(
     requirement: LandlockRequirement,
     requirements: &ValidatedExecutionRequirements,
     test_filter: Option<&str>,
 ) -> io::Result<Vec<std::ffi::OsString>> {
+    let bounded_copy = requirements.workspace() == crate::WorkspaceRequirement::BoundedCopyV1;
+    if bounded_copy && (requirement != LandlockRequirement::Required || test_filter.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bounded workspace requires direct argv and mandatory Landlock",
+        ));
+    }
     let mut args = vec![
         "--".into(),
         RUNNER_MOUNT_PATH.into(),
@@ -130,7 +137,9 @@ fn landlock_runner_command_args(
             LandlockRequirement::Required => "--required".into(),
         },
     ];
-    if crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id()) {
+    if bounded_copy
+        || crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id())
+    {
         args.extend(["--profile".into(), requirements.profile_id().into()]);
         if requirements.uses_isolated_loopback() || requirements.uses_managed_connect() {
             use std::os::unix::fs::MetadataExt;

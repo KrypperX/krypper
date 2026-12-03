@@ -8,9 +8,10 @@ mod loopback_verify;
 mod linux {
     use krypper_sandbox::runner_contract::{
         is_valid_read_only_exec_arguments, is_valid_test_filter, is_valid_workspace_relative_path,
-        workspace_cwd_path, FIXED_CARGO_ARGUMENTS, ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID,
-        READ_ONLY_EXEC_PROFILE_ID, RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH,
-        WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
+        workspace_cwd_path, BOUNDED_COPY_EXEC_PROFILE_ID, FIXED_CARGO_ARGUMENTS,
+        ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID, READ_ONLY_EXEC_PROFILE_ID,
+        RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH, WORKSPACE_CWD_MOUNT_FD,
+        WORKSPACE_MOUNT,
     };
     use krypper_sandbox::runner_protocol::{
         encode_status, RunnerStatus, ACK_FD, ACK_FRAME, NETWORK_HANDOFF_FD, STATUS_FD,
@@ -67,7 +68,24 @@ mod linux {
             return report_failure(error.raw_os_error().unwrap_or(libc::EIO));
         }
 
-        let mut status = match apply_landlock_write_policy() {
+        let bounded_copy = invocation.profile_id == BOUNDED_COPY_EXEC_PROFILE_ID;
+        let policy_result = if bounded_copy {
+            // This descriptor originally supplied the Bubblewrap read-only bind. A pathname
+            // open below pins the actual lower mount, not the original host-side descriptor.
+            if let Err(error) = close_if_open(WORKSPACE_MOUNT.0)
+                .and_then(|()| prepare_bounded_workspace(&invocation.working_directory))
+            {
+                eprintln!("bounded workspace preparation failed before payload: {error}");
+                return report_failure(error.raw_os_error().unwrap_or(libc::EIO));
+            }
+            krypper_sandbox::apply_bounded_workspace_landlock_policy()
+        } else {
+            apply_landlock_write_policy()
+        };
+        let mut status = match policy_result {
+            Ok(LandlockSetupStatus::Applied { abi }) if bounded_copy => {
+                RunnerStatus::BoundedWorkspaceApplied { abi }
+            }
             Ok(LandlockSetupStatus::Applied { abi }) => RunnerStatus::Applied { abi },
             Ok(LandlockSetupStatus::Unavailable { abi }) => RunnerStatus::Unavailable { abi },
             Err(error) => RunnerStatus::Failed {
@@ -175,6 +193,7 @@ mod linux {
         {
             let profile_id = match arguments[8].as_str() {
                 READ_ONLY_EXEC_PROFILE_ID => READ_ONLY_EXEC_PROFILE_ID,
+                BOUNDED_COPY_EXEC_PROFILE_ID => BOUNDED_COPY_EXEC_PROFILE_ID,
                 ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID => {
                     ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                 }
@@ -261,19 +280,23 @@ mod linux {
         }
     }
 
-    fn valid_execution_context(invocation: &Invocation) -> bool {
-        let expected_cwd = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
-            invocation.profile_id,
-        ) {
-            workspace_cwd_path(&invocation.working_directory).unwrap_or_default()
-        } else if invocation.working_directory == "." {
+    fn expected_working_directories(invocation: &Invocation) -> Option<(String, String)> {
+        let payload_cwd = workspace_cwd_path(&invocation.working_directory)?;
+        let setup_cwd = if invocation.profile_id == BOUNDED_COPY_EXEC_PROFILE_ID {
+            // Nested directories do not exist in the tmpfs at Bubblewrap setup time.
             WORKSPACE_MOUNT.1.to_owned()
         } else {
-            format!("{}/{}/", WORKSPACE_MOUNT.1, invocation.working_directory)
+            payload_cwd.clone()
+        };
+        Some((setup_cwd, payload_cwd))
+    }
+
+    fn valid_execution_context(invocation: &Invocation) -> bool {
+        let Some((setup_cwd, expected_pwd)) = expected_working_directories(invocation) else {
+            return false;
         };
         if std::env::current_exe().ok().as_deref() != Some(Path::new(RUNNER_MOUNT_PATH))
-            || std::env::current_dir().ok().as_deref()
-                != Some(Path::new(expected_cwd.trim_end_matches('/')))
+            || std::env::current_dir().ok().as_deref() != Some(Path::new(&setup_cwd))
         {
             return false;
         }
@@ -283,7 +306,6 @@ mod linux {
         let Some(actual) = actual else {
             return false;
         };
-        let expected_pwd = expected_cwd.trim_end_matches('/');
         let expected = krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
             .iter()
             .map(|(name, value)| {
@@ -298,6 +320,51 @@ mod linux {
             })
             .collect::<BTreeMap<_, _>>();
         actual == expected
+    }
+
+    #[cfg(all(
+        target_endian = "little",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))]
+    fn prepare_bounded_workspace(relative_cwd: &str) -> std::io::Result<()> {
+        use krypper_sandbox::runner_contract::BOUNDED_COPY_SOURCE_MOUNT;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let open_mount = |path: &str| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+                .open(path)
+        };
+        let lower = open_mount(BOUNDED_COPY_SOURCE_MOUNT.1)?;
+        let workspace = open_mount(WORKSPACE_MOUNT.1)?;
+        let cwd = krypper_sandbox::copy_bounded_workspace(&lower, &workspace, relative_cwd)?;
+        // Before Landlock and the status/ACK exchange, release both mount handles and enter the
+        // directory pinned in the completed snapshot. Its descriptor is closed on return.
+        drop(lower);
+        drop(workspace);
+        // SAFETY: the successful copy returned an owned descriptor for a validated directory.
+        if unsafe { libc::fchdir(cwd.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(all(
+        target_endian = "little",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )))]
+    fn prepare_bounded_workspace(_relative_cwd: &str) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
     }
 
     fn take_fd(fd: i32) -> Option<File> {
@@ -360,6 +427,44 @@ mod linux {
     mod tests {
         use super::{parse_invocation, Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD};
         use krypper_sandbox::runner_contract::RUNNER_MOUNT_PATH;
+
+        #[test]
+        fn bounded_copy_runner_requires_landlock_and_starts_at_tmpfs_root() {
+            let args: Vec<String> = [
+                RUNNER_MOUNT_PATH,
+                "--krypper-landlock-runner-v1",
+                "--status-fd",
+                &STATUS_FD.to_string(),
+                "--ack-fd",
+                &ACK_FD.to_string(),
+                "--required",
+                "--profile",
+                krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID,
+                "--cwd",
+                "nested/project",
+                "--",
+                CARGO_EXECUTABLE,
+                "check",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            let invocation = parse_invocation(&args).unwrap();
+            assert_eq!(invocation.requirement, Requirement::Required);
+            assert_eq!(
+                super::expected_working_directories(&invocation),
+                Some(("/workspace".into(), "/workspace/nested/project".into()))
+            );
+            let mut invalid = args.clone();
+            invalid[6] = "--optional".into();
+            assert!(parse_invocation(&invalid).is_none());
+            invalid = args.clone();
+            invalid[10] = "../host".into();
+            assert!(parse_invocation(&invalid).is_none());
+            invalid = args;
+            invalid[8] = "transactional_workspace_exec_v1".into();
+            assert!(parse_invocation(&invalid).is_none());
+        }
 
         fn invocation(requirement: &str, cargo_tail: &[&str]) -> Vec<String> {
             let mut args = vec![

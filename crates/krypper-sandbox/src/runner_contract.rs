@@ -15,6 +15,11 @@ pub const RUNNER_MOUNT_FD: i32 = 206;
 pub const MANAGED_CONNECT_BROKER_EXEC_FD: i32 = 210;
 pub const RUNNER_MOUNT_PATH: &str = "/run/krypper-sandbox-runner";
 pub const WORKSPACE_MOUNT: (i32, &str) = (200, "/workspace");
+/// Total tmpfs capacity, including copy overhead and post-copy write headroom.
+pub const WORKSPACE_TMPFS_BYTES: u64 = 256 * 1024 * 1024;
+/// Same host-owned descriptor as the legacy workspace, mounted at a distinct read-only path.
+pub const BOUNDED_COPY_SOURCE_MOUNT: (i32, &str) =
+    (WORKSPACE_MOUNT.0, "/run/krypper-workspace-source");
 pub const TOOLCHAIN_MOUNT: (i32, &str) = (201, "/toolchain");
 pub const REGISTRY_MOUNT: (i32, &str) = (202, "/cargo/registry");
 /// Descriptor used to bind a separately pinned workspace working directory for direct argv.
