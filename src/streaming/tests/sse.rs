@@ -230,7 +230,7 @@ fn slow_sse_sink_blocks_the_next_input_read_until_delivery_returns() {
     struct CountedReader {
         reads: Arc<AtomicUsize>,
         delivered_events: Arc<AtomicUsize>,
-        returned_event: bool,
+        returned_chunk: bool,
     }
     impl Read for CountedReader {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -238,7 +238,7 @@ fn slow_sse_sink_blocks_the_next_input_read_until_delivery_returns() {
                 return Ok(0);
             }
             self.reads.fetch_add(1, Ordering::SeqCst);
-            if self.returned_event {
+            if self.returned_chunk {
                 assert_eq!(
                     self.delivered_events.load(Ordering::SeqCst),
                     2,
@@ -254,7 +254,7 @@ fn slow_sse_sink_blocks_the_next_input_read_until_delivery_returns() {
             )
             .as_bytes();
             buffer[..bytes.len()].copy_from_slice(bytes);
-            self.returned_event = true;
+            self.returned_chunk = true;
             Ok(bytes.len())
         }
     }
@@ -293,7 +293,7 @@ fn slow_sse_sink_blocks_the_next_input_read_until_delivery_returns() {
         let mut reader = CountedReader {
             reads: worker_reads,
             delivered_events: reader_delivered_events,
-            returned_event: false,
+            returned_chunk: false,
         };
         let mut emitter = StreamEmitter::new(GatedSink {
             started: sink_started_tx,
