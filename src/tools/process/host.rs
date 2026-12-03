@@ -111,6 +111,7 @@ struct CapturedOutput {
     retained: usize,
     limit_exceeded: bool,
     observer_stopped: bool,
+    observer_panicked: bool,
 }
 
 /// Drains currently available bytes without blocking in bounded chunks.
@@ -425,6 +426,10 @@ fn run_with_limits_and_observer(
                 output.observer_stopped = true;
             }
             Err(error) => {
+                if output_delivery.observer_panicked() {
+                    output.observer_stopped = true;
+                    output.observer_panicked = true;
+                }
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                 terminal_diagnostic = Some(error.to_string());
                 break;
@@ -453,6 +458,10 @@ fn run_with_limits_and_observer(
                 output.observer_stopped = true;
             }
             Err(error) => {
+                if output_delivery.observer_panicked() {
+                    output.observer_stopped = true;
+                    output.observer_panicked = true;
+                }
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                 terminal_diagnostic = Some(error.to_string());
                 break;
@@ -512,6 +521,13 @@ fn run_with_limits_and_observer(
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
             Err(error) => {
+                if output_delivery.observer_panicked() {
+                    output.observer_stopped = true;
+                    output.observer_panicked = true;
+                    terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
+                    terminal_diagnostic = Some(error.to_string());
+                    continue;
+                }
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                 terminal_diagnostic = Some(error.to_string());
                 break;
@@ -534,6 +550,13 @@ fn run_with_limits_and_observer(
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
             Err(error) => {
+                if output_delivery.observer_panicked() {
+                    output.observer_stopped = true;
+                    output.observer_panicked = true;
+                    terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
+                    terminal_diagnostic = Some(error.to_string());
+                    continue;
+                }
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                 terminal_diagnostic = Some(error.to_string());
                 break;
@@ -567,7 +590,15 @@ fn run_with_limits_and_observer(
             diagnostic = Some(CLEANUP_DIAGNOSTIC.into());
         }
     }
-    if output.observer_stopped {
+    if output.observer_panicked {
+        if let Some(diagnostic) = &mut diagnostic {
+            if !diagnostic.contains("process output observer panicked") {
+                diagnostic.push_str("; process output observer panicked");
+            }
+        } else {
+            diagnostic = Some("process output observer panicked".into());
+        }
+    } else if output.observer_stopped {
         if let Some(diagnostic) = &mut diagnostic {
             diagnostic.push_str("; process output observer stopped; process cancelled");
         } else {
@@ -1294,11 +1325,16 @@ mod tests {
 
         let request = HostProcessRequest::new(
             "/bin/sh".into(),
-            vec!["-c".into(), "printf first; sleep 30".into()],
+            vec![
+                "-c".into(),
+                "head -c 20000 /dev/zero | tr '\\000' x; sleep 30".into(),
+            ],
             "/tmp".into(),
         )
         .unwrap();
+        let mut delivered = 0;
         let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| -> ControlFlow<()> {
+            delivered += 1;
             panic!("observer panic fixture")
         };
         let result = run_with_limits_and_observer(
@@ -1317,6 +1353,9 @@ mod tests {
             .diagnostic
             .as_deref()
             .is_some_and(|message| message.contains("process output observer panicked")));
+        assert_eq!(delivered, 1, "panic must stop later observer callbacks");
+        assert!(result.stdout.len() <= krypper_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES);
+        assert!(result.stdout.bytes().all(|byte| byte == b'x'));
     }
 
     #[cfg(target_os = "linux")]

@@ -2,6 +2,7 @@ use super::*;
 use crate::core::lifecycle::process_authorization::{GrantMode, GrantScope};
 use crate::test_support::TempDir;
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -28,6 +29,105 @@ fn running_turn(session: &mut TaskSession, task_id: Uuid) -> Uuid {
     let turn = task.create_turn().unwrap();
     task.transition_turn(turn, TurnState::Running).unwrap();
     turn
+}
+
+#[test]
+fn output_observer_entry_points_preserve_grant_authority_and_session_history() {
+    let workspace = TempDir::with_prefix("process-observer-authority-workspace-");
+    let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
+    let task_id = session.create_task("process observer authority").id();
+    let turn_id = running_turn(&mut session, task_id);
+    let snapshot_before = session.snapshot();
+    let checkpoint_error_before = format!("{:?}", session.export_checkpoint().unwrap_err());
+    let history_before = {
+        let task = session.get_task(task_id).unwrap();
+        let turn = task.get_turn(turn_id).unwrap();
+        (
+            task.events().to_vec(),
+            task.history().to_vec(),
+            task.activity_history().to_vec(),
+            turn.events().to_vec(),
+            turn.activity_history().to_vec(),
+        )
+    };
+
+    let direct_request = crate::tools::process::OfflineReadOnlyExecRequest::new(
+        crate::tools::process::SandboxExecutable::Cargo,
+        vec!["--version".into()],
+        ".",
+    )
+    .unwrap();
+    let host_request = crate::tools::process::HostProcessRequest::new(
+        "/usr/bin/printf".into(),
+        vec!["observer-must-not-run".into()],
+        workspace.path().display().to_string(),
+    )
+    .unwrap();
+    let mut delivered = 0;
+    let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| {
+        delivered += 1;
+        ControlFlow::Continue(())
+    };
+
+    assert_eq!(
+        session
+            .run_offline_cargo_tests_with_output_observer(task_id, turn_id, None, &mut observer,)
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied
+    );
+    assert_eq!(
+        session
+            .run_offline_read_only_exec_with_output_observer(
+                task_id,
+                turn_id,
+                &direct_request,
+                &mut observer,
+            )
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied
+    );
+    assert_eq!(
+        session
+            .run_full_access_host_process_with_output_observer(
+                task_id,
+                turn_id,
+                &host_request,
+                &mut observer,
+            )
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied
+    );
+
+    assert_eq!(
+        delivered, 0,
+        "denied execution must not invoke its observer"
+    );
+    assert_eq!(session.snapshot(), snapshot_before);
+    let task = session.get_task(task_id).unwrap();
+    let turn = task.get_turn(turn_id).unwrap();
+    assert_eq!(
+        (
+            task.events(),
+            task.history(),
+            task.activity_history(),
+            turn.events(),
+            turn.activity_history(),
+        ),
+        (
+            history_before.0.as_slice(),
+            history_before.1.as_slice(),
+            history_before.2.as_slice(),
+            history_before.3.as_slice(),
+            history_before.4.as_slice(),
+        )
+    );
+    assert_eq!(
+        format!("{:?}", session.export_checkpoint().unwrap_err()),
+        checkpoint_error_before
+    );
 }
 
 #[test]

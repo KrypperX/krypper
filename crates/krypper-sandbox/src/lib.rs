@@ -89,10 +89,10 @@ pub enum ProcessOutputStream {
 
 /// Receives one bounded process-output chunk synchronously while a run is supervised.
 ///
-/// Returning `Break(())` stops further output delivery and asks the supervisor
-/// to cancel the process. The callback runs inline with pipe draining: a slow
-/// observer applies backpressure, and the runner does not enqueue or retain
-/// additional output for it.
+/// Returning `Break(())` or panicking stops further output delivery and asks
+/// the supervisor to cancel the process. The callback runs inline with pipe
+/// draining: a slow observer applies backpressure, and the runner does not
+/// enqueue or retain additional output for it.
 pub trait ProcessOutputObserver {
     fn on_output(&mut self, chunk: ProcessOutputChunk<'_>) -> ControlFlow<()>;
 }
@@ -112,6 +112,7 @@ pub struct ProcessOutputDelivery<'a> {
     next_sequence: u64,
     observer: Option<&'a mut dyn ProcessOutputObserver>,
     stopped: bool,
+    observer_panicked: bool,
 }
 
 impl<'a> ProcessOutputDelivery<'a> {
@@ -121,7 +122,13 @@ impl<'a> ProcessOutputDelivery<'a> {
             next_sequence: 0,
             observer,
             stopped: false,
+            observer_panicked: false,
         }
+    }
+
+    /// Reports whether a callback panicked while a chunk was being delivered.
+    pub fn observer_panicked(&self) -> bool {
+        self.observer_panicked
     }
 
     /// Delivers the next chunk inline and returns `Break` from a rejecting observer.
@@ -152,9 +159,17 @@ impl<'a> ProcessOutputDelivery<'a> {
             stream,
             bytes,
         };
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer.on_output(chunk)))
-                .map_err(|_| io::Error::other("process output observer panicked"))?;
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            observer.on_output(chunk)
+        })) {
+            Ok(result) => result,
+            Err(_) => {
+                self.observer_panicked = true;
+                self.stopped = true;
+                self.observer = None;
+                return Err(io::Error::other("process output observer panicked"));
+            }
+        };
         if result.is_break() {
             self.stopped = true;
             self.observer = None;

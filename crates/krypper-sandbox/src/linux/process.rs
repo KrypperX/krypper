@@ -139,6 +139,7 @@ pub(super) enum PostExitDrain {
     OutputLimit,
     Cancelled,
     DeadlineExpired,
+    ObserverPanicked,
 }
 
 #[cfg(test)]
