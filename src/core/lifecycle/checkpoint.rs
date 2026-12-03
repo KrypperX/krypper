@@ -650,6 +650,7 @@ impl TaskSession {
             .collect();
         Ok(Self {
             id: session_id,
+            history_epoch: Uuid::new_v4(),
             workspace_root: None,
             tasks,
             restored_activity_positions,
