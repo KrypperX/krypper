@@ -7,10 +7,12 @@ use super::{
 use crate::agent_loop::{
     BoundedDecisionSource, DecisionFailureCode, WorkspaceAction, WorkspaceObservation,
 };
+use crate::contracts::goal_turn::task_cancellation_requested;
 use crate::routing::{
     AutomaticRoutingRequest, DeterministicModelRouter, ModelRouter, RoutingCandidate,
     RoutingDecision, RoutingRequest, RoutingSelection, SelectionReasonCode,
 };
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// Result returned by one provider call before Harness dispatches any action.
@@ -123,6 +125,25 @@ pub trait FallbackRuntime {
         observations: &[WorkspaceObservation],
         root_project_guidance: Option<&str>,
     ) -> FallbackProviderResponse;
+
+    /// Request a provider decision while forwarding the task cancellation signal.
+    ///
+    /// The default preserves existing runtimes and checks cancellation before dispatch. Runtimes
+    /// that can pass the signal into incremental provider work should override this method.
+    fn decide_with_cancellation(
+        &mut self,
+        selection: &RoutingSelection,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        root_project_guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> FallbackProviderResponse {
+        if task_cancellation_requested(cancellation) {
+            FallbackProviderResponse::complete(WorkspaceAction::Cancel)
+        } else {
+            self.decide(selection, goal, observations, root_project_guidance)
+        }
+    }
 
     /// Whether the provider builds context from root project guidance.
     fn needs_root_project_guidance(&self) -> bool {
@@ -443,9 +464,10 @@ where
         goal: &str,
         observations: &[WorkspaceObservation],
         root_project_guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
     ) -> WorkspaceAction {
         self.last_stop_reason = None;
-        if self.runtime.is_cancelled() {
+        if self.task_cancelled(cancellation) {
             return self.cancelled_action();
         }
 
@@ -471,18 +493,19 @@ where
         {
             return self.stopped_action(reason);
         }
-        if self.runtime.is_cancelled() {
+        if self.task_cancelled(cancellation) {
             return self.cancelled_before_provider_request();
         }
 
-        let mut response = self.runtime.decide(
+        let mut response = self.runtime.decide_with_cancellation(
             &self.checkpoint.current_selection,
             goal,
             observations,
             root_project_guidance,
+            cancellation,
         );
         let completion_result = self.finish_provider_request(&response);
-        if self.runtime.is_cancelled() {
+        if self.task_cancelled(cancellation) {
             let action = self.cancelled_action();
             return self.finish_decision(action);
         }
@@ -533,7 +556,7 @@ where
                 attempted_routes: &attempted_routes,
                 candidates: &self.candidates,
                 boundary: FallbackBoundary::BeforeActionDispatch,
-                cancelled: self.runtime.is_cancelled(),
+                cancelled: self.task_cancelled(cancellation),
                 failure,
                 usage: self.checkpoint.usage,
             };
@@ -545,11 +568,11 @@ where
                 }
             };
 
-            if self.runtime.is_cancelled() || !self.runtime.wait_cancellable(plan.backoff) {
+            if self.task_cancelled(cancellation) || !self.runtime.wait_cancellable(plan.backoff) {
                 let action = self.cancelled_action();
                 return self.finish_decision(action);
             }
-            if self.runtime.is_cancelled() {
+            if self.task_cancelled(cancellation) {
                 let action = self.cancelled_action();
                 return self.finish_decision(action);
             }
@@ -566,18 +589,19 @@ where
             {
                 return self.stopped_action(reason);
             }
-            if self.runtime.is_cancelled() {
+            if self.task_cancelled(cancellation) {
                 return self.cancelled_before_provider_request();
             }
             attempted_routes.push(self.checkpoint.current_selection.clone());
-            response = self.runtime.decide(
+            response = self.runtime.decide_with_cancellation(
                 &self.checkpoint.current_selection,
                 goal,
                 observations,
                 root_project_guidance,
+                cancellation,
             );
             let completion_result = self.finish_provider_request(&response);
-            if self.runtime.is_cancelled() {
+            if self.task_cancelled(cancellation) {
                 let action = self.cancelled_action();
                 return self.finish_decision(action);
             }
@@ -813,6 +837,10 @@ where
         WorkspaceAction::Cancel
     }
 
+    fn task_cancelled(&self, cancellation: Option<&AtomicBool>) -> bool {
+        self.runtime.is_cancelled() || task_cancellation_requested(cancellation)
+    }
+
     fn stopped_action(&mut self, reason: FallbackStopReason) -> WorkspaceAction {
         let code = match reason {
             FallbackStopReason::RequestBudgetExhausted
@@ -853,7 +881,7 @@ where
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
-        self.decide_with_context(goal, observations, None)
+        self.decide_with_context(goal, observations, None, None)
     }
 
     fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
@@ -870,7 +898,17 @@ where
         observations: &[WorkspaceObservation],
         guidance: Option<&str>,
     ) -> WorkspaceAction {
-        self.decide_with_context(goal, observations, guidance)
+        self.decide_with_context(goal, observations, guidance, None)
+    }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        self.decide_with_context(goal, observations, guidance, cancellation)
     }
 }
 

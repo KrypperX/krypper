@@ -47,6 +47,8 @@ pub(crate) use parse_gemini::parse_gemini_response;
 pub(crate) use plan::MAX_PLAN_OPERATIONS;
 pub(crate) use providers::capability_evidence;
 pub(crate) use providers::ModelTokenUsage;
+#[cfg(test)]
+pub(crate) use providers::ProviderDecisionSource;
 pub use providers::{
     build_compatible_chat_request_with_extensions, AnthropicDecisionSource, GeminiDecisionSource,
     ModelProvider, OpenAiCompatibleDecisionSource, OpenAiCompatibleProvider,

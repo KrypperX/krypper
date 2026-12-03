@@ -8,6 +8,7 @@ use crate::agent_loop::{
     BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
 use crate::brain::ModelDecisionSource;
+use crate::contracts::goal_turn::task_cancellation_requested;
 use crate::harness::execution::{
     run_goal_turn_with_budget_and_permission_gate, workspace_action_name, ActionPermissionGate,
     GoalTurnResult,
@@ -18,7 +19,7 @@ use crate::streaming::{project_task_outcome, EventSink, JsonlSink, StreamEnvelop
 use crate::task_lifecycle::{TaskSession, TurnState};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 pub(super) struct TaskOutput<'a> {
@@ -179,7 +180,9 @@ pub(super) fn run_task_turns(
                     decide: |task_decision_source: &mut Option<TaskDecisionSource>,
                              decision_goal: &str,
                              observations: &[WorkspaceObservation],
-                             project_guidance: Option<&str>| {
+                             project_guidance: Option<&str>,
+                             cancellation: Option<&AtomicBool>| {
+                        let cancellation = cancellation.or(task_cancellation);
                         while displayed_observations < observations.len() {
                             if let Err(cause) = write_observation(
                                 writers.human(),
@@ -201,9 +204,7 @@ pub(super) fn run_task_turns(
                             };
                         }
 
-                        if task_cancellation
-                            .is_some_and(|cancellation| cancellation.load(Ordering::SeqCst))
-                        {
+                        if task_cancellation_requested(cancellation) {
                             return WorkspaceAction::Cancel;
                         }
 
@@ -221,14 +222,13 @@ pub(super) fn run_task_turns(
                                 };
                             }
                             let model_started = Instant::now();
-                            let action = decision_source.choose_action_with_root_project_guidance(
+                            let action = decision_source.choose_action_with_cancellation(
                                 decision_goal,
                                 observations,
                                 project_guidance,
+                                cancellation,
                             );
-                            if task_cancellation
-                                .is_some_and(|cancellation| cancellation.load(Ordering::SeqCst))
-                            {
+                            if task_cancellation_requested(cancellation) {
                                 return WorkspaceAction::Cancel;
                             }
                             if let Some(report) = decision_source.take_observation_compaction() {
@@ -548,6 +548,7 @@ where
         &str,
         &[WorkspaceObservation],
         Option<&str>,
+        Option<&AtomicBool>,
     ) -> WorkspaceAction,
 {
     fn choose_action(
@@ -555,7 +556,7 @@ where
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
-        (self.decide)(self.source, goal, observations, None)
+        (self.decide)(self.source, goal, observations, None, None)
     }
 
     fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
@@ -574,6 +575,113 @@ where
         observations: &[WorkspaceObservation],
         guidance: Option<&str>,
     ) -> WorkspaceAction {
-        (self.decide)(self.source, goal, observations, guidance)
+        (self.decide)(self.source, goal, observations, guidance, None)
+    }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        (self.decide)(self.source, goal, observations, guidance, cancellation)
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use crate::brain::{AdapterId, ModelDecisionSource, ProviderDecisionSource};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct CancellationProbe {
+        cancellation: Arc<AtomicBool>,
+        forwarded: Arc<AtomicBool>,
+    }
+
+    impl BoundedDecisionSource for CancellationProbe {
+        fn choose_action(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+        ) -> WorkspaceAction {
+            WorkspaceAction::Continue
+        }
+
+        fn needs_root_project_guidance(&self) -> bool {
+            true
+        }
+
+        fn choose_action_with_root_project_guidance(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+        ) -> WorkspaceAction {
+            self.cancellation.store(true, Ordering::SeqCst);
+            WorkspaceAction::Continue
+        }
+
+        fn choose_action_with_cancellation(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+            cancellation: Option<&AtomicBool>,
+        ) -> WorkspaceAction {
+            self.forwarded
+                .store(cancellation.is_some(), Ordering::SeqCst);
+            if let Some(cancellation) = cancellation {
+                cancellation.store(true, Ordering::SeqCst);
+            }
+            WorkspaceAction::Continue
+        }
+    }
+
+    impl ProviderDecisionSource for CancellationProbe {}
+
+    #[test]
+    fn cli_decision_wrapper_forwards_cancellation_to_the_selected_provider() {
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let forwarded = Arc::new(AtomicBool::new(false));
+        let model_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("cli-cancellation-test"),
+            CancellationProbe {
+                cancellation: Arc::clone(&cancellation),
+                forwarded: Arc::clone(&forwarded),
+            },
+        );
+        let mut task_source = Some(TaskDecisionSource::Single {
+            source: model_source,
+            selection: None,
+        });
+        let callback_cancellation = Arc::clone(&cancellation);
+        let mut source = CliDecisionSource {
+            source: &mut task_source,
+            decide: move |source: &mut Option<TaskDecisionSource>,
+                          goal: &str,
+                          observations: &[WorkspaceObservation],
+                          guidance: Option<&str>,
+                          cancellation: Option<&AtomicBool>| {
+                let action = source
+                    .as_mut()
+                    .expect("model decision source")
+                    .choose_action_with_cancellation(goal, observations, guidance, cancellation);
+                if task_cancellation_requested(cancellation)
+                    || callback_cancellation.load(Ordering::SeqCst)
+                {
+                    WorkspaceAction::Cancel
+                } else {
+                    action
+                }
+            },
+        };
+
+        let action = source.choose_action_with_cancellation("goal", &[], None, Some(&cancellation));
+
+        assert_eq!(action, WorkspaceAction::Cancel);
+        assert!(forwarded.load(Ordering::SeqCst));
     }
 }

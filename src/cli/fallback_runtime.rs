@@ -7,6 +7,7 @@ use crate::agent_loop::{
     BoundedDecisionSource, DecisionFailureCode, WorkspaceAction, WorkspaceObservation,
 };
 use crate::brain::{AdapterId, ModelDecisionSource, ModelProvider};
+use crate::contracts::goal_turn::task_cancellation_requested;
 use crate::fallback::{
     FallbackCheckpoint, FallbackCheckpointState, FallbackDecisionSource, FallbackProviderResponse,
     FallbackRuntime, FallbackStopReason, FallbackTaskState, ProviderCompletion,
@@ -245,6 +246,20 @@ impl FallbackRuntime for CliFallbackRuntime {
         observations: &[WorkspaceObservation],
         root_project_guidance: Option<&str>,
     ) -> FallbackProviderResponse {
+        self.decide_with_cancellation(selection, goal, observations, root_project_guidance, None)
+    }
+
+    fn decide_with_cancellation(
+        &mut self,
+        selection: &RoutingSelection,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        root_project_guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> FallbackProviderResponse {
+        if self.is_cancelled() || task_cancellation_requested(cancellation) {
+            return FallbackProviderResponse::complete(WorkspaceAction::Cancel);
+        }
         let mut source = match self.source_for(selection) {
             Ok(source) => source,
             Err(_) => {
@@ -256,10 +271,11 @@ impl FallbackRuntime for CliFallbackRuntime {
                 })
             }
         };
-        let action = source.choose_action_with_root_project_guidance(
+        let action = source.choose_action_with_cancellation(
             goal,
             observations,
             root_project_guidance,
+            cancellation,
         );
         self.last_token_usage = source.take_token_usage();
         self.last_observation_compaction = source.take_observation_compaction();
@@ -415,6 +431,23 @@ impl BoundedDecisionSource for TaskDecisionSource {
             }
             Self::Fallback(source) => {
                 source.choose_action_with_root_project_guidance(goal, observations, guidance)
+            }
+        }
+    }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        match self {
+            Self::Single { source, .. } => {
+                source.choose_action_with_cancellation(goal, observations, guidance, cancellation)
+            }
+            Self::Fallback(source) => {
+                source.choose_action_with_cancellation(goal, observations, guidance, cancellation)
             }
         }
     }
@@ -638,5 +671,88 @@ mod tests {
             error.to_string(),
             "fallback task state could not be reconciled: UnresolvedProviderRequest"
         );
+    }
+
+    #[test]
+    fn cli_fallback_runtime_forwards_task_cancellation_to_the_selected_provider() {
+        use crate::brain::{AdapterId, ProviderDecisionSource};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct CancellationProbe {
+            forwarded: Arc<AtomicBool>,
+        }
+
+        impl BoundedDecisionSource for CancellationProbe {
+            fn choose_action(
+                &mut self,
+                _goal: &str,
+                _observations: &[WorkspaceObservation],
+            ) -> WorkspaceAction {
+                WorkspaceAction::Cancel
+            }
+
+            fn choose_action_with_cancellation(
+                &mut self,
+                _goal: &str,
+                _observations: &[WorkspaceObservation],
+                _guidance: Option<&str>,
+                cancellation: Option<&AtomicBool>,
+            ) -> WorkspaceAction {
+                self.forwarded
+                    .store(cancellation.is_some(), Ordering::SeqCst);
+                WorkspaceAction::Cancel
+            }
+        }
+
+        impl ProviderDecisionSource for CancellationProbe {}
+
+        let directory = TempDir::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let paths = UserSettingsPaths {
+            model: directory.path().join("config.toml"),
+            credentials: directory.path().join("credentials.json"),
+            permission_mode: directory.path().join("permission-mode"),
+            provider_profiles: directory.path().join("provider-profiles.json"),
+            model_evidence: directory.path().join("model-evidence.json"),
+            model_evidence_key: directory.path().join("model-evidence.key"),
+            offline_process: directory.path().join("offline-process.json"),
+        };
+        let selection = RoutingSelection {
+            provider: Some("openai".to_owned()),
+            model: "test-model".to_owned(),
+            reason: crate::routing::SelectionReasonCode::ManualOverride,
+        };
+        let forwarded = Arc::new(AtomicBool::new(false));
+        let initial_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("cli-fallback-cancellation-test"),
+            CancellationProbe {
+                forwarded: Arc::clone(&forwarded),
+            },
+        );
+        let mut runtime = CliFallbackRuntime::new(CliFallbackRuntimeConfig {
+            paths: &paths,
+            task_id: Uuid::new_v4(),
+            resumed: false,
+            initial_selection: selection.clone(),
+            initial_source,
+            action_budget: 1,
+            ollama_endpoint: SocketAddr::from(([127, 0, 0, 1], 11434)),
+            repository_context: None,
+            observation_context_budget_bytes: None,
+        })
+        .expect("new CLI fallback runtime");
+        runtime.cancellation = Arc::new(AtomicBool::new(false));
+        let cancellation = AtomicBool::new(false);
+
+        let response =
+            runtime.decide_with_cancellation(&selection, "goal", &[], None, Some(&cancellation));
+
+        assert_eq!(response.action(), &WorkspaceAction::Cancel);
+        assert!(forwarded.load(Ordering::SeqCst));
     }
 }
