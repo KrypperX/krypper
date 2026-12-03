@@ -33,6 +33,8 @@ pub(crate) const MAX_HOST_EXEC_TEXT_BYTES: usize = 4_096;
 const HOST_EXEC_WALL_LIMIT: Duration = Duration::from_secs(300);
 const HOST_EXEC_OUTPUT_LIMIT: usize = 1024 * 1024;
 #[cfg(target_os = "linux")]
+const MAX_PIPE_DRAIN_READS_PER_POLL: usize = 8;
+#[cfg(target_os = "linux")]
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "linux")]
 const CLEANUP_WAIT: Duration = Duration::from_millis(500);
@@ -114,6 +116,17 @@ struct CapturedOutput {
     observer_panicked: bool,
 }
 
+#[cfg(target_os = "linux")]
+impl CapturedOutput {
+    fn record_observer_panic(&mut self, output_delivery: &ProcessOutputDelivery<'_>) -> bool {
+        if output_delivery.observer_panicked() {
+            self.observer_stopped = true;
+            self.observer_panicked = true;
+        }
+        self.observer_panicked
+    }
+}
+
 /// Drains currently available bytes without blocking in bounded chunks.
 #[cfg(target_os = "linux")]
 fn drain_pipe(
@@ -126,7 +139,12 @@ fn drain_pipe(
     retain_output: bool,
 ) -> io::Result<PipeDrainOutcome> {
     let mut buffer = [0_u8; krypper_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES];
+    let mut reads = 0;
     loop {
+        if reads >= MAX_PIPE_DRAIN_READS_PER_POLL {
+            return Ok(PipeDrainOutcome::Pending);
+        }
+        reads += 1;
         match pipe.read(&mut buffer) {
             Ok(0) => return Ok(PipeDrainOutcome::Eof),
             Ok(count) => {
@@ -426,10 +444,7 @@ fn run_with_limits_and_observer(
                 output.observer_stopped = true;
             }
             Err(error) => {
-                if output_delivery.observer_panicked() {
-                    output.observer_stopped = true;
-                    output.observer_panicked = true;
-                }
+                output.record_observer_panic(&output_delivery);
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                 terminal_diagnostic = Some(error.to_string());
                 break;
@@ -458,10 +473,7 @@ fn run_with_limits_and_observer(
                 output.observer_stopped = true;
             }
             Err(error) => {
-                if output_delivery.observer_panicked() {
-                    output.observer_stopped = true;
-                    output.observer_panicked = true;
-                }
+                output.record_observer_panic(&output_delivery);
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                 terminal_diagnostic = Some(error.to_string());
                 break;
@@ -521,9 +533,7 @@ fn run_with_limits_and_observer(
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
             Err(error) => {
-                if output_delivery.observer_panicked() {
-                    output.observer_stopped = true;
-                    output.observer_panicked = true;
+                if output.record_observer_panic(&output_delivery) {
                     terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                     terminal_diagnostic = Some(error.to_string());
                     continue;
@@ -550,9 +560,7 @@ fn run_with_limits_and_observer(
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
             Err(error) => {
-                if output_delivery.observer_panicked() {
-                    output.observer_stopped = true;
-                    output.observer_panicked = true;
+                if output.record_observer_panic(&output_delivery) {
                     terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
                     terminal_diagnostic = Some(error.to_string());
                     continue;
@@ -837,6 +845,45 @@ mod tests {
             "/tmp".into(),
         )
         .is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pipe_drain_bounds_reads_when_data_remains_available() {
+        use super::{drain_pipe, CapturedOutput, PipeDrainOutcome, MAX_PIPE_DRAIN_READS_PER_POLL};
+        use krypper_sandbox::{ProcessOutputDelivery, ProcessOutputStream};
+        use std::io::{self, Read};
+        use uuid::Uuid;
+
+        struct ContinuousReader(usize);
+
+        impl Read for ContinuousReader {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 > MAX_PIPE_DRAIN_READS_PER_POLL * 2 {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                buffer.fill(b'x');
+                Ok(buffer.len())
+            }
+        }
+
+        let mut reader = ContinuousReader(0);
+        let mut output = CapturedOutput::default();
+        let mut delivery = ProcessOutputDelivery::new(Uuid::new_v4(), None);
+        let outcome = drain_pipe(
+            &mut reader,
+            true,
+            &mut output,
+            1024,
+            ProcessOutputStream::Stdout,
+            &mut delivery,
+            false,
+        )
+        .unwrap();
+
+        assert!(matches!(outcome, PipeDrainOutcome::Pending));
+        assert_eq!(reader.0, MAX_PIPE_DRAIN_READS_PER_POLL);
     }
 
     #[test]
