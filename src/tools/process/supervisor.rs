@@ -7,7 +7,7 @@ use crate::tools::WorkspaceRoot;
 use crate::ProcessExecutionProfile;
 use krypper_sandbox::run_process_with_output_observer;
 use krypper_sandbox::{
-    run_offline_cargo, DirectoryDescriptors, LandlockRequirement, ProcessOutputObserver, RunLimits,
+    DirectoryDescriptors, LandlockRequirement, ProcessOutputObserver, RunLimits,
     SandboxOutcome, SandboxResource, SandboxRunRequest, SandboxRunResult, SpawnAuthorizationGate,
     ValidatedExecutionRequirements,
 };

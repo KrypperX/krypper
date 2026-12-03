@@ -297,7 +297,10 @@ fn approved_read_only_exec_is_bound_to_one_request_and_consumed_once() {
         let grant = state.current.as_ref().unwrap();
         assert_eq!(grant.mode, GrantMode::OneShot);
         assert_eq!(grant.scope, GrantScope::ExactIntent);
-        assert_eq!(grant.read_only_exec.as_ref(), Some(&approved));
+        assert_eq!(
+            grant.direct_exec,
+            Some(DirectExecIntent::ReadOnly(approved.clone()))
+        );
         assert!(grant.approved_digest.is_some());
     }
     let approved_cancellation = {
@@ -1143,7 +1146,7 @@ fn product_spawn_gate_rechecks_workspace_fence_and_consumes_one_shot_at_spawn() 
         exact_filter: Some("selected_case".into()),
         expiry: Some(expiry),
         policy: Arc::new(policy),
-        read_only_exec: None,
+        direct_exec: None,
         consumed: false,
         approved_digest: None,
     };
