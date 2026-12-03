@@ -43,7 +43,9 @@ fn bounded_copy_rejects_a_destination_that_is_not_tmpfs() {
 
     let error = copy_bounded_workspace(&lower, &workspace, ".").unwrap_err();
 
-    assert!(error.to_string().contains("destination is not a workspace tmpfs"));
+    assert!(error
+        .to_string()
+        .contains("destination is not a workspace tmpfs"));
 }
 
 #[test]
