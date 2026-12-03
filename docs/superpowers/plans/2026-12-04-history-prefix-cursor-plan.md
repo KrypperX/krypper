@@ -50,7 +50,7 @@
 - [x] Add an end-to-end test that checkpoints a task, reads a cursor, resumes and appends history to a new checkpoint, then reads only the new records with the earlier cursor.
 - [x] Add a fork test proving a cursor expires when the acknowledged activity prefix differs in a sibling checkpoint.
 - [x] Add a rewind/truncation test proving a cursor expires when its acknowledged positions do not exist in the supplied checkpoint.
-- [x] Add a cross-session/task test proving a cursor cannot be reused for a different checkpoint identity.
+- [x] Add separate cross-session and cross-task tests proving a cursor cannot be reused for a different checkpoint identity.
 - [x] Add a compatibility test proving a v1 cursor works only for the exact checkpoint bytes and expires after a byte change.
 - [x] Run `cargo test --locked --offline --test cli task_history` and observe failures that demonstrate the current whole-checkpoint binding rejects a valid append continuation.
 - [x] Factor one lifecycle-record and one activity-record projector for reuse by event emission and cursor hashing.
@@ -76,6 +76,7 @@
 Against base `b49ccf44c57ad1a5f62245c96f7bd05b67087a69`:
 
 - `cargo test --locked --offline --test cli task_history -- --nocapture` — 5 passed.
+- After the independent Spec review, added separate session-only and task-only mismatch cases; the focused command then passed 6/6 and `cargo test --all-targets --locked` passed again (1,049 library unit tests, 101 CLI tests, and all remaining targets).
 - `cargo test --locked --offline --lib streaming::tests::projection -- --nocapture` — 9 passed.
 - `cargo fmt --all -- --check` — passed.
 - `cargo check --all-targets --locked` — passed.
@@ -84,12 +85,12 @@ Against base `b49ccf44c57ad1a5f62245c96f7bd05b67087a69`:
 
 Independent review and exact-head GitHub checks remain pending until the focused PR is opened.
 
-## Manual Verification Checklist
+## Verification Checklist
 
-- [ ] Same bytes and same prefix: cursor paging remains repeatable.
-- [ ] Same prefix with later appended records: cursor returns only records after its positions.
-- [ ] Changed or missing acknowledged records: cursor expires and stdout stays empty.
-- [ ] Cross-session/task token: cursor expires and stdout stays empty.
-- [ ] V1 token: accepted on exact bytes, rejected on changed bytes.
-- [ ] No model provider, approval prompt, TaskSession mutation, or workspace action is used by `task-history`.
-- [ ] Cursor hashes only the metadata projection, not private outcomes, workspace paths/content, prompts, or provider text.
+- [x] Same bytes and same prefix: cursor paging remains repeatable.
+- [x] Same prefix with later appended records: cursor returns only records after its positions.
+- [x] Changed or missing acknowledged records: cursor expires and stdout stays empty.
+- [x] Session-only and task-only mismatches: each expires the cursor and leaves stdout empty.
+- [x] V1 token: accepted on exact bytes, rejected on changed bytes.
+- [x] No model provider, approval prompt, TaskSession mutation, or workspace action is used by `task-history`.
+- [x] Cursor hashes only the metadata projection, not private outcomes, workspace paths/content, prompts, or provider text.

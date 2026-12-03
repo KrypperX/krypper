@@ -4200,6 +4200,95 @@ fn task_history_cursor_expires_for_forked_or_shortened_history_prefix() {
 }
 
 #[test]
+fn task_history_cursor_rejects_session_and_task_mismatches_independently() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("original.json");
+    let session_mismatch = temporary.path().join("different-session.json");
+    let task_mismatch = temporary.path().join("different-task.json");
+
+    let paused = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--goal",
+            "checkpoint identity cursor",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            checkpoint.to_str().unwrap(),
+        ],
+        b"create identity.txt original\ncontinue\n",
+    );
+    assert!(paused.status.success(), "{}", stderr(&paused));
+
+    let page = run(
+        Some(&workspace),
+        &[
+            "task-history",
+            checkpoint.to_str().unwrap(),
+            "--format",
+            "events",
+        ],
+    );
+    assert!(page.status.success(), "{}", stderr(&page));
+    let page: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let task_id = page["task_id"].as_str().unwrap();
+    let checkpoint_bytes = fs::read(&checkpoint).unwrap();
+    let original: serde_json::Value = serde_json::from_slice(&checkpoint_bytes).unwrap();
+
+    let mut different_session = original.clone();
+    different_session["session_id"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+    fs::write(
+        &session_mismatch,
+        serde_json::to_vec(&different_session).unwrap(),
+    )
+    .unwrap();
+
+    fn replace_task_id(value: &mut serde_json::Value, old: &str, new: &str) {
+        match value {
+            serde_json::Value::String(value) if value == old => *value = new.to_owned(),
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    replace_task_id(value, old, new);
+                }
+            }
+            serde_json::Value::Object(values) => {
+                for value in values.values_mut() {
+                    replace_task_id(value, old, new);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut different_task = original;
+    let different_task_id = uuid::Uuid::new_v4().to_string();
+    replace_task_id(&mut different_task, task_id, &different_task_id);
+    fs::write(&task_mismatch, serde_json::to_vec(&different_task).unwrap()).unwrap();
+
+    for checkpoint in [&session_mismatch, &task_mismatch] {
+        let expired = run(
+            Some(&workspace),
+            &[
+                "task-history",
+                checkpoint.to_str().unwrap(),
+                "--format",
+                "events",
+                "--after",
+                cursor,
+            ],
+        );
+        assert_eq!(expired.status.code(), Some(2));
+        assert!(expired.stdout.is_empty());
+        assert!(stderr(&expired).contains("cursor expired"));
+    }
+}
+
+#[test]
 fn task_history_replays_saved_history_as_versioned_event_pages() {
     let dir = TempDir::new();
     let workspace = dir.path().join("workspace");
