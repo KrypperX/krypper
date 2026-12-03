@@ -139,8 +139,10 @@ pub(super) enum PostExitDrain {
     OutputLimit,
     Cancelled,
     DeadlineExpired,
+    ObserverPanicked,
 }
 
+#[cfg(test)]
 pub(super) fn drain_after_child_exit(
     stdout_pipe: &mut impl Read,
     stderr_pipe: &mut impl Read,

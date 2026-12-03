@@ -12,14 +12,17 @@ use super::{ActiveRun, PreparedRun};
 use crate::sandbox::{sandbox, SandboxLaunch};
 use crate::{
     runner_contract::MANAGED_CONNECT_BROKER_EXEC_FD, runner_handshake::RunnerHandshakePipes,
-    runner_protocol::RunnerStatus, LandlockRequirement, SandboxOutcome, SandboxRunResult,
-    SandboxRunnerPin, SpawnGateError,
+    runner_protocol::RunnerStatus, LandlockRequirement, ProcessOutputObserver, SandboxOutcome,
+    SandboxRunResult, SandboxRunnerPin, SpawnGateError,
 };
 use std::io;
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 
-pub(super) fn execute_payload(active: &mut ActiveRun) -> io::Result<()> {
+pub(super) fn execute_payload(
+    active: &mut ActiveRun,
+    observer: &mut dyn ProcessOutputObserver,
+) -> io::Result<()> {
     if !verify_sandbox_setup(active)? {
         return Ok(());
     }
@@ -31,7 +34,7 @@ pub(super) fn execute_payload(active: &mut ActiveRun) -> io::Result<()> {
     if !confirm_runner_status(active, &mut payload)? {
         return Ok(());
     }
-    supervise_payload(active, payload)
+    supervise_payload(active, payload, observer)
 }
 
 struct SpawnPlan {
@@ -341,7 +344,11 @@ fn confirm_runner_status(active: &mut ActiveRun, payload: &mut SpawnedPayload) -
     Ok(true)
 }
 
-fn supervise_payload(active: &mut ActiveRun, mut payload: SpawnedPayload) -> io::Result<()> {
+fn supervise_payload(
+    active: &mut ActiveRun,
+    mut payload: SpawnedPayload,
+    observer: &mut dyn ProcessOutputObserver,
+) -> io::Result<()> {
     let PreparedRun {
         result,
         evidence,
@@ -362,6 +369,7 @@ fn supervise_payload(active: &mut ActiveRun, mut payload: SpawnedPayload) -> io:
             .ok_or_else(|| io::Error::other("missing stderr"))?;
         (out, err)
     };
+    let run_id = result.run_id;
     let managed_connect_broker_failed = supervision::supervise(
         supervision::PayloadInputs {
             child: &mut payload.child,
@@ -372,6 +380,8 @@ fn supervise_payload(active: &mut ActiveRun, mut payload: SpawnedPayload) -> io:
             started: active.started,
             test_evidence_available: requirements.profile_id() == "offline_cargo_test",
             broker_child: payload.broker_child.as_mut(),
+            run_id,
+            output_observer: Some(observer),
         },
         out,
         err,

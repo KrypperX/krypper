@@ -1,3 +1,4 @@
+pub use krypper_sandbox::ProcessOutputStream;
 use serde::{Deserialize, Serialize};
 
 /// A stream-local monotonic sequence. It is not a TaskSession history position.
@@ -30,6 +31,18 @@ pub enum StreamEvent {
     ToolOutputDelta {
         item_id: String,
         text: String,
+    },
+    /// Raw, bounded bytes read from one process stream. The process-local
+    /// sequence records supervisor delivery order, independent of the outer
+    /// stream-envelope sequence.
+    ProcessOutputDelta {
+        item_id: String,
+        task_id: String,
+        turn_id: String,
+        run_id: String,
+        output_sequence: u64,
+        stream: ProcessOutputStream,
+        bytes: Vec<u8>,
     },
     ItemCompleted {
         item_id: String,

@@ -696,6 +696,22 @@ impl TaskSession {
         turn_id: Uuid,
         test_filter: Option<&str>,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
+        self.run_offline_cargo_tests_with_output_observer(
+            task_id,
+            turn_id,
+            test_filter,
+            &mut crate::tools::process::discard_process_output,
+        )
+    }
+
+    /// Executes the fixed process profile and synchronously forwards bounded output chunks.
+    pub fn run_offline_cargo_tests_with_output_observer(
+        &self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        test_filter: Option<&str>,
+        observer: &mut dyn crate::ProcessOutputObserver,
+    ) -> Result<crate::ProcessResult, WorkspaceReadError> {
         let task = self.running_workspace_task(task_id, turn_id)?;
         if crate::tools::process::validate_test_filter(test_filter).is_err() {
             return Ok(crate::ProcessResult::invalid_test_filter());
@@ -794,11 +810,12 @@ impl TaskSession {
             session_id: self.id,
             test_filter: test_filter.map(str::to_owned),
         });
-        Ok(crate::tools::process::run(
+        Ok(crate::tools::process::run_observed(
             root,
             &policy,
             test_filter,
             spawn_gate,
+            observer,
         ))
     }
 
@@ -808,6 +825,22 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         request: &crate::tools::process::OfflineReadOnlyExecRequest,
+    ) -> Result<crate::ProcessResult, WorkspaceReadError> {
+        self.run_offline_read_only_exec_with_output_observer(
+            task_id,
+            turn_id,
+            request,
+            &mut crate::tools::process::discard_process_output,
+        )
+    }
+
+    /// Executes one approved direct-argv request and synchronously forwards bounded output.
+    pub fn run_offline_read_only_exec_with_output_observer(
+        &self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        request: &crate::tools::process::OfflineReadOnlyExecRequest,
+        observer: &mut dyn crate::ProcessOutputObserver,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
         let task = self.running_workspace_task(task_id, turn_id)?;
         let state = self
@@ -926,11 +959,12 @@ impl TaskSession {
             session_id: self.id,
             test_filter: None,
         });
-        Ok(crate::tools::process::run_read_only_exec(
+        Ok(crate::tools::process::run_read_only_exec_observed(
             root,
             &grant.policy,
             request,
             spawn_gate,
+            observer,
         ))
     }
 
@@ -941,6 +975,22 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         request: &crate::tools::process::HostProcessRequest,
+    ) -> Result<crate::ProcessResult, WorkspaceReadError> {
+        self.run_full_access_host_process_with_output_observer(
+            task_id,
+            turn_id,
+            request,
+            &mut crate::tools::process::discard_process_output,
+        )
+    }
+
+    /// Runs one Full Access process and synchronously forwards its bounded output chunks.
+    pub fn run_full_access_host_process_with_output_observer(
+        &self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        request: &crate::tools::process::HostProcessRequest,
+        observer: &mut dyn crate::ProcessOutputObserver,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
         self.running_workspace_task(task_id, turn_id)?;
         let (generation, cancellation) = {
@@ -968,8 +1018,12 @@ impl TaskSession {
             Arc::clone(&cancellation),
         );
 
-        let result =
-            crate::tools::process::run_host_process(request, Arc::clone(&cancellation), spawn_gate);
+        let result = crate::tools::process::run_host_process_observed(
+            request,
+            Arc::clone(&cancellation),
+            spawn_gate,
+            observer,
+        );
         if let Ok(mut snapshots) = self.permission_modes.lock() {
             if let Some(snapshot) = snapshots.get_mut(&task_id) {
                 if snapshot

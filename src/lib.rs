@@ -22,6 +22,7 @@ pub(crate) mod tools;
 pub use contracts::process_execution::{
     ProcessExecutionProfile, ProcessOutcome, ProcessResource, ProcessResult,
 };
+pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub use tools::process::{
     OfflineCargoPolicy, OfflineCargoPolicyError, OfflineReadOnlyExecRequest, SandboxExecutable,
 };

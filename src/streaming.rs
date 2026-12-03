@@ -16,8 +16,14 @@ pub use crate::brain::provider_streaming::{
     ResponsesFinalActions,
 };
 pub use crate::contracts::sse::{consume_sse, SseDecodeError, SseDecoder, SseFrame, SseReadError};
-pub use emitter::{EmitError, EventSink, StreamEmitter};
-pub use events::{ItemKind, StreamEnvelope, StreamEvent, TaskInvocationOutcome};
+pub use emitter::{
+    EmitError, EventSink, ProcessOutputEventObserver, StreamEmitter,
+    MAX_PROCESS_OUTPUT_CORRELATION_ID_BYTES,
+};
+pub use events::{
+    ItemKind, ProcessOutputStream, StreamEnvelope, StreamEvent, TaskInvocationOutcome,
+};
+pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub(crate) use projection::project_task_outcome;
 pub use projection::{
     emit_activity_positions, emit_changed_activity_positions, snapshot_positions, ActivityPosition,

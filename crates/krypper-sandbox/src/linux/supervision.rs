@@ -2,11 +2,10 @@
 
 use super::cgroup::{cpu_usage_usec, record_cgroup_limit_events, record_event, Supervisor};
 use super::outcome::{resolve_outcome, StopReason};
-use super::process::{
-    drain, drain_after_child_exit, nonblocking, reap, ManagedChild, PostExitDrain,
-};
+use super::process::{nonblocking, reap, ManagedChild, PostExitDrain};
 use crate::{
-    CgroupMemoryEventEvidence, RunLimits, SandboxOutcome, SandboxResource, SandboxRunResult,
+    CgroupMemoryEventEvidence, ProcessOutputDelivery, ProcessOutputObserver, ProcessOutputStream,
+    RunLimits, SandboxOutcome, SandboxResource, SandboxRunResult, MAX_PROCESS_OUTPUT_CHUNK_BYTES,
 };
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -40,6 +39,8 @@ pub(super) struct PayloadInputs<'a> {
     pub(super) started: Instant,
     pub(super) test_evidence_available: bool,
     pub(super) broker_child: Option<&'a mut ManagedChild>,
+    pub(super) run_id: uuid::Uuid,
+    pub(super) output_observer: Option<&'a mut dyn ProcessOutputObserver>,
 }
 
 impl PayloadResult {
@@ -75,6 +76,8 @@ pub(super) fn supervise(
         started,
         test_evidence_available,
         mut broker_child,
+        run_id,
+        output_observer,
     } = inputs;
     nonblocking(&out)?;
     nonblocking(&err)?;
@@ -91,14 +94,55 @@ pub(super) fn supervise(
     let mut truncated = false;
     let mut diagnostic: Option<String> = None;
     let mut managed_connect_broker_failed = false;
+    let mut output_observer_stopped = false;
+    let mut output_observer_panicked = false;
+    let mut output_delivery = ProcessOutputDelivery::new(run_id, output_observer);
     let wall = Duration::from_millis(limits.wall_millis);
     let cpu_budget = limits.cpu_budget_usec;
 
     let stop = loop {
         let remaining = output_limit.saturating_sub(stdout.len() + stderr.len());
-        out_eof |= drain(&mut out, &mut stdout, remaining)?;
+        match drain_observed(
+            &mut out,
+            &mut stdout,
+            remaining,
+            ProcessOutputStream::Stdout,
+            &mut output_delivery,
+        )? {
+            DrainOutcome::Eof => out_eof = true,
+            DrainOutcome::Progress => {}
+            DrainOutcome::ObserverStopped => {
+                output_observer_stopped = true;
+            }
+            DrainOutcome::ObserverPanicked => {
+                output_observer_panicked = true;
+                break StopReason::Unknown;
+            }
+        }
+        if output_observer_stopped {
+            break StopReason::Cancelled;
+        }
         let remaining = output_limit.saturating_sub(stdout.len() + stderr.len());
-        err_eof |= drain(&mut err, &mut stderr, remaining)?;
+        match drain_observed(
+            &mut err,
+            &mut stderr,
+            remaining,
+            ProcessOutputStream::Stderr,
+            &mut output_delivery,
+        )? {
+            DrainOutcome::Eof => err_eof = true,
+            DrainOutcome::Progress => {}
+            DrainOutcome::ObserverStopped => {
+                output_observer_stopped = true;
+            }
+            DrainOutcome::ObserverPanicked => {
+                output_observer_panicked = true;
+                break StopReason::Unknown;
+            }
+        }
+        if output_observer_stopped {
+            break StopReason::Cancelled;
+        }
         if stdout.len() + stderr.len() >= output_limit {
             truncated = true;
             break StopReason::OutputLimit;
@@ -115,23 +159,31 @@ pub(super) fn supervise(
             memory_event_evidence = Some(observed);
             cgroup_events_recorded = true;
             let _ = supervisor.clean();
-            let post_exit_drain = if out_eof && err_eof {
-                PostExitDrain::Complete
+            let (post_exit_drain, observer_stopped) = if out_eof && err_eof {
+                (PostExitDrain::Complete, false)
             } else {
-                drain_after_child_exit(
+                drain_after_child_exit_observed(
                     &mut out,
                     &mut err,
                     &mut stdout,
                     &mut stderr,
-                    output_limit,
-                    POST_EXIT_PIPE_DRAIN_TIMEOUT,
+                    PostExitDrainLimits {
+                        output_limit,
+                        timeout: POST_EXIT_PIPE_DRAIN_TIMEOUT,
+                    },
                     || cancelled.load(Ordering::SeqCst),
+                    &mut output_delivery,
                 )?
             };
+            if observer_stopped {
+                output_observer_stopped = true;
+            }
             break match post_exit_drain {
                 PostExitDrain::Complete => {
                     if cpu_budget_exceeded {
                         StopReason::CpuBudget
+                    } else if started.elapsed() >= wall {
+                        StopReason::WallTimeout
                     } else if let Some(code) = exit.code() {
                         StopReason::Exited(code)
                     } else {
@@ -143,6 +195,10 @@ pub(super) fn supervise(
                     StopReason::OutputLimit
                 }
                 PostExitDrain::Cancelled => StopReason::Cancelled,
+                PostExitDrain::ObserverPanicked => {
+                    output_observer_panicked = true;
+                    StopReason::Unknown
+                }
                 PostExitDrain::DeadlineExpired => {
                     truncated = true;
                     output_drain_confirmed = false;
@@ -194,6 +250,20 @@ pub(super) fn supervise(
             diagnostic = Some(OOM_DIAGNOSTIC.into());
         }
     }
+    if output_observer_stopped {
+        if let Some(diagnostic) = &mut diagnostic {
+            diagnostic.push_str("; process output observer stopped; process cancelled");
+        } else {
+            diagnostic = Some("process output observer stopped; process cancelled".into());
+        }
+    }
+    if output_observer_panicked {
+        if let Some(diagnostic) = &mut diagnostic {
+            diagnostic.push_str("; process output observer panicked");
+        } else {
+            diagnostic = Some("process output observer panicked".into());
+        }
+    }
     let oom_obscures_stop = matches!(
         stop,
         StopReason::Exited(_) | StopReason::Signaled(libc::SIGKILL) | StopReason::Unknown
@@ -231,6 +301,117 @@ pub(super) fn supervise(
     })
 }
 
+enum DrainOutcome {
+    Eof,
+    Progress,
+    ObserverStopped,
+    ObserverPanicked,
+}
+
+struct PostExitDrainLimits {
+    output_limit: usize,
+    timeout: Duration,
+}
+
+fn drain_observed(
+    pipe: &mut impl Read,
+    retained: &mut Vec<u8>,
+    remaining: usize,
+    stream: ProcessOutputStream,
+    output_delivery: &mut ProcessOutputDelivery<'_>,
+) -> io::Result<DrainOutcome> {
+    let mut buffer = [0_u8; MAX_PROCESS_OUTPUT_CHUNK_BYTES];
+    let count = remaining.min(buffer.len());
+    if count == 0 {
+        return Ok(DrainOutcome::Progress);
+    }
+    match pipe.read(&mut buffer[..count]) {
+        Ok(0) => Ok(DrainOutcome::Eof),
+        Ok(count) => {
+            retained.extend_from_slice(&buffer[..count]);
+            match output_delivery.deliver(stream, &buffer[..count]) {
+                Ok(result) if result.is_break() => return Ok(DrainOutcome::ObserverStopped),
+                Ok(_) => {}
+                Err(_) if output_delivery.observer_panicked() => {
+                    return Ok(DrainOutcome::ObserverPanicked);
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(DrainOutcome::Progress)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(DrainOutcome::Progress),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(DrainOutcome::Progress),
+        Err(error) => Err(error),
+    }
+}
+
+fn drain_after_child_exit_observed(
+    stdout_pipe: &mut impl Read,
+    stderr_pipe: &mut impl Read,
+    stdout: &mut Vec<u8>,
+    stderr: &mut Vec<u8>,
+    limits: PostExitDrainLimits,
+    mut cancelled: impl FnMut() -> bool,
+    output_delivery: &mut ProcessOutputDelivery<'_>,
+) -> io::Result<(PostExitDrain, bool)> {
+    let PostExitDrainLimits {
+        output_limit,
+        timeout,
+    } = limits;
+    let started = Instant::now();
+    let mut stdout_eof = false;
+    let mut stderr_eof = false;
+    loop {
+        let remaining = output_limit.saturating_sub(stdout.len() + stderr.len());
+        match drain_observed(
+            stdout_pipe,
+            stdout,
+            remaining,
+            ProcessOutputStream::Stdout,
+            output_delivery,
+        )? {
+            DrainOutcome::Eof => stdout_eof = true,
+            DrainOutcome::Progress => {}
+            DrainOutcome::ObserverStopped => {
+                return Ok((PostExitDrain::Cancelled, true));
+            }
+            DrainOutcome::ObserverPanicked => {
+                return Ok((PostExitDrain::ObserverPanicked, false));
+            }
+        }
+        let remaining = output_limit.saturating_sub(stdout.len() + stderr.len());
+        match drain_observed(
+            stderr_pipe,
+            stderr,
+            remaining,
+            ProcessOutputStream::Stderr,
+            output_delivery,
+        )? {
+            DrainOutcome::Eof => stderr_eof = true,
+            DrainOutcome::Progress => {}
+            DrainOutcome::ObserverStopped => {
+                return Ok((PostExitDrain::Cancelled, true));
+            }
+            DrainOutcome::ObserverPanicked => {
+                return Ok((PostExitDrain::ObserverPanicked, false));
+            }
+        }
+        if stdout.len() + stderr.len() >= output_limit {
+            return Ok((PostExitDrain::OutputLimit, false));
+        }
+        if cancelled() {
+            return Ok((PostExitDrain::Cancelled, false));
+        }
+        if stdout_eof && stderr_eof {
+            return Ok((PostExitDrain::Complete, false));
+        }
+        if started.elapsed() >= timeout {
+            return Ok((PostExitDrain::DeadlineExpired, false));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn memory_oom_activity(evidence: &CgroupMemoryEventEvidence) -> bool {
     evidence.oom_delta.is_some_and(|count| count > 0) || memory_oom_kill(evidence)
 }
@@ -245,8 +426,12 @@ mod tests {
     use super::{supervise, PayloadInputs};
     use crate::linux::cgroup::Supervisor;
     use crate::linux::process::ManagedChild;
-    use crate::{RunLimits, SandboxOutcome, SandboxResource, SandboxRunResult};
+    use crate::{
+        ProcessOutputObserver, ProcessOutputStream, RunLimits, SandboxOutcome, SandboxResource,
+        SandboxRunResult, MAX_PROCESS_OUTPUT_CHUNK_BYTES,
+    };
     use std::fs;
+    use std::ops::ControlFlow;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::atomic::AtomicBool;
@@ -311,6 +496,8 @@ mod tests {
                 started: Instant::now(),
                 test_evidence_available: true,
                 broker_child: None,
+                run_id: Uuid::new_v4(),
+                output_observer: None,
             },
             out,
             err,
@@ -324,6 +511,254 @@ mod tests {
         payload.apply_to(&mut result);
         fs::remove_dir_all(group).unwrap();
         result
+    }
+
+    fn run_shell_with_observer(
+        script: &str,
+        output_limit: usize,
+        observer: &mut dyn ProcessOutputObserver,
+    ) -> SandboxRunResult {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        run_command_with_observer(command, output_limit, observer)
+    }
+
+    fn run_command_with_observer(
+        command: Command,
+        output_limit: usize,
+        observer: &mut dyn ProcessOutputObserver,
+    ) -> SandboxRunResult {
+        run_command_with_observer_wall_limit(
+            command,
+            output_limit,
+            observer,
+            RunLimits::offline_cargo_test().wall_millis,
+        )
+    }
+
+    fn run_command_with_observer_wall_limit(
+        mut command: Command,
+        output_limit: usize,
+        observer: &mut dyn ProcessOutputObserver,
+        wall_millis: u64,
+    ) -> SandboxRunResult {
+        let group = std::env::temp_dir().join(format!("krypper-supervision-{}", Uuid::new_v4()));
+        fs::create_dir(&group).unwrap();
+        let mut limits = RunLimits::offline_cargo_test();
+        limits.wall_millis = wall_millis;
+        fs::write(group.join("cpu.stat"), "usage_usec 0\n").unwrap();
+        fs::write(group.join("pids.events"), "max 0\n").unwrap();
+
+        let mut supervisor = Supervisor::test_fixture(group.clone(), limits);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = ManagedChild::new(command.spawn().unwrap());
+        let (out, err) = {
+            let child = child.child_mut().unwrap();
+            (child.stdout.take().unwrap(), child.stderr.take().unwrap())
+        };
+        let cancelled = AtomicBool::new(false);
+        let run_id = Uuid::new_v4();
+        let payload = supervise(
+            PayloadInputs {
+                child: &mut child,
+                supervisor: &mut supervisor,
+                limits,
+                output_limit,
+                cancelled: &cancelled,
+                started: Instant::now(),
+                test_evidence_available: true,
+                broker_child: None,
+                run_id,
+                output_observer: Some(observer),
+            },
+            out,
+            err,
+        )
+        .unwrap();
+        let mut result =
+            SandboxRunResult::empty(run_id, SandboxOutcome::SandboxUnavailable, output_limit);
+        payload.apply_to(&mut result);
+        fs::remove_dir_all(group).unwrap();
+        result
+    }
+
+    #[test]
+    fn direct_argv_output_observer_receives_captured_output() {
+        let mut command = Command::new("/usr/bin/printf");
+        command.args(["%s", "direct-argv"]);
+        let mut observed = Vec::new();
+        let mut observer = |run_id, sequence, stream, bytes: &[u8]| {
+            observed.push((run_id, sequence, stream, bytes.to_vec()));
+            ControlFlow::Continue(())
+        };
+
+        let result = run_command_with_observer(command, 1024, &mut observer);
+
+        assert_eq!(result.outcome, SandboxOutcome::Exited(0));
+        assert_eq!(result.stdout, b"direct-argv");
+        assert_eq!(
+            observed,
+            [(
+                result.run_id,
+                1,
+                ProcessOutputStream::Stdout,
+                b"direct-argv".to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn output_observer_receives_bounded_separate_streams_with_monotonic_sequence() {
+        let mut observed = Vec::new();
+        let mut observer = |run_id, sequence, stream, bytes: &[u8]| {
+            observed.push((run_id, sequence, stream, bytes.to_vec()));
+            ControlFlow::Continue(())
+        };
+        let result = run_shell_with_observer("printf out; printf err >&2", 5, &mut observer);
+
+        assert_eq!(result.outcome, SandboxOutcome::OutputLimitExceeded);
+        assert_eq!(result.stdout, b"out");
+        assert_eq!(result.stderr, b"er");
+        assert_eq!(result.output_bytes, 5);
+        assert_eq!(
+            observed.iter().map(|event| event.1).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(observed[0].2, ProcessOutputStream::Stdout);
+        assert_eq!(observed[0].3, b"out");
+        assert_eq!(observed[1].2, ProcessOutputStream::Stderr);
+        assert_eq!(observed[1].3, b"er");
+        assert!(observed.iter().all(|event| event.0 == result.run_id));
+        assert!(observed.iter().all(|event| event.3.len() <= 8 * 1024));
+    }
+
+    #[test]
+    fn output_observer_receives_bytes_drained_after_the_leader_exits() {
+        let mut observed = Vec::new();
+        let mut observer = |_run_id, sequence, stream, bytes: &[u8]| {
+            observed.push((sequence, stream, bytes.to_vec()));
+            ControlFlow::Continue(())
+        };
+        let result = run_shell_with_observer(
+            "head -c 20000 /dev/zero | tr '\\000' x; head -c 10000 /dev/zero | tr '\\000' y >&2",
+            32 * 1024,
+            &mut observer,
+        );
+
+        assert_eq!(result.outcome, SandboxOutcome::Exited(0));
+        assert_eq!(result.stdout.len(), 20_000);
+        assert_eq!(result.stderr.len(), 10_000);
+        assert_eq!(
+            observed.iter().map(|event| event.0).collect::<Vec<_>>(),
+            (1..=observed.len() as u64).collect::<Vec<_>>()
+        );
+        assert!(observed
+            .iter()
+            .all(|event| event.2.len() <= MAX_PROCESS_OUTPUT_CHUNK_BYTES));
+        let mut delivered_stdout = Vec::new();
+        let mut delivered_stderr = Vec::new();
+        for (_, stream, bytes) in &observed {
+            match stream {
+                ProcessOutputStream::Stdout => delivered_stdout.extend_from_slice(bytes),
+                ProcessOutputStream::Stderr => delivered_stderr.extend_from_slice(bytes),
+            }
+        }
+        assert_eq!(delivered_stdout, result.stdout);
+        assert_eq!(delivered_stderr, result.stderr);
+        assert!(delivered_stdout.iter().all(|byte| *byte == b'x'));
+        assert!(delivered_stderr.iter().all(|byte| *byte == b'y'));
+    }
+
+    #[test]
+    fn slow_output_observer_applies_synchronous_backpressure() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut first = true;
+            let mut observer = |_run_id, _sequence, _stream, bytes: &[u8]| {
+                if first {
+                    first = false;
+                    observed_tx.send(bytes.to_vec()).unwrap();
+                    resume_rx.recv().unwrap();
+                }
+                ControlFlow::Continue(())
+            };
+            run_shell_with_observer(
+                "printf first; sleep 0.02; printf later",
+                1024,
+                &mut observer,
+            )
+        });
+
+        assert_eq!(
+            observed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"first"
+        );
+        assert!(!worker.is_finished());
+        resume_tx.send(()).unwrap();
+        let result = worker.join().unwrap();
+        assert_eq!(result.outcome, SandboxOutcome::Exited(0));
+        assert_eq!(result.stdout, b"firstlater");
+    }
+
+    #[test]
+    fn slow_output_observer_cannot_hide_a_wall_timeout() {
+        use std::thread;
+        use std::time::Duration;
+
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf payload; sleep 0.02; exit 0"]);
+        let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| {
+            thread::sleep(Duration::from_millis(100));
+            ControlFlow::Continue(())
+        };
+
+        let result = run_command_with_observer_wall_limit(command, 1024, &mut observer, 40);
+
+        assert_eq!(result.outcome, SandboxOutcome::TimedOut);
+    }
+
+    #[test]
+    fn output_observer_stop_cancels_the_run_without_delivering_later_chunks() {
+        let mut observed = Vec::new();
+        let mut observer = |_run_id, _sequence, _stream, bytes: &[u8]| {
+            observed.push(bytes.to_vec());
+            ControlFlow::Break(())
+        };
+        let result = run_shell_with_observer(
+            "printf first; sleep 0.02; printf later",
+            1024,
+            &mut observer,
+        );
+
+        assert_eq!(result.outcome, SandboxOutcome::Cancelled);
+        assert!(result.cleanup_confirmed);
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0], b"first");
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("process output observer stopped; process cancelled")
+        );
+    }
+
+    #[test]
+    fn output_observer_panic_preserves_captured_prefix_and_returns_failure() {
+        let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| -> ControlFlow<()> {
+            panic!("observer failed");
+        };
+        let result = run_shell_with_observer("printf prefix", 1024, &mut observer);
+
+        assert_eq!(result.outcome, SandboxOutcome::OutcomeUnknown);
+        assert_eq!(result.stdout, b"prefix");
+        assert!(result.cleanup_confirmed);
+        assert!(result
+            .diagnostic
+            .as_deref()
+            .is_some_and(|message| message.contains("process output observer panicked")));
     }
 
     #[test]
@@ -510,6 +945,8 @@ mod tests {
                 started: Instant::now(),
                 test_evidence_available: false,
                 broker_child: Some(&mut broker_child),
+                run_id: Uuid::new_v4(),
+                output_observer: None,
             },
             out,
             err,
@@ -565,6 +1002,8 @@ mod tests {
                 started: Instant::now(),
                 test_evidence_available: true,
                 broker_child: None,
+                run_id: Uuid::new_v4(),
+                output_observer: None,
             },
             out,
             err,

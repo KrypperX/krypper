@@ -1,4 +1,9 @@
 use super::events::{StreamEnvelope, StreamEvent};
+use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
+use std::ops::ControlFlow;
+use uuid::Uuid;
+
+pub const MAX_PROCESS_OUTPUT_CORRELATION_ID_BYTES: usize = 128;
 
 /// Synchronous, fallible sink. `send` completes before the producer can
 /// deliver another event; this interface adds no queue, retry, or replay.
@@ -67,6 +72,75 @@ impl<S: EventSink> StreamEmitter<S> {
     /// Returns the underlying sink without performing another write.
     pub fn into_inner(self) -> S {
         self.sink
+    }
+}
+
+/// Adapts supervised process chunks into stream events without adding a queue or retry.
+/// A rejected event is retained for the caller and stops the process after cleanup.
+/// Correlation IDs are bounded to keep each emitted envelope finite.
+pub struct ProcessOutputEventObserver<'a, S: EventSink> {
+    emitter: &'a mut StreamEmitter<S>,
+    item_id: String,
+    task_id: String,
+    turn_id: String,
+    failure: Option<EmitError<S::Error>>,
+}
+
+impl<'a, S: EventSink> ProcessOutputEventObserver<'a, S> {
+    pub fn new(
+        emitter: &'a mut StreamEmitter<S>,
+        item_id: impl Into<String>,
+        task_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Self, &'static str> {
+        let item_id = bounded_correlation_id(item_id.into())?;
+        Ok(Self {
+            emitter,
+            item_id,
+            task_id: task_id.to_string(),
+            turn_id: turn_id.to_string(),
+            failure: None,
+        })
+    }
+
+    /// Returns the first sink error after the process has stopped and cleanup has completed.
+    pub fn take_error(&mut self) -> Option<EmitError<S::Error>> {
+        self.failure.take()
+    }
+}
+
+fn bounded_correlation_id(value: String) -> Result<String, &'static str> {
+    if value.is_empty()
+        || value.len() > MAX_PROCESS_OUTPUT_CORRELATION_ID_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return Err(
+            "process output correlation IDs must be nonempty, control-free, and at most 128 bytes",
+        );
+    }
+    Ok(value)
+}
+
+impl<S: EventSink> ProcessOutputObserver for ProcessOutputEventObserver<'_, S> {
+    fn on_output(&mut self, chunk: ProcessOutputChunk<'_>) -> ControlFlow<()> {
+        if self.failure.is_some() {
+            return ControlFlow::Break(());
+        }
+        match self.emitter.emit(StreamEvent::ProcessOutputDelta {
+            item_id: self.item_id.clone(),
+            task_id: self.task_id.clone(),
+            turn_id: self.turn_id.clone(),
+            run_id: chunk.run_id.to_string(),
+            output_sequence: chunk.sequence,
+            stream: chunk.stream,
+            bytes: chunk.bytes.to_vec(),
+        }) {
+            Ok(_) => ControlFlow::Continue(()),
+            Err(error) => {
+                self.failure = Some(error);
+                ControlFlow::Break(())
+            }
+        }
     }
 }
 

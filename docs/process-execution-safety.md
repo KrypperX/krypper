@@ -59,7 +59,7 @@ Requested requirements are distinct from `SandboxIsolationEvidence`, which remai
 
 ### Current unknowns
 
-Supported OS set remains Linux-only in code; Bubblewrap feature/version detection, in-payload namespace assertions, PID-reuse protection, stream sequence identifiers, an authenticated approval token and cross-process recovery after a supervisor crash are not established by ordinary CI. macOS and Windows behavior is unknown. A broader profile or dispatch path requires separate design, tests and review.
+Supported OS set remains Linux-only in code; Bubblewrap feature/version detection, in-payload namespace assertions, PID-reuse protection, an authenticated approval token and cross-process recovery after a supervisor crash are not established by ordinary CI. Process output now has bounded, per-run sequence identifiers through the opt-in TaskSession observer and stream-event adapter described in [`offline-cargo-profile.md`](offline-cargo-profile.md); this does not add process output to durable history or checkpoint state. macOS and Windows behavior is unknown. A broader profile or dispatch path requires separate design, tests and review.
 
 ## C3 direct-argv update
 
