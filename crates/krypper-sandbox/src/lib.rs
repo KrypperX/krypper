@@ -14,6 +14,30 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use uuid::Uuid;
 
+// This primitive does not enable a sandbox profile. Only the trusted runner
+// will call it, with already-established lower and disposable mounts.
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+mod bounded_workspace;
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+#[doc(hidden)]
+pub use bounded_workspace::{copy_bounded_workspace, WORKSPACE_TMPFS_BYTES};
+
 pub use crate::managed_connect::{ManagedConnectPolicy, ManagedConnectPolicyError};
 
 #[cfg(target_os = "linux")]
