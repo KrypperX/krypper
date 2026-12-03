@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 #[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicU8;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -165,6 +167,85 @@ enum PipeDrainOutcome {
     ObserverStopped,
 }
 
+#[cfg(target_os = "linux")]
+const WATCHDOG_CANCELLED: u8 = 1;
+#[cfg(target_os = "linux")]
+const WATCHDOG_TIMED_OUT: u8 = 2;
+
+#[cfg(target_os = "linux")]
+struct ProcessGroupWatchdog {
+    stop: Arc<AtomicBool>,
+    outcome: Arc<AtomicU8>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessGroupWatchdog {
+    fn start(
+        process_group: u32,
+        cancelled: Arc<AtomicBool>,
+        started: Instant,
+        wall_limit: Duration,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let outcome = Arc::new(AtomicU8::new(0));
+        let worker_stop = Arc::clone(&stop);
+        let worker_outcome = Arc::clone(&outcome);
+        let worker = std::thread::Builder::new()
+            .name("krypper-host-process-watchdog".into())
+            .spawn(move || loop {
+                if worker_stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let exit_code = if cancelled.load(Ordering::SeqCst) {
+                    WATCHDOG_CANCELLED
+                } else if started.elapsed() >= wall_limit {
+                    WATCHDOG_TIMED_OUT
+                } else {
+                    0
+                };
+                if exit_code != 0 {
+                    worker_outcome.store(exit_code, Ordering::SeqCst);
+                    let group = process_group as libc::pid_t;
+                    // SAFETY: this targets the process group created for this unreaped child.
+                    unsafe {
+                        libc::kill(-group, libc::SIGKILL);
+                    }
+                    return;
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            })?;
+        Ok(Self {
+            stop,
+            outcome,
+            worker: Some(worker),
+        })
+    }
+
+    fn outcome(&self) -> Option<ProcessOutcome> {
+        match self.outcome.load(Ordering::SeqCst) {
+            WATCHDOG_CANCELLED => Some(ProcessOutcome::Cancelled),
+            WATCHDOG_TIMED_OUT => Some(ProcessOutcome::TimedOut),
+            _ => None,
+        }
+    }
+
+    fn stop(&mut self) -> Option<ProcessOutcome> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.outcome()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ProcessGroupWatchdog {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
 pub(crate) fn run(
     request: &HostProcessRequest,
     cancelled: Arc<AtomicBool>,
@@ -304,8 +385,26 @@ fn run_with_limits_and_observer(
     let mut stdout_eof = false;
     let mut stderr_eof = false;
     let mut terminal_outcome = None;
+    let mut terminal_diagnostic = None;
     let mut leader_exited = false;
     let mut output_delivery = ProcessOutputDelivery::new(run_id, Some(observer));
+    let mut watchdog = match ProcessGroupWatchdog::start(
+        process_group,
+        Arc::clone(&cancelled),
+        started,
+        wall_limit,
+    ) {
+        Ok(watchdog) => watchdog,
+        Err(_) => {
+            return finish_without_readers(
+                &mut child,
+                process_group,
+                started,
+                output_limit,
+                "host process watchdog could not be started",
+            );
+        }
+    };
     loop {
         if cancelled.load(Ordering::SeqCst) {
             terminal_outcome = Some(ProcessOutcome::Cancelled);
@@ -325,13 +424,18 @@ fn run_with_limits_and_observer(
             Ok(PipeDrainOutcome::ObserverStopped) => {
                 output.observer_stopped = true;
             }
-            Err(_) => {
+            Err(error) => {
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
+                terminal_diagnostic = Some(error.to_string());
                 break;
             }
         }
         if output.observer_stopped {
             terminal_outcome = Some(ProcessOutcome::Cancelled);
+            break;
+        }
+        if let Some(outcome) = watchdog.outcome() {
+            terminal_outcome = Some(outcome);
             break;
         }
         match drain_pipe(
@@ -348,13 +452,18 @@ fn run_with_limits_and_observer(
             Ok(PipeDrainOutcome::ObserverStopped) => {
                 output.observer_stopped = true;
             }
-            Err(_) => {
+            Err(error) => {
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
+                terminal_diagnostic = Some(error.to_string());
                 break;
             }
         }
         if output.observer_stopped {
             terminal_outcome = Some(ProcessOutcome::Cancelled);
+            break;
+        }
+        if let Some(outcome) = watchdog.outcome() {
+            terminal_outcome = Some(outcome);
             break;
         }
         if output.limit_exceeded {
@@ -378,6 +487,10 @@ fn run_with_limits_and_observer(
         }
     }
 
+    let watchdog_outcome = watchdog.stop();
+    if terminal_outcome.is_none() {
+        terminal_outcome = watchdog_outcome;
+    }
     let (status, process_group_cleaned) =
         terminate_process_group(process_group, &mut child, leader_exited);
     let cleanup_deadline = Instant::now() + CLEANUP_WAIT;
@@ -398,7 +511,11 @@ fn run_with_limits_and_observer(
                 output.observer_stopped = true;
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
-            Err(_) => break,
+            Err(error) => {
+                terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
+                terminal_diagnostic = Some(error.to_string());
+                break;
+            }
         }
         let retain_output = !output.observer_stopped;
         match drain_pipe(
@@ -416,7 +533,11 @@ fn run_with_limits_and_observer(
                 output.observer_stopped = true;
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
-            Err(_) => break,
+            Err(error) => {
+                terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
+                terminal_diagnostic = Some(error.to_string());
+                break;
+            }
         }
         if !(stdout_eof && stderr_eof) {
             std::thread::sleep(POLL_INTERVAL);
@@ -436,10 +557,16 @@ fn run_with_limits_and_observer(
             }),
         None => ProcessOutcome::OutcomeUnknown,
     });
-    let mut diagnostic = (!cleanup_confirmed).then(|| {
-        "original host process-group cleanup or captured-pipe EOF could not be confirmed; a descendant may remain. Processes that escape the group are outside this check"
-            .to_owned()
-    });
+    let mut diagnostic = terminal_diagnostic;
+    if !cleanup_confirmed {
+        const CLEANUP_DIAGNOSTIC: &str = "original host process-group cleanup or captured-pipe EOF could not be confirmed; a descendant may remain. Processes that escape the group are outside this check";
+        if let Some(diagnostic) = &mut diagnostic {
+            diagnostic.push_str("; ");
+            diagnostic.push_str(CLEANUP_DIAGNOSTIC);
+        } else {
+            diagnostic = Some(CLEANUP_DIAGNOSTIC.into());
+        }
+    }
     if output.observer_stopped {
         if let Some(diagnostic) = &mut diagnostic {
             diagnostic.push_str("; process output observer stopped; process cancelled");
@@ -1033,6 +1160,163 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(result.outcome, ProcessOutcome::Exited(0));
         assert_eq!(result.stdout, "firstlater");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_wall_limit_kills_the_process_while_the_observer_is_blocked() {
+        use super::{run_with_limits_and_observer, HOST_EXEC_OUTPUT_LIMIT};
+        use std::ops::ControlFlow;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().expect("host fixture directory");
+        let marker = directory.path().join("continued-after-wall-limit");
+        let command = format!("printf first; sleep 0.25; touch '{}'", marker.display());
+        let request = HostProcessRequest::new(
+            "/bin/sh".into(),
+            vec!["-c".into(), command],
+            directory.path().to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| {
+                observed_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+                ControlFlow::Continue(())
+            };
+            let result = run_with_limits_and_observer(
+                &request,
+                Arc::new(AtomicBool::new(false)),
+                unrestricted_test_gate(),
+                Duration::from_millis(100),
+                HOST_EXEC_OUTPUT_LIMIT,
+                &mut observer,
+            );
+            completed_tx.send(result).unwrap();
+        });
+
+        observed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("observer receives the first output chunk");
+        thread::sleep(Duration::from_millis(400));
+        assert!(
+            !marker.exists(),
+            "the child continued past its wall limit while the observer was blocked"
+        );
+        resume_tx.send(()).unwrap();
+        let result = completed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("process result after observer resumes");
+        worker.join().unwrap();
+
+        assert_eq!(result.outcome, ProcessOutcome::TimedOut);
+        assert!(result.cleanup_confirmed);
+        assert!(!result.recovery_hold);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_cancellation_kills_the_process_while_the_observer_is_blocked() {
+        use super::{run_with_limits_and_observer, HOST_EXEC_OUTPUT_LIMIT};
+        use std::ops::ControlFlow;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().expect("host fixture directory");
+        let marker = directory.path().join("continued-after-cancel");
+        let command = format!("printf first; sleep 0.25; touch '{}'", marker.display());
+        let request = HostProcessRequest::new(
+            "/bin/sh".into(),
+            vec!["-c".into(), command],
+            directory.path().to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| {
+                observed_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+                ControlFlow::Continue(())
+            };
+            let result = run_with_limits_and_observer(
+                &request,
+                worker_cancelled,
+                unrestricted_test_gate(),
+                Duration::from_secs(2),
+                HOST_EXEC_OUTPUT_LIMIT,
+                &mut observer,
+            );
+            completed_tx.send(result).unwrap();
+        });
+
+        observed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("observer receives the first output chunk");
+        cancelled.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(400));
+        assert!(
+            !marker.exists(),
+            "the child continued after cancellation while the observer was blocked"
+        );
+        resume_tx.send(()).unwrap();
+        let result = completed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("process result after observer resumes");
+        worker.join().unwrap();
+
+        assert_eq!(result.outcome, ProcessOutcome::Cancelled);
+        assert!(result.cleanup_confirmed);
+        assert!(!result.recovery_hold);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_observer_panic_stops_and_cleans_the_process_group() {
+        use super::{run_with_limits_and_observer, HOST_EXEC_OUTPUT_LIMIT};
+        use std::ops::ControlFlow;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let request = HostProcessRequest::new(
+            "/bin/sh".into(),
+            vec!["-c".into(), "printf first; sleep 30".into()],
+            "/tmp".into(),
+        )
+        .unwrap();
+        let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| -> ControlFlow<()> {
+            panic!("observer panic fixture")
+        };
+        let result = run_with_limits_and_observer(
+            &request,
+            Arc::new(AtomicBool::new(false)),
+            unrestricted_test_gate(),
+            Duration::from_secs(2),
+            HOST_EXEC_OUTPUT_LIMIT,
+            &mut observer,
+        );
+
+        assert_eq!(result.outcome, ProcessOutcome::OutcomeUnknown);
+        assert!(result.cleanup_confirmed);
+        assert!(!result.recovery_hold);
+        assert!(result
+            .diagnostic
+            .as_deref()
+            .is_some_and(|message| message.contains("process output observer panicked")));
     }
 
     #[cfg(target_os = "linux")]

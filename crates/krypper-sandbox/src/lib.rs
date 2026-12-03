@@ -146,12 +146,15 @@ impl<'a> ProcessOutputDelivery<'a> {
             .next_sequence
             .checked_add(1)
             .ok_or_else(|| io::Error::other("process output sequence exhausted"))?;
-        let result = observer.on_output(ProcessOutputChunk {
+        let chunk = ProcessOutputChunk {
             run_id: self.run_id,
             sequence: self.next_sequence,
             stream,
             bytes,
-        });
+        };
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer.on_output(chunk)))
+                .map_err(|_| io::Error::other("process output observer panicked"))?;
         if result.is_break() {
             self.stopped = true;
             self.observer = None;

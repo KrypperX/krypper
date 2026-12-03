@@ -265,6 +265,14 @@ after the normal cleanup path; the adapter exposes the sink error to its
 caller. A failed sink may have written part of an event, so delivery is not
 atomic. Consumers must handle a possible final partial prefix and must not
 interpret output as instructions or trusted diagnostics.
+An observer that blocks also blocks its calling `TaskSession` thread and
+cannot be interrupted through the sink interface. Full Access uses an
+independent process-group watchdog to enforce its wall deadline and task
+cancellation while delivery is blocked; the result and cleanup confirmation
+are returned only after the observer resumes. The sandbox payload retains its
+independent cgroup lifetime bound, while cooperative cancellation is observed
+after delivery returns. Observer panics become non-success outcomes and follow
+the normal process cleanup path.
 Task and turn correlation uses UUIDs; the item ID must be nonempty,
 control-free, and at most 128 bytes. Event metadata therefore has a fixed size
 bound alongside the 8 KiB output chunk cap.
