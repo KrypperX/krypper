@@ -38,6 +38,61 @@ fn ollama_plan_fixture_preserves_workspace_call_order() {
 }
 
 #[test]
+fn ollama_plan_fixture_preserves_per_operation_call_ids_and_rejects_invalid_ids() {
+    let response = json!({
+        "message": {
+            "role": "assistant",
+            "tool_calls": [
+                {"id":"call_first", "function":{"name":"read_file","arguments":{"path":"input.txt"}}},
+                {"id":"call_second", "function":{"name":"create_file","arguments":{"path":"result.txt","contents":"fixture output"}}}
+            ]
+        }
+    });
+    let bytes = serde_json::to_vec(&response).expect("encode plan fixture");
+    let plan = parse_model_plan_response(&bytes, 2, &all_advertised_tools())
+        .expect("parse plan with call IDs");
+    assert_eq!(
+        plan.operation_tool_call_ids()
+            .iter()
+            .map(|id| id.as_ref().map(|id| id.as_str()))
+            .collect::<Vec<_>>(),
+        [Some("call_first"), Some("call_second")]
+    );
+
+    let missing_ids = json!({
+        "message": {
+            "role": "assistant",
+            "tool_calls": [
+                {"function":{"name":"read_file","arguments":{"path":"input.txt"}}},
+                {"function":{"name":"create_file","arguments":{"path":"result.txt","contents":"fixture output"}}}
+            ]
+        }
+    });
+    let plan = parse_model_plan_response(
+        &serde_json::to_vec(&missing_ids).unwrap(),
+        2,
+        &all_advertised_tools(),
+    )
+    .expect("missing call IDs remain valid");
+    assert!(plan.operation_tool_call_ids().iter().all(Option::is_none));
+
+    let invalid_id = json!({
+        "message": {
+            "role": "assistant",
+            "tool_calls": [
+                {"id":"bad/id", "function":{"name":"read_file","arguments":{"path":"input.txt"}}}
+            ]
+        }
+    });
+    assert!(parse_model_plan_response(
+        &serde_json::to_vec(&invalid_id).unwrap(),
+        2,
+        &all_advertised_tools(),
+    )
+    .is_err());
+}
+
+#[test]
 fn ollama_plan_fixtures_reject_malformed_unsupported_and_over_limit_calls() {
     let malformed = serde_json::to_vec(&json!({
         "message": {

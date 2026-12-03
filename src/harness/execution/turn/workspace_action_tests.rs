@@ -1,12 +1,14 @@
 use super::run_goal_turn_with_budget_and_extensions;
 use crate::contracts::goal_turn::{
-    BoundedDecisionSource, GoalTurnError, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
+    BoundedDecisionSource, DecisionSelection, GoalTurnError, GoalTurnStopReason, WorkspaceAction,
+    WorkspaceObservation,
 };
 use crate::task_lifecycle::{
-    TaskSession, TaskState, TurnOutcome, TurnState, WorkspaceReadError, WorkspaceReplaceError,
-    WorkspaceSearchLocation,
+    TaskSession, TaskState, TurnActivitySummary, TurnOutcome, TurnState, WorkspaceReadError,
+    WorkspaceReplaceError, WorkspaceSearchLocation,
 };
 use crate::tools::permission_policy::PermissionMode;
+use crate::{OfflineCargoPolicy, ProcessOutcome, ProcessResult, ToolCallId};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
@@ -89,6 +91,188 @@ impl BoundedDecisionSource for CancellationAwareDecision {
     }
 }
 
+struct MetadataDecisions {
+    selections: VecDeque<DecisionSelection>,
+    discarded: Vec<WorkspaceAction>,
+}
+
+impl MetadataDecisions {
+    fn new(selections: impl IntoIterator<Item = DecisionSelection>) -> Self {
+        Self {
+            selections: selections.into_iter().collect(),
+            discarded: Vec::new(),
+        }
+    }
+
+    fn take_selection(&mut self) -> DecisionSelection {
+        self.selections
+            .pop_front()
+            .expect("scripted selection is available")
+    }
+}
+
+impl BoundedDecisionSource for MetadataDecisions {
+    fn choose_action(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        self.take_selection().action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        _cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        self.take_selection()
+    }
+
+    fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
+        self.discarded.push(action.clone());
+        true
+    }
+}
+
+fn selection(action: WorkspaceAction, call_id: &str) -> DecisionSelection {
+    DecisionSelection {
+        action,
+        tool_call_id: Some(ToolCallId::parse(call_id).unwrap()),
+    }
+}
+
+struct CancellingMetadataDecision;
+
+impl BoundedDecisionSource for CancellingMetadataDecision {
+    fn choose_action(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        panic!("Harness should request metadata from this decision source")
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        cancellation
+            .expect("task cancellation signal")
+            .store(true, Ordering::SeqCst);
+        selection(
+            WorkspaceAction::CreateFile {
+                path: PathBuf::from("must-not-be-created.txt"),
+                contents: "cancelled".to_owned(),
+            },
+            "call-cancelled-before-dispatch",
+        )
+    }
+}
+
+struct CancellingSecondMetadataDecision {
+    selections: VecDeque<DecisionSelection>,
+    decisions: usize,
+}
+
+impl CancellingSecondMetadataDecision {
+    fn take_selection(&mut self, cancellation: Option<&AtomicBool>) -> DecisionSelection {
+        if self.decisions == 1 {
+            cancellation
+                .expect("task cancellation signal")
+                .store(true, Ordering::SeqCst);
+        }
+        self.decisions += 1;
+        self.selections
+            .pop_front()
+            .expect("scripted selection is available")
+    }
+}
+
+impl BoundedDecisionSource for CancellingSecondMetadataDecision {
+    fn choose_action(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        self.take_selection(None).action
+    }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        self.take_selection(cancellation).action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        self.take_selection(cancellation)
+    }
+}
+
+struct ChangingGuidanceDecisions {
+    selections: VecDeque<DecisionSelection>,
+    guidance_file: PathBuf,
+    selection_count: usize,
+    discarded: Vec<WorkspaceAction>,
+}
+
+impl ChangingGuidanceDecisions {
+    fn take_selection(&mut self) -> DecisionSelection {
+        let selection = self
+            .selections
+            .pop_front()
+            .expect("scripted guidance selection is available");
+        if self.selection_count == 0 {
+            fs::write(&self.guidance_file, "updated guidance").unwrap();
+        }
+        self.selection_count += 1;
+        selection
+    }
+}
+
+impl BoundedDecisionSource for ChangingGuidanceDecisions {
+    fn choose_action(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        self.take_selection().action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        _cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        self.take_selection()
+    }
+
+    fn needs_root_project_guidance(&self) -> bool {
+        true
+    }
+
+    fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
+        self.discarded.push(action.clone());
+        true
+    }
+}
+
 #[test]
 fn cancellation_during_decision_prevents_the_returned_workspace_action() {
     let workspace = crate::test_support::TempDir::with_prefix("cancel-decision-before-dispatch-");
@@ -115,6 +299,251 @@ fn cancellation_during_decision_prevents_the_returned_workspace_action() {
     assert_eq!(result.stop_reason(), GoalTurnStopReason::Cancelled);
     assert_eq!(result.outcome(), None);
     assert!(!workspace.path().join("must-not-be-created.txt").exists());
+}
+
+#[test]
+fn cancellation_after_selection_before_dispatch_discards_the_selected_call_id() {
+    let workspace =
+        crate::test_support::TempDir::with_prefix("cancel-selected-call-before-dispatch-");
+    let (mut session, task_id, turn_id) = running_turn(workspace.path());
+    session
+        .set_task_permission_mode(task_id, PermissionMode::Ask, false)
+        .expect("task cancellation signal");
+    let mut decisions = CancellingMetadataDecision;
+
+    let result = run_goal_turn_with_budget_and_extensions(
+        &mut session,
+        task_id,
+        turn_id,
+        "cancel after selecting an action",
+        1,
+        &mut decisions,
+        None,
+    )
+    .expect("cancelled turn result");
+
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Cancelled);
+    assert!(!workspace.path().join("must-not-be-created.txt").exists());
+    let activity = session.get_task(task_id).unwrap().activity_history();
+    assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0].summary(), TurnActivitySummary::Cancelled);
+    assert!(activity[0].tool_call_id().is_none());
+}
+
+#[test]
+fn cancellation_keeps_prior_executed_call_id_and_clears_the_cancelled_selection() {
+    let workspace = crate::test_support::TempDir::with_prefix("cancel-after-correlated-action-");
+    let (mut session, task_id, turn_id) = running_turn(workspace.path());
+    session
+        .set_task_permission_mode(task_id, PermissionMode::Ask, false)
+        .expect("task cancellation signal");
+    let mut decisions = CancellingSecondMetadataDecision {
+        selections: VecDeque::from([
+            selection(
+                WorkspaceAction::CreateFile {
+                    path: PathBuf::from("first.txt"),
+                    contents: "first".to_owned(),
+                },
+                "call-executed",
+            ),
+            selection(
+                WorkspaceAction::CreateFile {
+                    path: PathBuf::from("must-not-be-created.txt"),
+                    contents: "cancelled".to_owned(),
+                },
+                "call-cancelled-before-dispatch",
+            ),
+        ]),
+        decisions: 0,
+    };
+
+    let result = run_goal_turn_with_budget_and_extensions(
+        &mut session,
+        task_id,
+        turn_id,
+        "cancel after one completed workspace action",
+        2,
+        &mut decisions,
+        None,
+    )
+    .expect("cancelled turn result");
+
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Cancelled);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("first.txt")).unwrap(),
+        "first"
+    );
+    assert!(!workspace.path().join("must-not-be-created.txt").exists());
+    let activity = session.get_task(task_id).unwrap().activity_history();
+    assert_eq!(activity.len(), 2);
+    assert_eq!(
+        activity[0].summary(),
+        TurnActivitySummary::FileCreated {
+            bytes_written: "first".len(),
+        }
+    );
+    assert_eq!(
+        activity[0].tool_call_id().map(ToolCallId::as_str),
+        Some("call-executed")
+    );
+    assert_eq!(activity[1].summary(), TurnActivitySummary::Cancelled);
+    assert!(activity[1].tool_call_id().is_none());
+}
+
+#[test]
+fn discarded_guidance_proposal_does_not_leave_its_call_id_in_history() {
+    let workspace = crate::test_support::TempDir::with_prefix("discard-guidance-call-id-");
+    let guidance_file = workspace.path().join("AGENTS.md");
+    fs::write(&guidance_file, "initial guidance").unwrap();
+    let (mut session, task_id, turn_id) = running_turn(workspace.path());
+    let discarded_action = WorkspaceAction::CreateFile {
+        path: PathBuf::from("discarded-proposal.txt"),
+        contents: "discarded".to_owned(),
+    };
+    let mut decisions = ChangingGuidanceDecisions {
+        selections: VecDeque::from([
+            selection(discarded_action.clone(), "call-discarded"),
+            selection(
+                WorkspaceAction::Complete {
+                    result: "completed after guidance refresh".to_owned(),
+                },
+                "call-kept",
+            ),
+        ]),
+        guidance_file,
+        selection_count: 0,
+        discarded: Vec::new(),
+    };
+
+    let result = run_goal_turn_with_budget_and_extensions(
+        &mut session,
+        task_id,
+        turn_id,
+        "respect current project guidance",
+        2,
+        &mut decisions,
+        None,
+    )
+    .expect("turn completes after the discarded proposal");
+
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Completed);
+    assert_eq!(decisions.selection_count, 2);
+    assert_eq!(decisions.discarded, [discarded_action]);
+    assert!(!workspace.path().join("discarded-proposal.txt").exists());
+    let activity = session.get_task(task_id).unwrap().activity_history();
+    assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0].summary(), TurnActivitySummary::Completed);
+    assert_eq!(
+        activity[0].tool_call_id().map(ToolCallId::as_str),
+        Some("call-kept")
+    );
+}
+
+#[test]
+fn complete_and_continue_summaries_keep_the_selected_call_id() {
+    for (action, expected_summary, expected_stop) in [
+        (
+            WorkspaceAction::Complete {
+                result: "private completion".to_owned(),
+            },
+            TurnActivitySummary::Completed,
+            GoalTurnStopReason::Completed,
+        ),
+        (
+            WorkspaceAction::Continue,
+            TurnActivitySummary::Continued,
+            GoalTurnStopReason::Continued,
+        ),
+    ] {
+        let workspace = crate::test_support::TempDir::with_prefix("terminal-call-id-summary-");
+        let (mut session, task_id, turn_id) = running_turn(workspace.path());
+        let mut decisions = MetadataDecisions::new([selection(action, "call-terminal")]);
+
+        let result = run_goal_turn_with_budget_and_extensions(
+            &mut session,
+            task_id,
+            turn_id,
+            "finish this bounded turn",
+            2,
+            &mut decisions,
+            None,
+        )
+        .expect("terminal turn result");
+
+        assert_eq!(result.stop_reason(), expected_stop);
+        let activity = session.get_task(task_id).unwrap().activity_history();
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].summary(), expected_summary);
+        assert_eq!(
+            activity[0].tool_call_id().map(ToolCallId::as_str),
+            Some("call-terminal")
+        );
+    }
+}
+
+#[test]
+fn action_call_id_is_only_attached_to_the_primary_and_not_supplemental_summaries() {
+    let fixture = crate::test_support::TempDir::with_prefix("supplemental-call-id-summary-");
+    let workspace = fixture.path().join("workspace");
+    let toolchain = fixture.path().join("toolchain");
+    let registry = fixture.path().join("registry");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(toolchain.join("bin")).unwrap();
+    fs::create_dir_all(&registry).unwrap();
+    fs::write(toolchain.join("bin/cargo"), b"\x7fELF").unwrap();
+    fs::write(toolchain.join("bin/rustc"), b"\x7fELF").unwrap();
+
+    let (mut session, task_id, turn_id) = running_turn(&workspace);
+    session
+        .authorize_offline_cargo_tests(
+            task_id,
+            OfflineCargoPolicy::new(&toolchain, &registry).expect("test policy"),
+        )
+        .expect("offline Cargo grant");
+    let mut process_result = ProcessResult::empty(ProcessOutcome::Exited(0));
+    process_result.tests_ran = true;
+    process_result.executed_tests = Some(1);
+    session.queue_offline_cargo_results_for_test(task_id, [process_result]);
+    let mut decisions = MetadataDecisions::new([selection(
+        WorkspaceAction::OfflineCargoTest { test_filter: None },
+        "call-cargo",
+    )]);
+
+    let result = run_goal_turn_with_budget_and_extensions(
+        &mut session,
+        task_id,
+        turn_id,
+        "run the fixed offline test profile",
+        1,
+        &mut decisions,
+        None,
+    )
+    .expect("bounded process turn");
+
+    assert_eq!(
+        result.stop_reason(),
+        GoalTurnStopReason::ActionBudgetExhausted
+    );
+    let activity = session.get_task(task_id).unwrap().activity_history();
+    assert_eq!(activity.len(), 3);
+    assert!(matches!(
+        activity[0].summary(),
+        TurnActivitySummary::ProcessFinished {
+            succeeded: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        activity[1].summary(),
+        TurnActivitySummary::OfflineCargoTestFinished { passed: true, .. }
+    ));
+    assert_eq!(
+        activity[0].tool_call_id().map(ToolCallId::as_str),
+        Some("call-cargo")
+    );
+    assert!(activity[1..]
+        .iter()
+        .all(|event| event.tool_call_id().is_none()));
 }
 
 #[test]

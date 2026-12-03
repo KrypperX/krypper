@@ -1,7 +1,7 @@
 //! Harness-private executor state around the shared task-turn contracts.
 
 use crate::contracts::goal_turn::{GoalTurnError, GoalTurnStopReason, WorkspaceObservation};
-use crate::task_lifecycle::{TurnActivitySummary, TurnOutcome};
+use crate::task_lifecycle::{CorrelatedTurnActivity, TurnOutcome};
 
 pub(super) const MAX_READ_RANGE_LINES: usize = 200;
 pub(super) const MAX_READ_RANGE_BYTES: usize = 64 * 1024;
@@ -18,7 +18,7 @@ pub(super) enum ActionExecution {
 }
 
 pub(super) struct TurnCompletionData {
-    pub(super) activity: Vec<TurnActivitySummary>,
+    pub(super) activity: Vec<CorrelatedTurnActivity>,
     pub(super) actions_taken: usize,
     pub(super) stop_reason: GoalTurnStopReason,
     pub(super) outcome: TurnOutcome,

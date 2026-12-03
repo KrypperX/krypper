@@ -7,7 +7,9 @@ use crate::contracts::goal_turn::{
     workspace_mutation_target, BoundedDecisionSource, DecisionSource, GoalTurnError,
     GoalTurnResult, GoalTurnStopReason, WorkspaceObservation,
 };
-use crate::task_lifecycle::{TaskSession, TurnActivitySummary, TurnOutcome};
+use crate::task_lifecycle::{
+    CorrelatedTurnActivity, TaskSession, TurnActivitySummary, TurnOutcome,
+};
 use uuid::Uuid;
 
 #[path = "turn/permission.rs"]
@@ -217,7 +219,7 @@ fn run_goal_turn_with_extensions_and_approval<D: DecisionSource + ?Sized>(
             turn_id,
             Vec::new(),
             TurnCompletionData {
-                activity: vec![TurnActivitySummary::Completed],
+                activity: vec![TurnActivitySummary::Completed.into()],
                 actions_taken: 1,
                 stop_reason: GoalTurnStopReason::Completed,
                 outcome: TurnOutcome::Success { result },
@@ -229,7 +231,7 @@ fn run_goal_turn_with_extensions_and_approval<D: DecisionSource + ?Sized>(
             turn_id,
             Vec::new(),
             TurnCompletionData {
-                activity: vec![TurnActivitySummary::Continued],
+                activity: vec![TurnActivitySummary::Continued.into()],
                 actions_taken: 1,
                 stop_reason: GoalTurnStopReason::Continued,
                 outcome: TurnOutcome::Success {
@@ -276,7 +278,10 @@ fn run_goal_turn_with_extensions_and_approval<D: DecisionSource + ?Sized>(
                 | WorkspaceObservation::TreeTextSearchFailed { .. }
                 | WorkspaceObservation::ActionFailed { .. } => String::new(),
             };
-            let activity = summarize_observation_activity(&observation);
+            let activity = summarize_observation_activity(&observation)
+                .into_iter()
+                .map(CorrelatedTurnActivity::from)
+                .collect();
             finish_turn(
                 session,
                 task_id,
@@ -296,7 +301,10 @@ fn run_goal_turn_with_extensions_and_approval<D: DecisionSource + ?Sized>(
                 return cancel_turn(session, task_id, turn_id, vec![observation], activity, 1);
             }
             let detail = error.to_string();
-            let activity = summarize_observation_activity(&observation);
+            let activity = summarize_observation_activity(&observation)
+                .into_iter()
+                .map(CorrelatedTurnActivity::from)
+                .collect();
             let returns_failed_result = matches!(
                 &observation,
                 WorkspaceObservation::DirectoryCreationFailed { .. }
@@ -453,12 +461,34 @@ pub(super) fn cancel_turn(
     task_id: Uuid,
     turn_id: Uuid,
     observations: Vec<WorkspaceObservation>,
-    mut activity: Vec<TurnActivitySummary>,
+    activity: Vec<TurnActivitySummary>,
     actions_taken: usize,
 ) -> Result<GoalTurnResult, GoalTurnError> {
-    activity.push(TurnActivitySummary::Cancelled);
+    let activity = activity
+        .into_iter()
+        .map(CorrelatedTurnActivity::from)
+        .collect();
+    cancel_turn_with_correlated_activity(
+        session,
+        task_id,
+        turn_id,
+        observations,
+        activity,
+        actions_taken,
+    )
+}
+
+pub(super) fn cancel_turn_with_correlated_activity(
+    session: &mut TaskSession,
+    task_id: Uuid,
+    turn_id: Uuid,
+    observations: Vec<WorkspaceObservation>,
+    mut activity: Vec<CorrelatedTurnActivity>,
+    actions_taken: usize,
+) -> Result<GoalTurnResult, GoalTurnError> {
+    activity.push(TurnActivitySummary::Cancelled.into());
     session
-        .cancel_turn_with_activity(task_id, turn_id, &activity)
+        .cancel_turn_with_correlated_activity(task_id, turn_id, &activity)
         .map_err(GoalTurnError::Lifecycle)?;
     let read_result = observations
         .iter()
@@ -488,7 +518,7 @@ pub(super) fn finish_turn(
     completion: TurnCompletionData,
 ) -> Result<GoalTurnResult, GoalTurnError> {
     session
-        .complete_turn_with_activity(
+        .complete_turn_with_correlated_activity(
             task_id,
             turn_id,
             completion.outcome.clone(),

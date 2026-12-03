@@ -262,7 +262,7 @@ impl FallbackRuntime for CliFallbackRuntime {
                 })
             }
         };
-        let action = source.choose_action_with_cancellation(
+        let selection = source.choose_action_with_metadata(
             goal,
             observations,
             root_project_guidance,
@@ -270,10 +270,10 @@ impl FallbackRuntime for CliFallbackRuntime {
         );
         self.last_token_usage = source.take_token_usage();
         self.last_observation_compaction = source.take_observation_compaction();
-        let completion = match &action {
+        let completion = match &selection.action {
             WorkspaceAction::Unsupported { action: label }
                 if matches!(
-                    action.decision_failure_code(),
+                    selection.action.decision_failure_code(),
                     Some(
                         DecisionFailureCode::ProviderUnavailable
                             | DecisionFailureCode::ProviderRateLimited
@@ -289,7 +289,7 @@ impl FallbackRuntime for CliFallbackRuntime {
             }
             _ => ProviderCompletion::Complete,
         };
-        FallbackProviderResponse::failed(action, completion)
+        FallbackProviderResponse::with_selection_and_completion(selection, completion)
     }
 
     fn needs_root_project_guidance(&self) -> bool {
@@ -424,6 +424,23 @@ impl BoundedDecisionSource for TaskDecisionSource {
             }
             Self::Fallback(source) => {
                 source.choose_action_with_cancellation(goal, observations, guidance, cancellation)
+            }
+        }
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> crate::contracts::goal_turn::DecisionSelection {
+        match self {
+            Self::Single { source, .. } => {
+                source.choose_action_with_metadata(goal, observations, guidance, cancellation)
+            }
+            Self::Fallback(source) => {
+                source.choose_action_with_metadata(goal, observations, guidance, cancellation)
             }
         }
     }

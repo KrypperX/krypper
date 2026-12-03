@@ -155,6 +155,60 @@ fn gemini_generate_content_uses_native_schema_api_key_and_one_bounded_action() {
 }
 
 #[test]
+fn gemini_response_parser_preserves_optional_validated_function_call_ids() {
+    let response = |id: Option<Value>| {
+        let mut call = gemini_function_call("complete_task", json!({"result":"done"}));
+        if let Some(id) = id {
+            call["functionCall"]["id"] = id;
+        } else {
+            call["functionCall"].as_object_mut().unwrap().remove("id");
+        }
+        gemini_response(vec![call])
+    };
+
+    let selected = crate::brain::parse_gemini::parse_gemini_response_with_metadata(
+        response(Some(json!("gemini_A-09.:_"))).as_bytes(),
+        &all_advertised_tools(),
+    )
+    .expect("parse valid Gemini function-call ID");
+    assert_eq!(
+        selected.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("gemini_A-09.:_")
+    );
+    assert_eq!(
+        selected.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+
+    let selected = crate::brain::parse_gemini::parse_gemini_response_with_metadata(
+        response(None).as_bytes(),
+        &all_advertised_tools(),
+    )
+    .expect("missing Gemini ID remains valid");
+    assert!(selected.tool_call_id.is_none());
+
+    for invalid_id in [
+        json!(""),
+        json!("a".repeat(257)),
+        json!("gemini/id"),
+        json!("é"),
+        Value::Null,
+        json!(17),
+    ] {
+        assert!(
+            crate::brain::parse_gemini::parse_gemini_response_with_metadata(
+                response(Some(invalid_id.clone())).as_bytes(),
+                &all_advertised_tools(),
+            )
+            .is_err(),
+            "accepted invalid Gemini function-call ID {invalid_id:?}"
+        );
+    }
+}
+
+#[test]
 fn gemini_response_parser_requires_exactly_one_well_formed_supported_call() {
     let one_call = gemini_function_call("complete_task", json!({"result":"done"}));
     let invalid_responses = [

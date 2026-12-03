@@ -83,6 +83,8 @@ pub enum StreamEvent {
         turn_id: String,
         activity_position: u64,
         kind: TaskActivityKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<String>,
     },
 }
 
