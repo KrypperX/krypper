@@ -38,10 +38,11 @@ pub(super) fn usage_error(
         Some("task") => {
             "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events]] [--model-usage-jsonl] [--repository-context-json PATH]"
         }
+        Some("task-history") => super::task_history::USAGE,
         Some("context") => {
             "usage: krypper context [-h] --goal GOAL [--workspace PATH] [--repository-map]"
         }
-        _ => "usage: krypper [-h] {show,list,write,task,models,context,setup} ...",
+        _ => "usage: krypper [-h] {show,list,write,task,task-history,models,context,setup} ...",
     };
     let program = command.map_or_else(|| "krypper".to_owned(), |name| format!("krypper {name}"));
     writeln!(error, "{usage}")?;
@@ -51,7 +52,7 @@ pub(super) fn usage_error(
 
 pub(super) fn write_root_help(output: &mut dyn Write) -> io::Result<()> {
     output.write_all(
-    b"usage: krypper [-h] {show,list,write,task,models,context,setup} ...\n\nLocal command-line entry point for Krypper.\n\npositional arguments:\n  {show,list,write,task,models,context,setup}\n    show        display a UTF-8 text file\n    list        list immediate directory entries\n    write       create a new UTF-8 text file\n    task        run a caller-directed bounded task\n    models      browse offline model catalog\n    context     show bounded offline repository context for a goal\n    setup       configure a provider, model, and permission mode for this user\n\noptions:\n  -h, --help    show this help message and exit\n",
+    b"usage: krypper [-h] {show,list,write,task,task-history,models,context,setup} ...\n\nLocal command-line entry point for Krypper.\n\npositional arguments:\n  {show,list,write,task,task-history,models,context,setup}\n    show        display a UTF-8 text file\n    list        list immediate directory entries\n    write       create a new UTF-8 text file\n    task        run a caller-directed bounded task\n    task-history  read metadata from a saved task checkpoint\n    models      browse offline model catalog\n    context     show bounded offline repository context for a goal\n    setup       configure a provider, model, and permission mode for this user\n\noptions:\n  -h, --help    show this help message and exit\n",
     )
 }
 

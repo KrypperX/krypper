@@ -95,6 +95,35 @@ pub fn read_task_history_page(
         return Err(Error::CursorForDifferentTask);
     }
 
+    read_from_cursor(task, after, limit_per_log)
+}
+
+/// Use caller-validated positions from one immutable persisted snapshot.
+/// Not for live stream numbers or cursors whose snapshot identity is unknown.
+pub(crate) fn read_checkpoint_history_page(
+    session: &TaskSession,
+    task_id: Uuid,
+    positions: (u64, u64),
+    limit_per_log: usize,
+) -> Result<TaskHistoryPage<'_>, TaskHistoryReadError> {
+    read_task_history_page(
+        session,
+        task_id,
+        Some(TaskHistoryCursor {
+            epoch: session.history_epoch(),
+            task_id,
+            lifecycle_position: positions.0,
+            activity_position: positions.1,
+        }),
+        limit_per_log,
+    )
+}
+
+fn read_from_cursor(
+    task: &crate::task_lifecycle::Task,
+    after: TaskHistoryCursor,
+    limit_per_log: usize,
+) -> Result<TaskHistoryPage<'_>, TaskHistoryReadError> {
     let (lifecycle, lifecycle_more) =
         page(task.history(), after.lifecycle_position, limit_per_log)?;
     let (activity, activity_more) = page(

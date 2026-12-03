@@ -246,6 +246,24 @@ persistence, or output delivery fails, do not assume an outcome from a missing
 record; check the exit status and diagnostic output. Plain `--json` and the
 legacy stderr stream continue to emit only their existing event types.
 
+### Reconnect to a saved checkpoint (read-only)
+
+Run `krypper task-history CHECKPOINT [--limit N] [--after CURSOR]` from the
+workspace that owns the checkpoint. The command reads only an existing,
+validated, single-task checkpoint; it does not start a turn, load a provider,
+ask for approval, or repeat any action. It returns one versioned JSON page
+with task ID/state, lifecycle transitions, and activity kinds. The two logs
+have independent positions; the response does not contain user text, paths,
+action arguments, or action results.
+
+Keep `next_cursor` only after processing both page slices and pass it back as
+`--after` while `has_more` is true. A page has at most 128 items per log;
+a smaller limit can be selected (1–128). Retrying with the same input is
+read-only. The cursor is not an authorization token or a CLI JSONL sequence.
+It works across processes only for the **same checkpoint bytes**. For a new
+or changed checkpoint, discard the old view and start without a cursor.
+This is snapshot paging, not a live reconnect or a durable event log.
+
 ### Observation context compaction
 
 Model-backed tasks can opt in to a smaller serialized observation payload:

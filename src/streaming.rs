@@ -23,6 +23,7 @@ pub use projection::{
     emit_activity_positions, emit_changed_activity_positions, snapshot_positions, ActivityPosition,
 };
 pub use provider::emit_provider_text_delta;
+pub(crate) use replay::read_checkpoint_history_page;
 pub use replay::{
     read_task_history_page, TaskHistoryCursor, TaskHistoryPage, TaskHistoryReadError,
     MAX_HISTORY_PAGE_PER_LOG,

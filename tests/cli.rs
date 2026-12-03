@@ -258,7 +258,7 @@ fn help_prints_usage_and_succeeds() {
     let output = run(None, &["--help"]);
     assert!(output.status.success());
     assert!(stdout(&output).contains("usage: krypper"));
-    assert!(stdout(&output).contains("{show,list,write,task,models,context,setup}"));
+    assert!(stdout(&output).contains("{show,list,write,task,task-history,models,context,setup}"));
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn missing_command_prints_usage_and_fails() {
     let output = run(None, &[]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("usage: krypper"));
-    assert!(stderr(&output).contains("{show,list,write,task,models,context,setup}"));
+    assert!(stderr(&output).contains("{show,list,write,task,task-history,models,context,setup}"));
 }
 
 #[test]
@@ -3825,4 +3825,119 @@ fn context_command_help_and_missing_goal_are_bounded() {
     let missing = run(None, &["context"]);
     assert_eq!(missing.status.code(), Some(2));
     assert!(stderr(&missing).contains("the following argument is required: --goal"));
+}
+
+#[test]
+fn task_history_reads_checkpoint_pages_without_resuming_effects() {
+    let dir = TempDir::new();
+    let workspace = dir.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = dir.path().join("private-checkpoint.json");
+    let checkpoint_path = checkpoint.to_str().unwrap();
+    let paused = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--goal",
+            "private-goal",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            checkpoint_path,
+        ],
+        b"create private-file.txt private-content\ncontinue\n",
+    );
+    assert!(paused.status.success(), "{}", stderr(&paused));
+    let original = fs::read(&checkpoint).unwrap();
+    let wrong_workspace = run_with_input(dir.path(), &["task-history", checkpoint_path], b"");
+    assert_eq!(wrong_workspace.status.code(), Some(1));
+    assert!(wrong_workspace.stdout.is_empty());
+    let changed_file = workspace.join("private-file.txt");
+    fs::write(&changed_file, "updated by caller").unwrap();
+
+    let read_page = |args: &[&str]| {
+        let output = run_with_input(&workspace, args, b"create must-not-exist.txt never\n");
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(!text.contains("private-"), "{text}");
+        assert!(!text.contains("updated by caller"), "{text}");
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
+    };
+    let first = read_page(&["task-history", checkpoint_path, "--limit", "1"]);
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["task_state"], "running");
+    assert_eq!(first["lifecycle"][0]["position"], 1);
+    assert_eq!(first["activity"][0]["position"], 1);
+    assert_eq!(first["activity"][0]["kind"], "file_created");
+    assert_eq!(first["has_more"], true);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second_args = [
+        "task-history",
+        checkpoint_path,
+        "--limit",
+        "1",
+        "--after",
+        cursor,
+    ];
+    let second = read_page(&second_args);
+    assert_eq!(second, read_page(&second_args));
+    assert_eq!(second["task_id"], first["task_id"]);
+    assert_eq!(second["lifecycle"][0]["position"], 2);
+    assert_eq!(second["activity"][0]["position"], 2);
+    assert_eq!(second["activity"][0]["kind"], "continued");
+    assert_eq!(fs::read(&checkpoint).unwrap(), original);
+    assert_eq!(
+        fs::read_to_string(&changed_file).unwrap(),
+        "updated by caller"
+    );
+    assert!(!workspace.join("must-not-exist.txt").exists());
+
+    // Even a valid checkpoint with identical logical state but different bytes
+    // is a different snapshot. Consumers rebuild rather than combining them.
+    let different = dir.path().join("other.json");
+    fs::write(&different, [&original[..], b" "].concat()).unwrap();
+    let expired = run_with_input(
+        &workspace,
+        &[
+            "task-history",
+            different.to_str().unwrap(),
+            "--after",
+            cursor,
+        ],
+        b"",
+    );
+    assert_eq!(expired.status.code(), Some(2));
+    assert!(expired.stdout.is_empty());
+    assert!(stderr(&expired).contains("cursor expired"));
+    let fresh = read_page(&["task-history", different.to_str().unwrap(), "--limit", "1"]);
+    assert_eq!(fresh["task_id"], first["task_id"]);
+    assert_ne!(fresh["next_cursor"], first["next_cursor"]);
+}
+
+#[test]
+fn task_history_rejects_invalid_input_and_non_regular_checkpoints() {
+    let dir = TempDir::new();
+    for arguments in [
+        vec!["task-history"],
+        vec!["task-history", "missing.json", "--after", "not-a-cursor"],
+        vec!["task-history", "missing.json", "--limit", "129"],
+        vec![
+            "task-history",
+            "missing.json",
+            "--limit",
+            "1",
+            "--limit",
+            "2",
+        ],
+    ] {
+        let output = run_with_input(dir.path(), &arguments, b"");
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(output.stdout.is_empty());
+    }
+    let non_regular = run_with_input(dir.path(), &["task-history", "."], b"");
+    assert_eq!(non_regular.status.code(), Some(1));
+    assert!(non_regular.stdout.is_empty());
+    assert!(stderr(&non_regular).contains("checkpoint must be a regular file"));
 }

@@ -4,7 +4,28 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 pub(super) fn read_task_checkpoint(path: &Path) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    read_checkpoint_bytes(File::open(path)?)
+}
+
+pub(super) fn read_regular_task_checkpoint(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "checkpoint must be a regular file",
+        ));
+    }
+    read_checkpoint_bytes(file)
+}
+
+fn read_checkpoint_bytes(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(MAX_TASK_SESSION_CHECKPOINT_BYTES + 1);
     file.take((MAX_TASK_SESSION_CHECKPOINT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
