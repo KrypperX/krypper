@@ -1,112 +1,131 @@
-# Context retrieval baseline (#231, slice 1)
+# Context and retrieval baseline (refreshed 2026-12-03)
 
-This note records what the context path actually does today, before any repository map, symbol
-navigation or compaction work lands. It is an audit of code at baseline `ef75809`, not a proposal
-and not a measurement of model quality. Where a number appears, it is a constant in the cited
-module; no benefit is claimed for anything not yet implemented.
+This source-reviewed baseline is pinned to Product `c88f368e117fbd28e24b3e1fb0e8b6d28cf92836`.
+It maps current context assembly, workspace search, byte limits, guidance and checkpoint behavior.
+It does not measure model quality, task completion, latency or token savings.
 
-## Call path
+The earlier retrieval snapshot at `ef75809` is historical. The following reflects the current
+Product source at the pinned revision; update the revision and this map together when those
+contracts change.
 
-1. `src/harness/context.rs` builds prompts from observations, goal text and optional project
-   guidance, and appends repository excerpts and, when supplied, memory.
-2. `src/harness/skill_context.rs` inserts activated skills between project guidance and repository
-   excerpts.
-3. `src/harness/memory_context.rs` appends opt-in memory last.
-4. `src/brain/request.rs` selects the plan or task builder and hands the prompt to the provider
-   adapter.
-5. Retrieval authority stays in `src/tools/workspace_safety/` and `TaskSession`; prompts only
-   carry bounded, labelled text.
+## Ownership and active paths
 
-Nothing in this path grants a tool, capability or execution profile. Model output and retrieved
-content remain untrusted input.
+- **Core / TaskSession** owns task, turn, workspace identity, lifecycle history and checkpoint
+  state. Checkpoints do not store a model prompt or workspace observations.
+- **Tools / workspace safety** owns bounded workspace search, safe file reads and applicable
+  `AGENTS.md` guidance. Retrieved text does not grant capabilities or execution authority.
+- **Harness** owns repository-context collection and the optional Rust module map. Collectors read
+  through the active `TaskSession` and label repository content as advisory.
+- **Brain / model context contract** owns prompt formatting and provider request encoding. The
+  shared formatter inserts goal, observations and optional project guidance; optional repository
+  excerpts are appended as untrusted data.
+- **CLI `krypper context`** emits bounded-search JSON by default or a module-map JSON with
+  `--repository-map`. **CLI `krypper task --repository-context-json PATH`** accepts either a
+  `snippets` or `modules` array, validates its declared and measured byte counts, and passes it to
+  an OpenAI-compatible provider. Task does not collect repository context automatically in this
+  CLI path.
+- The Harness exposes `create_plan_with_repository_context` for a host that opts into the helper;
+  no in-tree production caller appears at this revision. Skill and memory prompt-composition
+  helpers are also present, but are not wired into the in-tree CLI/Brain request path. Memory
+  recall itself is host opt-in and returns no context when no store is supplied.
+
+These are prompt inputs only. Model output, project guidance, repository excerpts, observations,
+skills and memory remain untrusted. Existing Tools registration and authorization continue to own
+effects.
 
 ## Bounds in force
 
-| Layer | Constant | Value | Source |
-| --- | --- | --- | --- |
-| Repository excerpts | `MAX_REPOSITORY_CONTEXT_BYTES` | 4 KiB | `src/harness/context.rs` |
-| Repository queries per plan | `MAX_REPOSITORY_QUERIES` | 3 | `src/harness/context.rs` |
-| Repository snippets | `MAX_REPOSITORY_SNIPPETS` | 4 | `src/harness/context.rs` |
-| Snippet length | `MAX_SNIPPET_LINES` / `MAX_SNIPPET_LINE_BYTES` | 3 lines / 160 B | `src/harness/context.rs` |
-| Query token floor | `MIN_QUERY_BYTES` | 3 bytes | `src/harness/context.rs` |
-| Observation payload | `MAX_OBSERVATION_BYTES` | 2 MiB | `src/harness/context.rs` |
-| Activated skills | `MAX_ACTIVE_SKILLS` | 4 | `src/tools/skills/activation.rs` |
-| Skill context | `MAX_SKILL_CONTEXT_BYTES` | 2 KiB for descriptions + instructions, split evenly per skill | `src/tools/skills/activation.rs` |
-| Memory render | `MAX_MEMORY_CONTEXT_BYTES` | 4 KiB | `src/memory/retrieval.rs` |
-| Memory recall | `MemoryRecallPolicy` default | 16 records / 4 KiB | `src/memory/integration.rs` |
-| Memory query | `MAX_QUERY_RECORDS` / `MAX_QUERY_BYTES` | 64 / 32 KiB | `src/memory/contract.rs` |
-| Search query | `MAX_SEARCH_QUERY_BYTES` | 4 KiB | `src/tools/workspace_safety/search.rs` |
-| Search scan | `MAX_SEARCH_BYTES` | 16 MiB | `src/tools/workspace_safety/search.rs` |
-| Tree walk | `MAX_TREE_DIRECTORY_DEPTH` / entries | 16 / 4096 per directory | `src/tools/workspace_safety/search.rs` |
-| File read | `MAX_FILE_SIZE` | 1 MiB | `src/tools/workspace_safety/types.rs` |
-| Task checkpoint | `MAX_TASK_SESSION_CHECKPOINT_BYTES` | 1 MiB | `src/core/lifecycle/checkpoint.rs` |
+| Layer | Bound | Current source |
+| --- | --- | --- |
+| Bounded repository excerpts | 4 KiB encoded snippets; at most 3 goal-derived queries, 4 snippets, 3 lines per snippet and 160 bytes per line; query term minimum 3 bytes | [`context.rs`](../src/harness/context.rs), [`model_context.rs`](../src/contracts/model_context.rs) |
+| Workspace search | Query at most 4 KiB; each file at most 1 MiB; at most 16 MiB scanned per search; tree walk depth 16 and 4,096 entries total per tree traversal; one-directory listing at most 1,024 entries; at most 10,000 result locations per query | [`search.rs`](../src/tools/workspace_safety/search.rs), [`types.rs`](../src/tools/workspace_safety/types.rs) |
+| Applicable project guidance | 16 KiB aggregate across root-to-target `AGENTS.md` files; root-to-target order; sibling guidance excluded | [`read.rs`](../src/tools/workspace_safety/read.rs), [`types.rs`](../src/tools/workspace_safety/types.rs) |
+| Observation context | 2 MiB estimated-size ceiling; optional `--observation-context-budget-bytes` accepts 1 byte through 2 MiB and creates a model-facing copy | [`model_context.rs`](../src/contracts/model_context.rs), [`compaction.rs`](../src/contracts/model_context/compaction.rs), [`options.rs`](../src/cli/task/options.rs) |
+| Compaction input | At most 16 MiB serialized source before compaction; the selected output budget is checked against serialized bytes as well as the estimated observation ceiling | [`compaction.rs`](../src/contracts/model_context/compaction.rs) |
+| Skills (composition API) | At most 4 activated skills and 2 KiB total description/instruction text, shared evenly | [`activation.rs`](../src/tools/skills/activation.rs) |
+| Memory (host opt-in) | At most 4 KiB rendered context; default recall policy is 16 records / 4 KiB; a query may request up to 64 records / 32 KiB | [`integration.rs`](../src/memory/integration.rs), [`contract.rs`](../src/memory/contract.rs), [`retrieval.rs`](../src/memory/retrieval.rs) |
+| External repository-context JSON | At most 8 KiB for the JSON file and 4 KiB for the encoded `snippets` or `modules` array; declared bytes must match measured entry bytes | [`repository_context.rs`](../src/cli/task/repository_context.rs), [`model_context.rs`](../src/contracts/model_context.rs) |
+| Rust module map | At most 64 source files / 2 MiB of source reads, 128 module entries and 4 KiB encoded map entries | [`repository_map.rs`](../src/harness/repository_map.rs) |
+| Checkpoint | At most 1 MiB encoded TaskSession checkpoint | [`checkpoint.rs`](../src/core/lifecycle/checkpoint.rs) |
+| Provider request/response | At most 4 MiB encoded request and 2 MiB response; Anthropic requests cap output at 4,096 tokens | [`limits.rs`](../src/brain/limits.rs), [`http.rs`](../src/brain/http.rs), [`request.rs`](../src/brain/request.rs) |
 
-Budgets are per layer. There is no shared total across guidance, skills, repository excerpts and
-memory, so a prompt can carry the sum of all four ceilings.
+These limits belong to separate layers. There is no shared per-layer allocation or common input-
+tokenizer/window budget. The provider request has a final 4 MiB encoded-body ceiling; exceeding it
+rejects the request rather than reallocating context. Provider usage output reports token counts
+only when the selected provider returns them.
 
-## Deterministic attribution
+## Provenance, stale results and unknown content
 
-- Excerpts carry `path`, `start_line`, `end_line`, `query` and `revision`
-  (`RepositorySnippet`). `revision` is the first six bytes of the file's SHA-256 rendered as 12 hex
-  characters, so an excerpt is attributable to exact content.
-- Memory excerpts carry `id`, `kind`, `tags`, `provenance` and `retention`; provenance includes the
-  source kind, the recording time and an optional revision.
-- Skills carry `name`, `description`, `manifest_path` and capped `instructions`.
-- Ordering is deterministic: repository queries come from goal tokens in order, de-duplicated and
-  capped at three; memory is ordered by newest provenance then record id.
+- A repository snippet includes `path`, inclusive `start_line`/`end_line`, query, excerpt and a
+  revision formed from the first six bytes of SHA-256 over the file content read for that snippet.
+  Goal-derived queries preserve token order and are de-duplicated. This does not claim that
+  filesystem search-result order is stable.
+- After search, the collector safely reads each candidate again. An unsafe path, unreadable file,
+  zero/out-of-range line or line that no longer contains the query is skipped and increments
+  `stale_skipped`. A file above 1 MiB or a 16 MiB scan-limit error increments
+  `oversized_skipped`; other search failures stop context collection.
+- Repository lines containing one of five known instruction-like markers are replaced with a
+  neutralized placeholder and counted. Empty results are rendered explicitly as “no bounded matches
+  were available”; the prompt does not invent replacement content.
+- If adding a snippet would push the encoded snippets array above 4 KiB, the collector removes that
+  snippet and sets `truncated`. Reaching the separate four-snippet count limit stops collection but
+  does **not** set `truncated`; callers must not interpret that flag as a complete account of all
+  omitted matches. More than 10,000 search result locations is an error, not a truncated result.
+- The module map independently reports stale, oversized and truncated sources. It parses only
+  bounded Rust module declarations and remains opt-in; its path-candidate output does not show that
+  a model will select the right file.
+- Observation compaction changes only a model-facing copy. It preserves structured outcome
+  metadata, compacts older text first, and annotates shortened text with original byte count and a
+  digest. The TaskSession observations remain authoritative. If required structure cannot fit, the
+  context build fails instead of silently dropping it.
+- Skill activation reports truncation and neutralizes known directive-like lines. Invalid JSON
+  manifests are skipped individually; schema-invalid manifests and workspace-boundary errors fail
+  closed. These composition helpers currently have no in-tree production request caller.
+- Memory recall is deterministically ordered by newest provenance, then record ID. It reports
+  truncation, expired records and provenance in the rendered context; it is advisory and only runs
+  when a host supplies a store.
+- `AGENTS.md` guidance is read through the workspace-safety boundary, in root-to-target order for
+  planned targets. Symlinks, non-regular files, invalid UTF-8, oversized or changed-during-read
+  guidance fail closed. Guidance is lower-priority and untrusted; it cannot change the task goal,
+  permissions or execution policy.
 
-## Stale, missing and unknown content
+## Checkpoint and resume semantics
 
-- A search hit is dropped as stale when the file is unreadable, the line no longer contains the
-  query, or the line number is zero. Stale hits increment `stale_skipped`.
-- A search error that reports an oversized file increments `oversized_skipped` instead of failing.
-  Any other search error fails the context build.
-- A non-running task turn fails closed with `TaskUnavailable`; context is never built from a
-  guessed workspace state.
-- Repository lines containing any of five directive markers are replaced with
-  `[neutralized directive-like line]` and counted in `neutralized_lines`.
-- When the snippet budget is reached, the last snippet is removed and `truncated` is set. Empty
-  results render an explicit "no bounded matches were available" line, never invented content.
-- Memory recall reports `truncated` when a query bound or the render budget dropped eligible
-  records, and `skipped_expired` for records that expired before the query clock.
-- Skill loading skips and reports malformed JSON manifests individually; schema-invalid manifests
-  and workspace-boundary errors still fail closed. Descriptions use at most min(512 bytes, one
-  quarter of each skill's share); the remaining three quarters are reserved for instructions.
-  Host-only diagnostics
-  are excluded from serialized context.
+TaskSession writes a versioned checkpoint only at a safe boundary with no running turn. Its bounded
+record contains task descriptions/states, lifecycle events and history, metadata-only activity
+summaries, and canonical workspace path plus device/inode identity. It excludes workspace action
+inputs and observations. Restore validates the workspace binding and reconstructs state without
+repeating a workspace action. CLI resume requires exactly one running task and creates a fresh
+running turn; the next model prompt and retrieval context are built again from that turn's inputs.
+Consequently, observation compaction and repository excerpts are not persisted across resumes.
 
-## Follow-on implementation status
+## Measured retrieval and remaining gaps
 
-The baseline above is a frozen record at `ef75809`. Later implementation slices changed this
-status:
+The module-map retrieval comparison is documented in
+[`context-module-map-evaluation.md`](context-module-map-evaluation.md). It uses small hand-authored
+fixtures and measures path reachability, bytes read and retrieval time only; it is not a held-out
+model-quality or user-outcome result. A separate opt-in same-model evaluation protocol is documented
+in [`context-model-evaluation.md`](context-model-evaluation.md); live mode contacts Cloudflare and
+can incur provider charges, so this source-mapping task did not run it.
 
-- The bounded Rust module map is opt-in and lives in `src/harness/repository_map.rs` (#282).
-  Same-model context evaluation support was added in #284 and its reliability work in #304. The
-  harness exists; a completed held-out quality report is still outstanding.
-- This change adds `--observation-context-budget-bytes` as an opt-in, deterministic view of the
-  current turn's observation JSON. It preserves structured outcome metadata, marks shortened text
-  with its original byte count and digest, and leaves authoritative TaskSession observations intact.
-  Its limit covers observation JSON only; the shared total budget across goal, guidance, skills,
-  retrieved context, and observations remains missing.
-- The current compaction view is rebuilt per model decision. It is not a persistent rolling summary
-  across turns or checkpoint resumes; resumed turns build context from their own observations.
+The next contract gap is an explicit allocation/reporting policy across goal, applicable guidance,
+observations and retrieved context, including a real input-token budget. Current attribution and
+stale-hit checks already exist for repository snippets; persistent cross-turn compaction is not
+stored in checkpoint state, and checkpoint history remains authoritative. Keep module-map,
+observation compaction,
+repository-context injection and memory opt-in; default CLI/provider behavior should remain unchanged
+until a measured acceptance result supports a change.
 
-## Remaining slices
+## Source map
 
-1. Define and enforce a shared total prompt budget across the context layers, with explicit allocation
-   and deterministic reporting.
-2. If matched-budget evaluation shows a benefit, design restart-safe cross-turn compaction with
-   source attribution, stale-summary rejection, and raw lifecycle evidence kept authoritative.
-3. Complete held-out bug-location and multi-file evaluation, including success, recall, input size,
-   latency, stale retrieval, and safety regressions. Record limitations and avoid quality claims
-   until the run is reproducible.
-
-Repository navigation and compaction should be extended only after those measurements establish a
-remaining user-visible gap. Default CLI and provider behaviour remain unchanged unless an option is
-explicitly selected.
-
-## Limits of this note
-
-No performance, token-saving or success-rate claim is made here. The numbers above are constants
-read from the cited modules at `ef75809`; changing a constant requires updating this table in the
-same PR.
+- Prompt assembly and repository snippets: [`harness/context.rs`](../src/harness/context.rs),
+  [`contracts/model_context.rs`](../src/contracts/model_context.rs),
+  [`brain/request.rs`](../src/brain/request.rs).
+- Search and guidance boundary: [`workspace_safety/search.rs`](../src/tools/workspace_safety/search.rs),
+  [`workspace_safety/read.rs`](../src/tools/workspace_safety/read.rs),
+  [`workspace_safety/types.rs`](../src/tools/workspace_safety/types.rs).
+- CLI context export and import: [`cli/context.rs`](../src/cli/context.rs),
+  [`cli/task/repository_context.rs`](../src/cli/task/repository_context.rs),
+  [`cli/task/selection.rs`](../src/cli/task/selection.rs).
+- Checkpoint and resume: [`core/lifecycle/checkpoint.rs`](../src/core/lifecycle/checkpoint.rs),
+  [`harness/recovery.rs`](../src/harness/recovery.rs).

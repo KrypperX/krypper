@@ -1,6 +1,6 @@
 # Context model evaluation
 
-`scripts/context_model_evaluation.py` compares the existing bounded search with the opt-in Rust module map on the same four small, held-out fixture tasks. It needs Python 3.10 or newer and only uses the standard library. Both arms use the same task goal, model, and action limit; each receives retrieved context under the same 4 KiB maximum context budget. The exact provider token counts are measured per run because the two contexts can use different numbers of tokens. Arm order is randomized from a recorded seed for each repeat.
+`scripts/context_model_evaluation.py` compares the existing bounded search with the opt-in Rust module map on the same four small, pinned fixture tasks. The suite pins its base revision and verifies that each fixture has its declared baseline failure; it does not identify a held-out partition. The script needs Python 3.10 or newer and only uses the standard library. Both arms use the same task goal, model, and action limit; each receives retrieved context under the same 4 KiB maximum context budget. The exact provider token counts are measured per run because the two contexts can use different numbers of tokens. Arm order is randomized from a recorded seed for each repeat.
 
 ## Offline preflight
 
