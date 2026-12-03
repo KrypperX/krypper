@@ -73,6 +73,7 @@ impl ResponsesDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
         mut on_text: F,
     ) -> Result<WorkspaceAction, ModelError>
     where
@@ -91,16 +92,21 @@ impl ResponsesDecisionSource {
         )?;
         let request = super::enable_responses_streaming(&request)?;
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
+        if task_cancellation_requested(cancellation) {
+            return Ok(WorkspaceAction::Cancel);
+        }
         let mut assembly =
             super::streaming::ResponsesFinalActions::new(1, MAX_STREAMED_TOOL_ARGUMENT_BYTES);
         let mut final_calls = None;
         let mut transport_done = false;
-        super::post_hosted_sse(
+        super::post_hosted_sse_with_headers_cancellation(
             &self.core.agent,
             provider,
             &self.core.endpoint,
             &self.core.api_key,
+            &[],
             &request,
+            cancellation,
             |frame| {
                 // The optional transport sentinel is only valid after the
                 // response has completed; it must never hide truncation.
@@ -139,6 +145,9 @@ impl ResponsesDecisionSource {
                 Ok(())
             },
         )?;
+        if task_cancellation_requested(cancellation) {
+            return Ok(WorkspaceAction::Cancel);
+        }
         let calls = final_calls.ok_or(ModelError::ProviderInvalidToolCall(
             provider,
             "stream ended before response completion",
@@ -268,7 +277,13 @@ impl ResponsesDecisionSource {
         streaming: bool,
     ) -> Result<WorkspaceAction, ModelError> {
         if streaming {
-            return self.stream_validated_action(goal, observations, project_guidance, |_| Ok(()));
+            return self.stream_validated_action(
+                goal,
+                observations,
+                project_guidance,
+                None,
+                |_| Ok(()),
+            );
         }
         let remaining = self.core.consume_decision_budget()?;
         let provider = self.provider.model_provider();
@@ -293,6 +308,31 @@ impl ResponsesDecisionSource {
         parse_responses_response(&response, provider, &advertised_tools)
     }
 
+    fn choose_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<WorkspaceAction, ModelError> {
+        if task_cancellation_requested(cancellation) {
+            return Ok(WorkspaceAction::Cancel);
+        }
+        let streaming = self
+            .provider
+            .model_provider()
+            .capabilities()
+            .native_decision_streaming
+            && stream_flag_enabled(std::env::var_os("KRYPPER_RESPONSES_STREAM").as_deref());
+        if streaming {
+            self.stream_validated_action(goal, observations, project_guidance, cancellation, |_| {
+                Ok(())
+            })
+        } else {
+            self.choose_with_streaming(goal, observations, project_guidance, false)
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn choose_with_streaming_for_test(
         &mut self,
@@ -305,4 +345,4 @@ impl ResponsesDecisionSource {
     }
 }
 
-super::impl_hosted_bounded_decision_source!(ResponsesDecisionSource);
+super::impl_hosted_bounded_decision_source!(ResponsesDecisionSource, choose_with_cancellation);

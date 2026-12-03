@@ -25,6 +25,7 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
     let mut observations = Vec::new();
     let mut activity = Vec::new();
     let mut actions_taken = 0;
+    let cancellation = session.task_cancellation_flag(task_id);
     let needs_root_project_guidance = decision_source.needs_root_project_guidance();
     let root_project_guidance = if needs_root_project_guidance && max_actions > 0 {
         session
@@ -46,15 +47,12 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
         }
         let mut decision_guidance = root_project_guidance.clone();
         let action = loop {
-            let action = if needs_root_project_guidance {
-                decision_source.choose_action_with_root_project_guidance(
-                    goal,
-                    &observations,
-                    decision_guidance.as_deref(),
-                )
-            } else {
-                decision_source.choose_action(goal, &observations)
-            };
+            let action = decision_source.choose_action_with_cancellation(
+                goal,
+                &observations,
+                decision_guidance.as_deref(),
+                cancellation.as_deref(),
+            );
             actions_taken += 1;
 
             if needs_root_project_guidance {

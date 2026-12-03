@@ -146,7 +146,7 @@ impl AnthropicDecisionSource {
         streaming: bool,
     ) -> Result<WorkspaceAction, ModelError> {
         if streaming {
-            return self.stream_validated_action(goal, observations, project_guidance);
+            return self.stream_validated_action(goal, observations, project_guidance, None);
         }
         self.choose_nonstreaming(goal, observations, project_guidance)
     }
@@ -167,8 +167,15 @@ impl AnthropicDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<WorkspaceAction, ModelError> {
-        self.stream_validated_action_with_text(goal, observations, project_guidance, |_| Ok(()))
+        self.stream_validated_action_with_text(
+            goal,
+            observations,
+            project_guidance,
+            cancellation,
+            |_| Ok(()),
+        )
     }
 
     /// Deliver only provider text deltas. Tool arguments stay inside the
@@ -178,6 +185,7 @@ impl AnthropicDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
         mut on_text: F,
     ) -> Result<WorkspaceAction, ModelError>
     where
@@ -197,16 +205,20 @@ impl AnthropicDecisionSource {
         body["stream"] = Value::Bool(true);
         let request = encode_model_request(&body)?;
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
+        if task_cancellation_requested(cancellation) {
+            return Ok(WorkspaceAction::Cancel);
+        }
         let mut assembly =
             super::streaming::AnthropicFinalActions::new(MAX_STREAMED_TOOL_ARGUMENT_BYTES);
         let workspace_headers = self.workspace_headers();
-        super::post_hosted_sse_with_headers(
+        super::post_hosted_sse_with_headers_cancellation(
             &self.core.agent,
             ModelProvider::Anthropic,
             &self.core.endpoint,
             &self.core.api_key,
             &workspace_headers,
             &request,
+            cancellation,
             |frame| {
                 let text = assembly
                     .push(&frame)
@@ -217,6 +229,9 @@ impl AnthropicDecisionSource {
                 Ok(())
             },
         )?;
+        if task_cancellation_requested(cancellation) {
+            return Ok(WorkspaceAction::Cancel);
+        }
         let (name, arguments) = assembly.finish().map_err(map_anthropic_assembly_error)?;
         action_from_provider_call(
             ModelProvider::Anthropic,
@@ -241,6 +256,27 @@ impl AnthropicDecisionSource {
                 .native_decision_streaming
                 && stream_flag_enabled(std::env::var_os("KRYPPER_ANTHROPIC_STREAM").as_deref()),
         )
+    }
+
+    fn choose_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<WorkspaceAction, ModelError> {
+        if task_cancellation_requested(cancellation) {
+            return Ok(WorkspaceAction::Cancel);
+        }
+        let streaming = ModelProvider::Anthropic
+            .capabilities()
+            .native_decision_streaming
+            && stream_flag_enabled(std::env::var_os("KRYPPER_ANTHROPIC_STREAM").as_deref());
+        if streaming {
+            self.stream_validated_action(goal, observations, project_guidance, cancellation)
+        } else {
+            self.choose_with_streaming(goal, observations, project_guidance, false)
+        }
     }
 
     fn choose_nonstreaming(
@@ -273,4 +309,4 @@ impl AnthropicDecisionSource {
     }
 }
 
-super::impl_hosted_bounded_decision_source!(AnthropicDecisionSource);
+super::impl_hosted_bounded_decision_source!(AnthropicDecisionSource, choose_with_cancellation);

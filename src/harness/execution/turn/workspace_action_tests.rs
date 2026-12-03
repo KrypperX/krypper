@@ -6,10 +6,12 @@ use crate::task_lifecycle::{
     TaskSession, TaskState, TurnOutcome, TurnState, WorkspaceReadError, WorkspaceReplaceError,
     WorkspaceSearchLocation,
 };
+use crate::tools::permission_policy::PermissionMode;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 struct ScriptedDecisions {
@@ -54,6 +56,65 @@ fn decisions(actions: impl IntoIterator<Item = WorkspaceAction>) -> ScriptedDeci
         actions: actions.into_iter().collect(),
         expected_revision: None,
     }
+}
+
+struct CancellationAwareDecision {
+    cancellation_seen: bool,
+}
+
+impl BoundedDecisionSource for CancellationAwareDecision {
+    fn choose_action(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        panic!("Harness should pass the task cancellation signal")
+    }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> WorkspaceAction {
+        self.cancellation_seen = cancellation.is_some();
+        cancellation
+            .expect("task cancellation signal")
+            .store(true, Ordering::SeqCst);
+        WorkspaceAction::CreateFile {
+            path: PathBuf::from("must-not-be-created.txt"),
+            contents: "cancelled".to_owned(),
+        }
+    }
+}
+
+#[test]
+fn cancellation_during_decision_prevents_the_returned_workspace_action() {
+    let workspace = crate::test_support::TempDir::with_prefix("cancel-decision-before-dispatch-");
+    let (mut session, task_id, turn_id) = running_turn(workspace.path());
+    session
+        .set_task_permission_mode(task_id, PermissionMode::Ask, false)
+        .expect("task cancellation signal");
+    let mut decisions = CancellationAwareDecision {
+        cancellation_seen: false,
+    };
+
+    let result = run_goal_turn_with_budget_and_extensions(
+        &mut session,
+        task_id,
+        turn_id,
+        "cancel while selecting an action",
+        1,
+        &mut decisions,
+        None,
+    )
+    .expect("cancelled turn result");
+
+    assert!(decisions.cancellation_seen);
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Cancelled);
+    assert_eq!(result.outcome(), None);
+    assert!(!workspace.path().join("must-not-be-created.txt").exists());
 }
 
 #[test]

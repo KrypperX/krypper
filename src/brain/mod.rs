@@ -36,8 +36,9 @@ pub use errors::ModelError;
 #[allow(unused_imports)] // some re-exports are used only by tests
 pub(crate) use http::{
     hosted_model_agent, model_agent, post_chat, post_chat_at_endpoint, post_hosted,
-    post_hosted_sse, post_hosted_sse_with_headers, post_hosted_with_headers,
-    post_profile_with_bearer, post_responses_text_stream, validate_endpoint,
+    post_hosted_sse, post_hosted_sse_with_headers, post_hosted_sse_with_headers_cancellation,
+    post_hosted_with_headers, post_profile_with_bearer, post_responses_text_stream,
+    validate_endpoint,
 };
 pub(crate) use limits::{OLLAMA_ADDRESS, SYSTEM_INSTRUCTIONS};
 pub(crate) use parse::{parse_model_plan_response, parse_responses_response};
@@ -46,6 +47,8 @@ pub(crate) use parse_gemini::parse_gemini_response;
 pub(crate) use plan::MAX_PLAN_OPERATIONS;
 pub(crate) use providers::capability_evidence;
 pub(crate) use providers::ModelTokenUsage;
+#[cfg(test)]
+pub(crate) use providers::ProviderDecisionSource;
 pub use providers::{
     build_compatible_chat_request_with_extensions, AnthropicDecisionSource, GeminiDecisionSource,
     ModelProvider, OpenAiCompatibleDecisionSource, OpenAiCompatibleProvider,

@@ -2,6 +2,161 @@ use super::*;
 use proptest::prelude::*;
 
 #[test]
+fn sse_cancellation_stops_between_frames_from_one_read() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct OneReadOnly {
+        reads: usize,
+    }
+    impl std::io::Read for OneReadOnly {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            if self.reads > 1 {
+                return Ok(0);
+            }
+            let bytes = b"data: first\n\n\xff\n\n";
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    let cancellation = AtomicBool::new(false);
+    let mut reader = OneReadOnly { reads: 0 };
+    let mut delivered = 0;
+    let result =
+        crate::contracts::sse::consume_sse_cancellable(&mut reader, 1024, &cancellation, |_| {
+            delivered += 1;
+            cancellation.store(true, Ordering::SeqCst);
+            Ok::<_, ()>(())
+        });
+
+    assert!(matches!(
+        result,
+        Err(crate::contracts::sse::CancellableSseReadError::Cancelled)
+    ));
+    assert_eq!(delivered, 1);
+    assert_eq!(reader.reads, 1);
+}
+
+#[test]
+fn sse_cancellation_waits_for_an_in_progress_read_to_return() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::sync::Arc;
+
+    struct GatedReader {
+        started: mpsc::SyncSender<()>,
+        release: mpsc::Receiver<()>,
+        returned: bool,
+    }
+    impl std::io::Read for GatedReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.returned {
+                return Ok(0);
+            }
+            self.started.send(()).expect("test observes read start");
+            self.release.recv().expect("test releases read");
+            let bytes = b"data: first\n\n";
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            self.returned = true;
+            Ok(bytes.len())
+        }
+    }
+
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::sync_channel(0);
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let (done_tx, done_rx) = mpsc::sync_channel(0);
+    let worker_cancellation = Arc::clone(&cancellation);
+    let worker = std::thread::spawn(move || {
+        let mut reader = GatedReader {
+            started: started_tx,
+            release: release_rx,
+            returned: false,
+        };
+        let result = crate::contracts::sse::consume_sse_cancellable(
+            &mut reader,
+            1024,
+            &worker_cancellation,
+            |_| Ok::<_, ()>(()),
+        );
+        done_tx
+            .send(matches!(
+                result,
+                Err(crate::contracts::sse::CancellableSseReadError::Cancelled)
+            ))
+            .expect("test observes completion");
+    });
+
+    started_rx.recv().expect("reader started");
+    cancellation.store(true, Ordering::SeqCst);
+    assert_eq!(done_rx.try_recv(), Err(TryRecvError::Empty));
+    release_tx.send(()).expect("release blocking read");
+    assert!(done_rx.recv().expect("reader completed"));
+    worker.join().expect("reader thread joined");
+}
+
+#[test]
+fn sse_cancellation_during_a_blocked_socket_read_waits_for_its_timeout() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    struct ReadStarted {
+        stream: TcpStream,
+        started: mpsc::SyncSender<()>,
+    }
+    impl Read for ReadStarted {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.started.send(()).expect("test observes socket read");
+            self.stream.read(buffer)
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local socket");
+    let client = TcpStream::connect(listener.local_addr().expect("listener address"))
+        .expect("connect local socket");
+    let (_peer, _) = listener.accept().expect("accept local socket");
+    client
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("set bounded read timeout");
+
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let worker_cancellation = Arc::clone(&cancellation);
+    let (started_tx, started_rx) = mpsc::sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        let mut reader = ReadStarted {
+            stream: client,
+            started: started_tx,
+        };
+        let start = Instant::now();
+        let result = crate::contracts::sse::consume_sse_cancellable(
+            &mut reader,
+            1024,
+            &worker_cancellation,
+            |_| Ok::<_, ()>(()),
+        );
+        (result, start.elapsed())
+    });
+
+    started_rx.recv().expect("socket read started");
+    cancellation.store(true, Ordering::SeqCst);
+    let (result, elapsed) = worker.join().expect("socket reader joined");
+
+    assert!(matches!(
+        result,
+        Err(crate::contracts::sse::CancellableSseReadError::Cancelled)
+    ));
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "read returned before its timeout: {elapsed:?}"
+    );
+}
+
+#[test]
 fn sse_consumer_cancellation_stops_before_next_read() {
     struct OneReadOnly {
         reads: usize,

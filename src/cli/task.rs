@@ -228,13 +228,26 @@ where
         .set_task_permission_mode(task_id, permission_mode, full_access_confirmed)
         .map_err(io::Error::other)?;
     let task_cancellation = session.task_cancellation_flag(task_id);
+    let bounded_fallback_enabled = !verified
+        && model_source.is_some()
+        && automatic_resolution.is_some()
+        && configured_defaults
+            .as_ref()
+            .and_then(|defaults| defaults.fallback_budget_micro_usd)
+            .is_some();
     let _task_cancellation_signal = if full_access_confirmed
         || offline_process_configuration.is_some()
+        || bounded_fallback_enabled
     {
         let Some(cancellation) = task_cancellation.as_ref().cloned() else {
             return Err(io::Error::other("task cancellation state was unavailable"));
         };
-        match TaskCancellationSignal::register(cancellation) {
+        let registration = if bounded_fallback_enabled {
+            TaskCancellationSignal::register_with_conditional_shutdown(cancellation)
+        } else {
+            TaskCancellationSignal::register(cancellation)
+        };
+        match registration {
             Ok(registration) => Some(registration),
             Err(cause) => {
                 return usage_error(
@@ -298,9 +311,13 @@ where
                         return usage_error(error, Some("task"), &message);
                     }
                 };
+                let Some(cancellation) = task_cancellation.as_ref().cloned() else {
+                    return Err(io::Error::other("task cancellation state was unavailable"));
+                };
                 let runtime = match CliFallbackRuntime::new(CliFallbackRuntimeConfig {
                     paths: &paths,
                     task_id,
+                    cancellation,
                     resumed: resume.is_some(),
                     initial_selection: resolution.selection.clone(),
                     initial_source: source,
@@ -433,6 +450,7 @@ where
 
 struct TaskCancellationSignal {
     registration: signal_hook::SigId,
+    conditional_shutdown: Option<signal_hook::SigId>,
 }
 
 impl TaskCancellationSignal {
@@ -440,14 +458,38 @@ impl TaskCancellationSignal {
         Self::register_for(signal_hook::consts::SIGINT, cancellation)
     }
 
+    fn register_with_conditional_shutdown(cancellation: Arc<AtomicBool>) -> io::Result<Self> {
+        let conditional_shutdown = signal_hook::flag::register_conditional_shutdown(
+            signal_hook::consts::SIGINT,
+            130,
+            Arc::clone(&cancellation),
+        )?;
+        match signal_hook::flag::register(signal_hook::consts::SIGINT, cancellation) {
+            Ok(registration) => Ok(Self {
+                registration,
+                conditional_shutdown: Some(conditional_shutdown),
+            }),
+            Err(cause) => {
+                signal_hook::low_level::unregister(conditional_shutdown);
+                Err(cause)
+            }
+        }
+    }
+
     fn register_for(signal: i32, cancellation: Arc<AtomicBool>) -> io::Result<Self> {
-        signal_hook::flag::register(signal, cancellation).map(|registration| Self { registration })
+        signal_hook::flag::register(signal, cancellation).map(|registration| Self {
+            registration,
+            conditional_shutdown: None,
+        })
     }
 }
 
 impl Drop for TaskCancellationSignal {
     fn drop(&mut self) {
         signal_hook::low_level::unregister(self.registration);
+        if let Some(registration) = self.conditional_shutdown.take() {
+            signal_hook::low_level::unregister(registration);
+        }
     }
 }
 

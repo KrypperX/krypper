@@ -94,6 +94,8 @@ struct FakeRuntime {
     cancelled: bool,
     cancel_on_wait: bool,
     cancel_on_decide_call: Option<usize>,
+    cancellation_forwarded: bool,
+    cancel_signal_on_decide: bool,
     task_state: FallbackTaskState,
     checkpoint: Option<FallbackCheckpoint>,
     saved_routing_request: Option<AutomaticRoutingRequest>,
@@ -208,6 +210,23 @@ impl FallbackRuntime for FakeRuntime {
         response
     }
 
+    fn decide_with_cancellation(
+        &mut self,
+        selection: &RoutingSelection,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        root_project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> FallbackProviderResponse {
+        self.cancellation_forwarded = cancellation.is_some();
+        if self.cancel_signal_on_decide {
+            if let Some(cancellation) = cancellation {
+                cancellation.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.decide(selection, goal, observations, root_project_guidance)
+    }
+
     fn needs_root_project_guidance(&self) -> bool {
         true
     }
@@ -257,6 +276,35 @@ fn construct(
         candidates(),
         runtime,
     )
+}
+
+#[test]
+fn task_cancellation_is_forwarded_to_fallback_runtime_and_stops_retries() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut source = source(
+        FakeRuntime {
+            responses: [
+                failed(503, DecisionFailureCode::ProviderUnavailable),
+                FallbackProviderResponse::complete(WorkspaceAction::Complete {
+                    result: "must not retry after cancellation".to_owned(),
+                }),
+            ]
+            .into(),
+            cancel_signal_on_decide: true,
+            ..FakeRuntime::default()
+        },
+        3,
+        100,
+    );
+    let cancellation = AtomicBool::new(false);
+
+    let action = source.choose_action_with_cancellation("goal", &[], None, Some(&cancellation));
+
+    assert_eq!(action, WorkspaceAction::Cancel);
+    assert!(cancellation.load(Ordering::SeqCst));
+    assert!(source.runtime_mut().cancellation_forwarded);
+    assert_eq!(source.runtime_mut().calls.len(), 1);
 }
 
 struct UnidentifiedRouter;
