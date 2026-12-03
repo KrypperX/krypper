@@ -376,7 +376,7 @@ fn history_prefix_digest(
     combined.update(lifecycle_digest.as_ref());
     combined.update(activity_digest.as_ref());
     let digest = combined.finish();
-    Some(digest.as_ref().try_into().ok()?)
+    digest.as_ref().try_into().ok()
 }
 
 fn update_event_digest(context: &mut Context, event: &StreamEvent) -> Option<()> {
