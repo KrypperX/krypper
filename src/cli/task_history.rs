@@ -341,29 +341,24 @@ fn history_prefix_digest(
     lifecycle_context.update(&[PAGE_VERSION]);
     lifecycle_context.update(session.id().as_bytes());
     lifecycle_context.update(task_id.as_bytes());
-    for (index, record) in lifecycle.iter().enumerate() {
-        let expected = u64::try_from(index).ok()?.checked_add(1)?;
-        if record.sequence() != expected {
-            return None;
-        }
-        update_event_digest(
-            &mut lifecycle_context,
-            &project_task_lifecycle_event(record),
-        )?;
-    }
+    update_history_digest(
+        &mut lifecycle_context,
+        lifecycle,
+        |record| record.sequence(),
+        project_task_lifecycle_event,
+    )?;
 
     let mut activity_context = Context::new(&SHA256);
     activity_context.update(b"krypper:task-history-cursor:v2:activity\0");
     activity_context.update(&[PAGE_VERSION]);
     activity_context.update(session.id().as_bytes());
     activity_context.update(task_id.as_bytes());
-    for (index, record) in activity.iter().enumerate() {
-        let expected = u64::try_from(index).ok()?.checked_add(1)?;
-        if record.sequence() != expected {
-            return None;
-        }
-        update_event_digest(&mut activity_context, &project_task_activity_event(record))?;
-    }
+    update_history_digest(
+        &mut activity_context,
+        activity,
+        |record| record.sequence(),
+        project_task_activity_event,
+    )?;
 
     let lifecycle_digest = lifecycle_context.finish();
     let activity_digest = activity_context.finish();
@@ -377,6 +372,22 @@ fn history_prefix_digest(
     combined.update(activity_digest.as_ref());
     let digest = combined.finish();
     digest.as_ref().try_into().ok()
+}
+
+fn update_history_digest<T>(
+    context: &mut Context,
+    records: &[T],
+    sequence: impl Fn(&T) -> u64,
+    project: impl Fn(&T) -> StreamEvent,
+) -> Option<()> {
+    for (index, record) in records.iter().enumerate() {
+        let expected = u64::try_from(index).ok()?.checked_add(1)?;
+        if sequence(record) != expected {
+            return None;
+        }
+        update_event_digest(context, &project(record))?;
+    }
+    Some(())
 }
 
 fn update_event_digest(context: &mut Context, event: &StreamEvent) -> Option<()> {

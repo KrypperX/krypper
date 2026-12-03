@@ -82,8 +82,9 @@ Against base `b49ccf44c57ad1a5f62245c96f7bd05b67087a69`:
 - `cargo check --all-targets --locked` — passed.
 - `cargo clippy --all-targets --locked -- -D warnings` — passed after simplifying the digest helper's `Some(...?)` return flagged by Clippy.
 - `cargo test --all-targets --locked` — passed (1,049 library unit tests and the remaining CLI, integration, and example targets completed successfully).
+- Final Standards review identified duplicate sequence-validation loops; the shared iteration helper preserves independent lifecycle/activity hash domains. After that refactor, the focused 6-case CLI suite, formatting, all-target check, strict Clippy, and full all-target suite were rerun successfully (1,049 library unit tests and 101 CLI tests).
 
-Independent review and exact-head GitHub checks remain pending until the focused PR is opened.
+Final independent review and exact-head GitHub checks remain pending until the focused PR is opened.
 
 ## Verification Checklist
 
