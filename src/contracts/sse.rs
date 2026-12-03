@@ -112,13 +112,18 @@ impl SseDecoder {
 
 /// Read SSE frames directly from a streaming HTTP response body or any reader.
 ///
-/// Frames are delivered immediately as they arrive; the entire response is
-/// never buffered. `max_stream_bytes` limits both an individual frame and the
-/// complete response body. At most 65,536 complete frames, including empty and
-/// heartbeat frames, are accepted. The callback's error
-/// stops consumption (for cancellation, sink backpressure, or a disconnected
-/// consumer). Callers must validate provider-specific event payloads before
-/// using them for model decisions.
+/// Frames are delivered synchronously as they are decoded; the entire response
+/// is never buffered. A callback completes before later frames from the same
+/// bounded read are parsed and before the next reader call. A slow callback
+/// therefore applies backpressure, although that read may already contain
+/// later frames. Cancellation checks run outside callback invocations and
+/// cannot interrupt a callback blocked on downstream delivery.
+/// `max_stream_bytes` limits both an individual frame and the complete
+/// response body. At most 65,536 complete frames, including empty and heartbeat
+/// frames, are accepted. A callback error stops consumption, including when
+/// downstream delivery fails or the consumer disconnects; a slow callback
+/// that succeeds only delays later parsing and reads. Callers must validate
+/// provider-specific event payloads before using them for model decisions.
 pub fn consume_sse<R, F, E>(
     reader: &mut R,
     max_stream_bytes: usize,
