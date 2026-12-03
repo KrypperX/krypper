@@ -14,6 +14,7 @@ use crate::harness::execution::{
 };
 use crate::harness::recovery::prepare_checkpoint_for_pause;
 use crate::harness::verification::reconcile_task_state;
+use crate::streaming::{project_task_outcome, EventSink, JsonlSink, StreamEnvelope, StreamEvent};
 use crate::task_lifecycle::{TaskSession, TurnState};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -65,6 +66,7 @@ pub(super) struct TaskTurnOptions<'a> {
     pub(super) checkpoint_out: Option<&'a Path>,
     pub(super) activity_jsonl: bool,
     pub(super) stream_events_jsonl: bool,
+    pub(super) task_outcome_events: bool,
     pub(super) model_usage_jsonl: bool,
 }
 
@@ -101,6 +103,7 @@ pub(super) fn run_task_turns(
         checkpoint_out,
         activity_jsonl,
         stream_events_jsonl,
+        task_outcome_events,
         model_usage_jsonl,
     } = options;
     let TaskTurnSources {
@@ -411,30 +414,14 @@ pub(super) fn run_task_turns(
                 {
                     continue;
                 }
-                let next = stream_event_sequence
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("stream event sequence exhausted"))?;
-                let envelope = crate::streaming::StreamEnvelope {
-                    version: 1,
-                    sequence: stream_event_sequence,
-                    event: crate::streaming::StreamEvent::ActivityPositionUpdated {
-                        task_id: position.task_id.clone(),
-                        lifecycle_position: position.lifecycle_position,
-                        activity_position: position.activity_position,
-                    },
+                let event = StreamEvent::ActivityPositionUpdated {
+                    task_id: position.task_id.clone(),
+                    lifecycle_position: position.lifecycle_position,
+                    activity_position: position.activity_position,
                 };
-                let write_result = (|| {
-                    let events = writers.events();
-                    serde_json::to_writer(&mut *events, &envelope).map_err(io::Error::other)?;
-                    events.write_all(b"\n")?;
-                    events.flush()
-                })();
-                match write_result {
-                    Ok(()) => stream_event_sequence = next,
-                    Err(cause) => {
-                        record_output_error(&mut output_error, cause);
-                        break;
-                    }
+                if let Err(cause) = write_stream_event(writers, &mut stream_event_sequence, event) {
+                    record_output_error(&mut output_error, cause);
+                    break;
                 }
             }
             last_stream_positions = positions;
@@ -478,6 +465,13 @@ pub(super) fn run_task_turns(
         }
     }
 
+    if task_outcome_events {
+        if let Some(event) =
+            project_task_outcome(session, task_id, turn_id, paused_checkpoint.is_some())?
+        {
+            write_stream_event(writers, &mut stream_event_sequence, event)?;
+        }
+    }
     Ok(TaskTurnRun {
         turn_id,
         turn_results,
@@ -485,6 +479,23 @@ pub(super) fn run_task_turns(
         paused_checkpoint,
         actions_taken,
     })
+}
+
+fn write_stream_event(
+    writers: &mut TaskOutput<'_>,
+    sequence: &mut u64,
+    event: StreamEvent,
+) -> io::Result<()> {
+    let next = sequence
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("stream event sequence exhausted"))?;
+    JsonlSink::new(writers.events()).send(&StreamEnvelope {
+        version: 1,
+        sequence: *sequence,
+        event,
+    })?;
+    *sequence = next;
+    Ok(())
 }
 
 fn record_output_error(output_error: &mut Option<io::Error>, cause: io::Error) {

@@ -2674,6 +2674,142 @@ fn task_json_keeps_stdout_parseable_across_checkpoint_and_resume() {
 }
 
 #[test]
+fn task_json_outcome_distinguishes_saved_pause_from_resume_success() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("private-checkpoint-name.json");
+    let checkpoint = checkpoint.to_str().unwrap();
+    let common = [
+        "task",
+        "--json",
+        "--task-outcome-events",
+        "--no-config",
+        "--max-actions",
+        "3",
+    ];
+    let saved = run_with_input(
+        &workspace,
+        &[
+            common.as_slice(),
+            &["--goal", "private-goal", "--checkpoint-out", checkpoint],
+        ]
+        .concat(),
+        b"create first.txt private-content\ncontinue\n",
+    );
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(Path::new(checkpoint).is_file());
+    let saved_events = task_outcome_events(&saved, "paused");
+    assert!(!stdout(&saved).contains("private-"));
+    fs::write(workspace.join("first.txt"), "modified after pause").unwrap();
+    let resumed = run_with_input(
+        &workspace,
+        &[common.as_slice(), &["--resume", checkpoint]].concat(),
+        b"read first.txt\ncomplete done\n",
+    );
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    let resumed_events = task_outcome_events(&resumed, "succeeded");
+    assert_eq!(
+        saved_events.last().unwrap()["task_id"],
+        resumed_events.last().unwrap()["task_id"]
+    );
+    assert_ne!(
+        saved_events.last().unwrap()["turn_id"],
+        resumed_events.last().unwrap()["turn_id"]
+    );
+    assert!(stderr(&resumed).contains("modified after pause"));
+    assert!(!stdout(&resumed).contains("modified after pause"));
+}
+
+#[test]
+fn task_json_outcome_reports_failure_and_cancellation_without_later_effects() {
+    let workspace = TempDir::new();
+    for (command, code, outcome) in [
+        ("delete private-path", 1, "failed"),
+        ("cancel", 130, "cancelled"),
+    ] {
+        let output = run_with_input(
+            workspace.path(),
+            &[
+                "task",
+                "--json",
+                "--task-outcome-events",
+                "--no-config",
+                "--goal",
+                "private-goal",
+                "--max-actions",
+                "2",
+            ],
+            format!("{command}\ncreate unexpected.txt should-not-run\n").as_bytes(),
+        );
+        assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+        task_outcome_events(&output, outcome);
+        assert!(!stdout(&output).contains("private-"));
+        assert!(!workspace.path().join("unexpected.txt").exists());
+    }
+}
+
+#[test]
+fn task_json_outcome_does_not_claim_pause_when_checkpoint_publication_fails() {
+    let workspace = TempDir::new();
+    let checkpoint = workspace.path().join("occupied-by-action.json");
+    let output = run_with_input(
+        workspace.path(),
+        &[
+            "task",
+            "--json",
+            "--task-outcome-events",
+            "--no-config",
+            "--goal",
+            "Test checkpoint publication",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            checkpoint.to_str().unwrap(),
+        ],
+        b"create occupied-by-action.json keep existing file\ncontinue\n",
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("action 2/3>"));
+    assert_eq!(
+        fs::read_to_string(checkpoint).unwrap(),
+        "keep existing file"
+    );
+    let stdout = stdout(&output);
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every stdout line is a JSON event"))
+        .collect();
+    assert!(!events.is_empty());
+    assert!(events
+        .iter()
+        .all(|event| event["type"] == "activity_position_updated"));
+}
+
+fn task_outcome_events(output: &Output, outcome: &str) -> Vec<serde_json::Value> {
+    let stdout = stdout(output);
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every stdout line is a JSON event"))
+        .collect();
+    assert!(events.len() >= 2, "{stdout}");
+    let (last, positions) = events.split_last().unwrap();
+    for (index, item) in events.iter().enumerate() {
+        assert_eq!(item["version"], 1);
+        assert_eq!(item["sequence"], index + 1);
+        assert_eq!(item["task_id"], last["task_id"]);
+    }
+    assert!(positions
+        .iter()
+        .all(|value| value["type"] == "activity_position_updated"));
+    assert_eq!(last["type"], "task_outcome");
+    assert_eq!(last["outcome"], outcome);
+    assert!(last["turn_id"].is_string());
+    assert_eq!(last.as_object().unwrap().len(), 6);
+    events
+}
+
+#[test]
 fn task_json_is_opt_in_and_legacy_event_destination_is_unchanged() {
     let workspace = TempDir::new();
     let body = &[
@@ -2701,6 +2837,12 @@ fn task_json_is_opt_in_and_legacy_event_destination_is_unchanged() {
     assert_eq!(invalid.status.code(), Some(2));
     assert!(invalid.stdout.is_empty());
     assert!(stderr(&invalid).contains("--json cannot be combined"));
+
+    let args = [body.as_slice(), &["--task-outcome-events"]].concat();
+    let invalid = run_with_input(workspace.path(), &args, b"");
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    assert!(stderr(&invalid).contains("--task-outcome-events requires --json"));
 }
 
 #[test]

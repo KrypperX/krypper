@@ -42,6 +42,12 @@ pub enum StreamEvent {
     StreamError {
         code: String,
     },
+    /// Final, metadata-only outcome of a task invocation. A saved pause is not task success.
+    TaskOutcome {
+        task_id: String,
+        turn_id: String,
+        outcome: TaskInvocationOutcome,
+    },
     /// Read-only high-water marks from the authoritative task snapshot.
     /// Lifecycle and activity positions belong to independent histories.
     ActivityPositionUpdated {
@@ -56,4 +62,14 @@ pub enum StreamEvent {
 pub enum ItemKind {
     Message,
     Tool,
+}
+
+/// A saved continuation boundary or a terminal state from TaskSession.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskInvocationOutcome {
+    Paused,
+    Succeeded,
+    Failed,
+    Cancelled,
 }
