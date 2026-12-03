@@ -44,6 +44,7 @@ impl ResponsesFinalActions {
 
     /// Consume one frame and return validated optional provider call IDs only
     /// after successful response completion and all per-call done events.
+    #[allow(clippy::type_complexity)]
     pub fn consume_with_metadata(
         &mut self,
         frame: &SseFrame,
