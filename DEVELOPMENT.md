@@ -323,6 +323,16 @@ outcomes, workspace paths or contents, credentials, or secrets.
 This contract applies to read-only runtime snapshots and interfaces that
 consume them. It does not redefine the CLI's existing per-invocation output.
 
+For in-process history consumers, `streaming::read_task_history_page` reads
+bounded pages of authoritative metadata from the task lifecycle and activity
+logs. Each log has its own position. Neither JSONL sequence numbers nor the
+relative order of the two page slices establish a combined event history. A
+consumer can retry the same cursor and advance it only after accepting both
+slices. Cursors belong to one task in one live session instance. A restored
+checkpoint may have the same session and task IDs but can branch, so older
+cursors expire and the client must rebuild its view from a fresh read. This
+is not a wire protocol, durable replay queue, or permission check.
+
 ## Migration rules
 
 - Move one boundary per reviewed PR.

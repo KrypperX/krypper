@@ -44,6 +44,7 @@ mod anthropic;
 mod events;
 mod projection;
 mod provider;
+mod replay;
 mod responses;
 mod sink;
 mod sse;

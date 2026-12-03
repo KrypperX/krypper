@@ -27,6 +27,8 @@ mod workspace;
 #[derive(Debug)]
 pub struct TaskSession {
     pub(super) id: Uuid,
+    /// Ephemeral identity for history readers; restored sessions mint a new epoch.
+    pub(super) history_epoch: Uuid,
     pub(super) workspace_root: Option<Arc<WorkspaceRoot>>,
     pub(super) tasks: Vec<Task>,
     /// Activity already present at restore is historical, not current workspace evidence.
@@ -150,6 +152,7 @@ impl TaskSession {
     pub fn new() -> Self {
         Self {
             id: Uuid::new_v4(),
+            history_epoch: Uuid::new_v4(),
             workspace_root: None,
             tasks: Vec::new(),
             restored_activity_positions: Default::default(),
@@ -195,6 +198,7 @@ impl TaskSession {
             .map_err(TaskSessionWorkspaceError::from)?;
         Ok(Self {
             id: Uuid::new_v4(),
+            history_epoch: Uuid::new_v4(),
             workspace_root: Some(Arc::new(workspace_root)),
             tasks: Vec::new(),
             restored_activity_positions: Default::default(),
@@ -209,6 +213,10 @@ impl TaskSession {
 
     pub(crate) fn restored_activity_position(&self, task_id: Uuid) -> Option<u64> {
         self.restored_activity_positions.get(&task_id).copied()
+    }
+
+    pub(crate) fn history_epoch(&self) -> Uuid {
+        self.history_epoch
     }
 
     /// Returns the stable session identifier.
