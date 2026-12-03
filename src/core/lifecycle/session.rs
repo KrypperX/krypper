@@ -480,6 +480,20 @@ impl TaskSession {
         turn_id: Uuid,
         activity: &[TurnActivitySummary],
     ) -> Result<(), TurnCompletionError> {
+        let activity: Vec<_> = activity
+            .iter()
+            .copied()
+            .map(CorrelatedTurnActivity::from)
+            .collect();
+        self.cancel_turn_with_correlated_activity(task_id, turn_id, &activity)
+    }
+
+    pub(crate) fn cancel_turn_with_correlated_activity(
+        &mut self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        activity: &[CorrelatedTurnActivity],
+    ) -> Result<(), TurnCompletionError> {
         let Some(task_index) = self.tasks.iter().position(|task| task.id == task_id) else {
             return Err(TurnCompletionError::TaskNotFound { task_id });
         };
@@ -529,12 +543,7 @@ impl TaskSession {
                 }
             }
         }
-        let activity: Vec<_> = activity
-            .iter()
-            .copied()
-            .map(CorrelatedTurnActivity::from)
-            .collect();
-        task.record_activity(turn_index, &activity);
+        task.record_activity(turn_index, activity);
         task.cancel().map_err(TurnCompletionError::TaskTransition)
     }
 

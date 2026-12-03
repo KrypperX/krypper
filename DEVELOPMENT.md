@@ -316,9 +316,11 @@ Creating a snapshot does not consume history or change session state.
 
 Lifecycle and activity positions are independent. Do not combine them into a
 synthesized total order. Activity records remain metadata-only, such as an
-action category, a count, a byte count, or a line range. Snapshots and metadata
-records must not expose raw goals, prompts, provider data, task or turn
-outcomes, workspace paths or contents, credentials, or secrets.
+action category, a count, a byte count, or a line range. An activity event may
+also include one validated opaque provider tool-call ID of at most 256 ASCII
+bytes. Snapshots and metadata records must not expose raw goals, prompts,
+provider text or full responses, task or turn outcomes, workspace paths or
+contents, credentials, or secrets.
 
 This contract applies to read-only runtime snapshots and interfaces that
 consume them. It does not redefine the CLI's existing per-invocation output.
@@ -340,10 +342,10 @@ two histories. Event sequence numbers record successful delivery order only;
 consumers deduplicate using the task ID and the matching lifecycle or activity
 position. Retain the page cursor only after every event has been accepted. A
 partial sink failure may cause an already delivered prefix to repeat on retry.
-Activity events include task and turn IDs and a bounded action category;
-TaskSession does not retain provider tool-call IDs, so the projection cannot
-correlate those IDs. Event payloads exclude goals, results, paths, prompts,
-provider data, arguments, credentials, and secrets.
+Activity events include task and turn IDs and a bounded action category, with
+the validated opaque provider tool-call ID when one was recorded on that
+activity. Event payloads exclude goals, results, paths, prompts, provider text
+and full responses, arguments, credentials, and secrets.
 
 ## Migration rules
 

@@ -93,8 +93,8 @@ pub fn emit_changed_activity_positions<S: EventSink>(
 /// can redeliver a prefix, so consumers should deduplicate by task and the
 /// corresponding history position. No task/turn state or cursor is mutated.
 ///
-/// TaskSession activity records contain action summaries but no provider
-/// tool-call identifiers; the projection does not invent them.
+/// Activity events carry only the validated bounded call ID associated with
+/// their authoritative TaskSession record, when one was supplied.
 pub fn emit_task_history_page<S: EventSink>(
     page: &TaskHistoryPage<'_>,
     emitter: &mut StreamEmitter<S>,
@@ -137,6 +137,9 @@ pub fn emit_task_history_page<S: EventSink>(
             turn_id: event.turn_id().to_string(),
             activity_position: event.sequence(),
             kind: event.summary().kind(),
+            tool_call_id: event
+                .tool_call_id()
+                .map(|tool_call_id| tool_call_id.as_str().to_owned()),
         })?;
     }
     Ok(())
