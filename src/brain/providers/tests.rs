@@ -900,11 +900,6 @@ fn cancellation_stops_a_blocked_hosted_sse_body_read_within_two_seconds() {
     client
         .cancellation
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    fixture.send_body.send(()).expect("send later SSE frame");
-    assert!(fixture
-        .body_write_succeeded
-        .recv_timeout(Duration::from_secs(2))
-        .expect("server attempted later frame"));
     let responsive_result = client.finished.recv_timeout(Duration::from_secs(2));
     let cancellation_was_responsive = responsive_result.is_ok();
     drop(fixture.send_body);
@@ -920,6 +915,53 @@ fn cancellation_stops_a_blocked_hosted_sse_body_read_within_two_seconds() {
         "cancellation exceeded two seconds"
     );
     assert!(final_result.expect("cancelled client completed"));
+    assert_eq!(
+        client
+            .received_frames
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
+fn hosted_sse_does_not_dispatch_a_frame_arriving_after_cancellation() {
+    use std::sync::mpsc::TryRecvError;
+    use std::time::Duration;
+
+    let fixture = serve_controlled_sse("data: must-not-be-processed\n\n");
+    let client = start_controlled_sse_client(fixture.endpoint.clone());
+
+    fixture
+        .request_received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server received request");
+    fixture
+        .send_headers
+        .send(())
+        .expect("allow response headers");
+    fixture
+        .headers_sent
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server sent headers");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(client.finished.try_recv(), Err(TryRecvError::Empty));
+
+    client
+        .cancellation
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    fixture.send_body.send(()).expect("send later SSE frame");
+    assert!(fixture
+        .body_write_succeeded
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server attempted later frame"));
+    assert!(client
+        .finished
+        .recv_timeout(Duration::from_secs(2))
+        .expect("cancelled client completed"));
+
+    drop(fixture.send_body);
+    fixture.server.join().expect("server completed");
+    client.thread.join().expect("client completed");
     assert_eq!(
         client
             .received_frames
