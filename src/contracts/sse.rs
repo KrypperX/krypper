@@ -146,14 +146,17 @@ where
         if total_bytes > max_stream_bytes {
             return Err(SseReadError::StreamTooLarge);
         }
-        let frames = decoder
-            .push(&buffer[..count])
-            .map_err(SseReadError::Decode)?;
-        if decoder.completed_frames() > MAX_SSE_FRAME_COUNT {
-            return Err(SseReadError::TooManyFrames);
-        }
-        for frame in frames {
-            on_frame(frame).map_err(SseReadError::Consumer)?;
+        // Dispatch a completed frame before parsing later lines from the same
+        // read. A corrupt successor must not hide a valid prefix or preempt
+        // consumer cancellation merely because the transport coalesced reads.
+        for line in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+            let frames = decoder.push(line).map_err(SseReadError::Decode)?;
+            if decoder.completed_frames() > MAX_SSE_FRAME_COUNT {
+                return Err(SseReadError::TooManyFrames);
+            }
+            for frame in frames {
+                on_frame(frame).map_err(SseReadError::Consumer)?;
+            }
         }
     }
 }

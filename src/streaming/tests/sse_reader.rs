@@ -113,3 +113,57 @@ fn sse_decoder_resets_after_invalid_utf8() {
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].data, "ok");
 }
+
+#[test]
+fn sse_reader_stops_at_consumer_disconnect_before_a_corrupt_later_frame() {
+    let input = b"data: first\n\ndata: \xff\n\n";
+    for capacity in [1, input.len()] {
+        let mut reader = ReadInChunks {
+            reader: std::io::Cursor::new(input),
+            capacity,
+        };
+        let mut seen = Vec::new();
+        let result = consume_sse(&mut reader, 1024, |event| {
+            seen.push(event.data);
+            Err("disconnected")
+        });
+        assert!(matches!(
+            result,
+            Err(SseReadError::Consumer("disconnected"))
+        ));
+        assert_eq!(seen, ["first"]);
+    }
+}
+
+#[test]
+fn sse_reader_delivers_valid_prefix_but_still_rejects_corrupt_frame() {
+    let input = b"data: first\n\ndata: \xff\n\n";
+    for capacity in [1, input.len()] {
+        let mut reader = ReadInChunks {
+            reader: std::io::Cursor::new(input),
+            capacity,
+        };
+        let mut seen = Vec::new();
+        let result = consume_sse(&mut reader, 1024, |event| {
+            seen.push(event.data);
+            Ok::<_, ()>(())
+        });
+        assert!(matches!(
+            result,
+            Err(SseReadError::Decode(SseDecodeError::InvalidUtf8))
+        ));
+        assert_eq!(seen, ["first"]);
+    }
+}
+
+struct ReadInChunks<R> {
+    reader: R,
+    capacity: usize,
+}
+
+impl<R: std::io::Read> std::io::Read for ReadInChunks<R> {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        let len = output.len().min(self.capacity);
+        self.reader.read(&mut output[..len])
+    }
+}
