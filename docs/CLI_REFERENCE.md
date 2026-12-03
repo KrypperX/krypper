@@ -236,6 +236,16 @@ with `--json`. Event sequences start again for each invocation, including
 resume, and are not replay cursors. Use the command's exit status and, when
 needed, its stderr summary to interpret the result. `--help` remains plain text.
 
+Add `--task-outcome-events` to `--json` to opt in to a final `task_outcome`
+event when a task reaches a known result. The version 1 event contains the
+task ID, last turn ID, and one of `paused`, `succeeded`, `failed`, or
+`cancelled`. A pause means the checkpoint was saved, not that the task
+succeeded; the checkpoint path is never in the event. A new resume invocation
+keeps the task ID and gets its own sequence starting at 1. If startup, checkpoint
+persistence, or output delivery fails, do not assume an outcome from a missing
+record; check the exit status and diagnostic output. Plain `--json` and the
+legacy stderr stream continue to emit only their existing event types.
+
 ### Observation context compaction
 
 Model-backed tasks can opt in to a smaller serialized observation payload:

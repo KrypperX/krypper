@@ -36,7 +36,7 @@ pub(super) fn usage_error(
         Some("models") => "usage: krypper models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]",
         Some("setup") => "usage: krypper setup [--status [--json] | --reset | --routing-mode manual|automatic [--allow-cross-provider] [--fallback-budget-usd USD] | --permission-mode ask|risk-based|full-access | --offline-process --toolchain-root PATH --registry-root PATH]",
         Some("task") => {
-            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json] [--model-usage-jsonl] [--repository-context-json PATH]"
+            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events]] [--model-usage-jsonl] [--repository-context-json PATH]"
         }
         Some("context") => {
             "usage: krypper context [-h] --goal GOAL [--workspace PATH] [--repository-map]"
@@ -70,7 +70,7 @@ pub(super) fn write_context_help(output: &mut dyn Write) -> io::Result<()> {
 pub(super) fn write_task_help(output: &mut dyn Write) -> io::Result<()> {
     output.write_all(
         concat!(
-            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json] [--model-usage-jsonl] [--repository-context-json PATH] [--observation-context-budget-bytes N]\n\n",
+            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events]] [--model-usage-jsonl] [--repository-context-json PATH] [--observation-context-budget-bytes N]\n\n",
             "run a bounded task in the selected workspace or current directory\n\n",
             "options:\n  --goal GOAL          task goal (required unless --resume is used)\n",
             "  --permission-mode MODE use ask, risk-based, or full-access for this task; defaults to this user's saved mode\n",
@@ -92,6 +92,7 @@ pub(super) fn write_task_help(output: &mut dyn Write) -> io::Result<()> {
             "  --activity-jsonl    write read-only task activity positions as JSONL to stderr after each turn\n",
             "  --stream-events-jsonl  write versioned metadata-only stream events as JSONL to stderr after each turn\n",
             "  --json              write only versioned metadata event JSONL to stdout; send human output to stderr\n",
+            "  --task-outcome-events  with --json, append a typed task outcome when known\n",
             "  --model-usage-jsonl emit provider token counts and decision latency as prefixed JSON records to stderr\n",
             "  --repository-context-json PATH add bounded JSON from \x60krypper context\x60 as untrusted advisory data (OpenAI-compatible providers only)\n",
             "  --observation-context-budget-bytes N cap model-facing observation JSON and report any text compaction (1..2097152; model-backed tasks only)\n",

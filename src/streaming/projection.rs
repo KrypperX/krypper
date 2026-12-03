@@ -99,3 +99,34 @@ impl ActivityPosition {
         }
     }
 }
+
+/// Reads authoritative task/turn state. The invocation supplies checkpoint
+/// evidence only after persistence succeeds; a running task alone is not paused.
+pub(crate) fn project_task_outcome(
+    session: &crate::task_lifecycle::TaskSession,
+    task_id: uuid::Uuid,
+    turn_id: uuid::Uuid,
+    checkpoint_saved: bool,
+) -> std::io::Result<Option<StreamEvent>> {
+    use super::events::TaskInvocationOutcome as Outcome;
+    use crate::task_lifecycle::TaskState;
+
+    let task = session
+        .get_task(task_id)
+        .ok_or_else(|| std::io::Error::other("task was not found in its session"))?;
+    let turn = task
+        .get_turn(turn_id)
+        .ok_or_else(|| std::io::Error::other("turn was not found in its task"))?;
+    let outcome = match task.state() {
+        TaskState::Succeeded => Outcome::Succeeded,
+        TaskState::Failed => Outcome::Failed,
+        TaskState::Cancelled => Outcome::Cancelled,
+        TaskState::Running if checkpoint_saved => Outcome::Paused,
+        TaskState::Pending | TaskState::Running => return Ok(None),
+    };
+    Ok(Some(StreamEvent::TaskOutcome {
+        task_id: task.id().to_string(),
+        turn_id: turn.id().to_string(),
+        outcome,
+    }))
+}

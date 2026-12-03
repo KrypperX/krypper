@@ -16,7 +16,8 @@ pub use crate::brain::provider_streaming::{
 };
 pub use crate::contracts::sse::{consume_sse, SseDecodeError, SseDecoder, SseFrame, SseReadError};
 pub use emitter::{EmitError, EventSink, StreamEmitter};
-pub use events::{ItemKind, StreamEnvelope, StreamEvent};
+pub use events::{ItemKind, StreamEnvelope, StreamEvent, TaskInvocationOutcome};
+pub(crate) use projection::project_task_outcome;
 pub use projection::{
     emit_activity_positions, emit_changed_activity_positions, snapshot_positions, ActivityPosition,
 };

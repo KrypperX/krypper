@@ -164,6 +164,7 @@ where
                 activity_jsonl,
                 stream_events_jsonl,
                 json,
+                task_outcome_events,
                 model_usage_jsonl,
                 observation_context_budget_bytes,
                 verified,
@@ -385,6 +386,7 @@ where
             checkpoint_out: checkpoint_out.as_deref(),
             activity_jsonl,
             stream_events_jsonl: stream_events_jsonl || json,
+            task_outcome_events,
             model_usage_jsonl,
         },
         TaskTurnSources {
