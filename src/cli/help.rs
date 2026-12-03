@@ -52,7 +52,7 @@ pub(super) fn usage_error(
 
 pub(super) fn write_root_help(output: &mut dyn Write) -> io::Result<()> {
     output.write_all(
-    b"usage: krypper [-h] {show,list,write,task,task-history,models,context,setup} ...\n\nLocal command-line entry point for Krypper.\n\npositional arguments:\n  {show,list,write,task,task-history,models,context,setup}\n    show        display a UTF-8 text file\n    list        list immediate directory entries\n    write       create a new UTF-8 text file\n    task        run a caller-directed bounded task\n    task-history  read metadata from a saved task checkpoint\n    models      browse offline model catalog\n    context     show bounded offline repository context for a goal\n    setup       configure a provider, model, and permission mode for this user\n\noptions:\n  -h, --help    show this help message and exit\n",
+    b"usage: krypper [-h] {show,list,write,task,task-history,models,context,setup} ...\n\nLocal command-line entry point for Krypper.\n\npositional arguments:\n  {show,list,write,task,task-history,models,context,setup}\n    show        display a UTF-8 text file\n    list        list immediate directory entries\n    write       create a new UTF-8 text file\n    task        run a caller-directed bounded task\n    task-history  read saved task history from a checkpoint\n    models      browse offline model catalog\n    context     show bounded offline repository context for a goal\n    setup       configure a provider, model, and permission mode for this user\n\noptions:\n  -h, --help    show this help message and exit\n",
     )
 }
 
