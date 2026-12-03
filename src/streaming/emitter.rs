@@ -1,7 +1,11 @@
 use super::events::{StreamEnvelope, StreamEvent};
 
-/// Synchronous, fallible sink. The producer decides how to respond to
-/// cancellation, disconnection, and backpressure; this sink never runs tools.
+/// Synchronous, fallible sink. `send` completes before the producer can
+/// deliver another event; this interface adds no queue, retry, or replay.
+/// A slow sink therefore applies backpressure to its producer. Cancellation
+/// and timeouts are outside this interface, so a blocked `send` must return
+/// before its caller can make progress. The producer decides how to respond
+/// to cancellation and disconnection; this sink never runs tools.
 pub trait EventSink {
     type Error;
     fn send(&mut self, event: &StreamEnvelope) -> Result<(), Self::Error>;

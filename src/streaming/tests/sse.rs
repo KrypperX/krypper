@@ -220,6 +220,118 @@ fn sse_sink_backpressure_propagates_without_consuming_more_input() {
 }
 
 #[test]
+fn slow_sse_sink_blocks_the_next_input_read_until_delivery_returns() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct CountedReader {
+        reads: Arc<AtomicUsize>,
+        delivered_events: Arc<AtomicUsize>,
+        returned_event: bool,
+    }
+    impl Read for CountedReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if buffer.is_empty() {
+                return Ok(0);
+            }
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.returned_event {
+                assert_eq!(
+                    self.delivered_events.load(Ordering::SeqCst),
+                    2,
+                    "reader polled before delivering frames already in the read"
+                );
+                return Ok(0);
+            }
+            let bytes = concat!(
+                "event: response.output_text.delta\n",
+                "data: {\"delta\":\"hello\"}\n\n",
+                "event: response.output_text.delta\n",
+                "data: {\"delta\":\"world\"}\n\n",
+            )
+            .as_bytes();
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            self.returned_event = true;
+            Ok(bytes.len())
+        }
+    }
+
+    struct GatedSink {
+        started: mpsc::SyncSender<u64>,
+        release: mpsc::Receiver<()>,
+        delivered_events: Arc<AtomicUsize>,
+    }
+    impl EventSink for GatedSink {
+        type Error = &'static str;
+
+        fn send(&mut self, event: &StreamEnvelope) -> Result<(), Self::Error> {
+            self.started
+                .send(event.sequence)
+                .map_err(|_| "test stopped observing sink")?;
+            if event.sequence == 1 {
+                self.release
+                    .recv()
+                    .map_err(|_| "test did not release sink")?;
+            }
+            self.delivered_events.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (sink_started_tx, sink_started_rx) = mpsc::sync_channel(0);
+    let (release_sink_tx, release_sink_rx) = mpsc::sync_channel(0);
+    let (finished_tx, finished_rx) = mpsc::sync_channel(0);
+    let worker_reads = Arc::clone(&reads);
+    let delivered_events = Arc::new(AtomicUsize::new(0));
+    let reader_delivered_events = Arc::clone(&delivered_events);
+    let sink_delivered_events = Arc::clone(&delivered_events);
+    let worker = std::thread::spawn(move || {
+        let mut reader = CountedReader {
+            reads: worker_reads,
+            delivered_events: reader_delivered_events,
+            returned_event: false,
+        };
+        let mut emitter = StreamEmitter::new(GatedSink {
+            started: sink_started_tx,
+            release: release_sink_rx,
+            delivered_events: sink_delivered_events,
+        });
+        let result = consume_sse(&mut reader, 1024, |frame| {
+            emit_provider_text_delta(&mut emitter, "message", &frame).map(|_| ())
+        });
+        finished_tx
+            .send(result.is_ok())
+            .expect("test receives consumer result");
+    });
+
+    assert_eq!(
+        sink_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("sink started delivery"),
+        1
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(finished_rx.try_recv(), Err(TryRecvError::Empty));
+
+    release_sink_tx.send(()).expect("release slow sink");
+    assert_eq!(
+        sink_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("second frame from the already-read chunk is delivered"),
+        2
+    );
+    assert!(finished_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("consumer completes after sink returns"));
+    worker.join().expect("consumer worker joined");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn sse_decoder_handles_split_crlf_and_multiple_data_lines() {
     let mut decoder = SseDecoder::new(1024);
     assert!(decoder
