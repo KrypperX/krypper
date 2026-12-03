@@ -8,7 +8,7 @@ use crate::agent_loop::{
     BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
 use crate::brain::ModelDecisionSource;
-use crate::contracts::goal_turn::task_cancellation_requested;
+use crate::contracts::goal_turn::{task_cancellation_requested, DecisionSelection};
 use crate::harness::execution::{
     run_goal_turn_with_budget_and_permission_gate, workspace_action_name, ActionPermissionGate,
     GoalTurnResult,
@@ -190,22 +190,22 @@ pub(super) fn run_task_turns(
                                 &observations[displayed_observations],
                             ) {
                                 record_output_error(&mut output_error, cause);
-                                return WorkspaceAction::Unsupported {
+                                return selection_without_id(WorkspaceAction::Unsupported {
                                     action: "unable to display action observation".to_owned(),
-                                };
+                                });
                             }
                             displayed_observations += 1;
                             observation_number += 1;
                         }
                         if let Err(cause) = writers.human().flush() {
                             record_output_error(&mut output_error, cause);
-                            return WorkspaceAction::Unsupported {
+                            return selection_without_id(WorkspaceAction::Unsupported {
                                 action: "unable to display action observation".to_owned(),
-                            };
+                            });
                         }
 
                         if task_cancellation_requested(cancellation) {
-                            return WorkspaceAction::Cancel;
+                            return selection_without_id(WorkspaceAction::Cancel);
                         }
 
                         decisions += 1;
@@ -217,20 +217,21 @@ pub(super) fn run_task_turns(
                             .and_then(|()| writers.diagnostic().flush())
                             {
                                 record_output_error(&mut output_error, cause);
-                                return WorkspaceAction::Unsupported {
+                                return selection_without_id(WorkspaceAction::Unsupported {
                                     action: "unable to display model decision progress".to_owned(),
-                                };
+                                });
                             }
                             let model_started = Instant::now();
-                            let action = decision_source.choose_action_with_cancellation(
+                            let selection = decision_source.choose_action_with_metadata(
                                 decision_goal,
                                 observations,
                                 project_guidance,
                                 cancellation,
                             );
                             if task_cancellation_requested(cancellation) {
-                                return WorkspaceAction::Cancel;
+                                return selection_without_id(WorkspaceAction::Cancel);
                             }
+                            let action = selection.action.clone();
                             if let Some(report) = decision_source.take_observation_compaction() {
                                 let event = serde_json::json!({
                                     "type": "observation_context_compacted",
@@ -247,10 +248,10 @@ pub(super) fn run_task_turns(
                                 .and_then(|()| writers.diagnostic().flush())
                                 {
                                     record_output_error(&mut output_error, cause);
-                                    return WorkspaceAction::Unsupported {
+                                    return selection_without_id(WorkspaceAction::Unsupported {
                                         action: "unable to display context compaction report"
                                             .to_owned(),
-                                    };
+                                    });
                                 }
                             }
                             if let Some(selection) = decision_source.current_selection() {
@@ -281,9 +282,9 @@ pub(super) fn run_task_turns(
                                         .and_then(|()| writers.diagnostic().flush())
                                 {
                                     record_output_error(&mut output_error, cause);
-                                    return WorkspaceAction::Unsupported {
+                                    return selection_without_id(WorkspaceAction::Unsupported {
                                         action: "unable to display model usage event".to_owned(),
-                                    };
+                                    });
                                 }
                             }
                             if let Err(cause) = writeln!(
@@ -292,11 +293,11 @@ pub(super) fn run_task_turns(
                                 workspace_action_name(&action)
                             ) {
                                 record_output_error(&mut output_error, cause);
-                                return WorkspaceAction::Unsupported {
+                                return selection_without_id(WorkspaceAction::Unsupported {
                                     action: "unable to display model action".to_owned(),
-                                };
+                                });
                             }
-                            return action;
+                            return selection;
                         }
                         if let Err(cause) = if activity_jsonl {
                             writeln!(writers.diagnostic(), "action {decisions}/{max_actions}> ")
@@ -306,13 +307,13 @@ pub(super) fn run_task_turns(
                         .and_then(|()| writers.diagnostic().flush())
                         {
                             record_output_error(&mut output_error, cause);
-                            return WorkspaceAction::Unsupported {
+                            return selection_without_id(WorkspaceAction::Unsupported {
                                 action: "unable to display action prompt".to_owned(),
-                            };
+                            });
                         }
 
                         line.clear();
-                        match (&mut reader)
+                        let action = match (&mut reader)
                             .take(MAX_TASK_ACTION_LINE_BYTES as u64 + 1)
                             .read_until(b'\n', &mut line)
                         {
@@ -335,7 +336,8 @@ pub(super) fn run_task_turns(
                             Err(cause) => WorkspaceAction::Unsupported {
                                 action: format!("input error: {cause}"),
                             },
-                        }
+                        };
+                        selection_without_id(action)
                     },
                 };
                 run_goal_turn_with_budget_and_permission_gate(
@@ -549,14 +551,14 @@ where
         &[WorkspaceObservation],
         Option<&str>,
         Option<&AtomicBool>,
-    ) -> WorkspaceAction,
+    ) -> DecisionSelection,
 {
     fn choose_action(
         &mut self,
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
-        (self.decide)(self.source, goal, observations, None, None)
+        (self.decide)(self.source, goal, observations, None, None).action
     }
 
     fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
@@ -575,7 +577,7 @@ where
         observations: &[WorkspaceObservation],
         guidance: Option<&str>,
     ) -> WorkspaceAction {
-        (self.decide)(self.source, goal, observations, guidance, None)
+        (self.decide)(self.source, goal, observations, guidance, None).action
     }
 
     fn choose_action_with_cancellation(
@@ -585,7 +587,30 @@ where
         guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
     ) -> WorkspaceAction {
-        (self.decide)(self.source, goal, observations, guidance, cancellation)
+        self.choose_action_with_metadata(goal, observations, guidance, cancellation)
+            .action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        let selection = (self.decide)(self.source, goal, observations, guidance, cancellation);
+        if task_cancellation_requested(cancellation) {
+            selection_without_id(WorkspaceAction::Cancel)
+        } else {
+            selection
+        }
+    }
+}
+
+fn selection_without_id(action: WorkspaceAction) -> DecisionSelection {
+    DecisionSelection {
+        action,
+        tool_call_id: None,
     }
 }
 
@@ -595,6 +620,36 @@ mod cancellation_tests {
     use crate::brain::{AdapterId, ModelDecisionSource, ProviderDecisionSource};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+
+    struct MetadataProbe;
+
+    impl BoundedDecisionSource for MetadataProbe {
+        fn choose_action(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+        ) -> WorkspaceAction {
+            WorkspaceAction::Continue
+        }
+
+        fn choose_action_with_metadata(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+            _cancellation: Option<&AtomicBool>,
+        ) -> crate::contracts::goal_turn::DecisionSelection {
+            crate::contracts::goal_turn::DecisionSelection {
+                action: WorkspaceAction::Continue,
+                tool_call_id: Some(
+                    crate::contracts::tool_call_id::ToolCallId::parse("cli-source-call")
+                        .expect("valid fixture call ID"),
+                ),
+            }
+        }
+    }
+
+    impl ProviderDecisionSource for MetadataProbe {}
 
     struct CancellationProbe {
         cancellation: Arc<AtomicBool>,
@@ -665,16 +720,16 @@ mod cancellation_tests {
                           observations: &[WorkspaceObservation],
                           guidance: Option<&str>,
                           cancellation: Option<&AtomicBool>| {
-                let action = source
+                let selection = source
                     .as_mut()
                     .expect("model decision source")
-                    .choose_action_with_cancellation(goal, observations, guidance, cancellation);
+                    .choose_action_with_metadata(goal, observations, guidance, cancellation);
                 if task_cancellation_requested(cancellation)
                     || callback_cancellation.load(Ordering::SeqCst)
                 {
-                    WorkspaceAction::Cancel
+                    selection_without_id(WorkspaceAction::Cancel)
                 } else {
-                    action
+                    selection
                 }
             },
         };
@@ -683,5 +738,64 @@ mod cancellation_tests {
 
         assert_eq!(action, WorkspaceAction::Cancel);
         assert!(forwarded.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn cli_decision_wrapper_forwards_the_selected_call_id() {
+        let model_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("cli-call-id-test"),
+            MetadataProbe,
+        );
+        let mut task_source = Some(TaskDecisionSource::Single {
+            source: model_source,
+            selection: None,
+        });
+        let mut source = CliDecisionSource {
+            source: &mut task_source,
+            decide: |source: &mut Option<TaskDecisionSource>,
+                     goal: &str,
+                     observations: &[WorkspaceObservation],
+                     guidance: Option<&str>,
+                     cancellation: Option<&AtomicBool>| {
+                source
+                    .as_mut()
+                    .expect("task decision source")
+                    .choose_action_with_metadata(goal, observations, guidance, cancellation)
+            },
+        };
+
+        let selection = source.choose_action_with_metadata("goal", &[], None, None);
+
+        assert_eq!(selection.action, WorkspaceAction::Continue);
+        assert_eq!(
+            selection
+                .tool_call_id
+                .as_ref()
+                .map(crate::contracts::tool_call_id::ToolCallId::as_str),
+            Some("cli-source-call")
+        );
+    }
+
+    #[test]
+    fn task_decision_source_forwards_the_selected_call_id() {
+        let model_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("task-call-id-test"),
+            MetadataProbe,
+        );
+        let mut source = TaskDecisionSource::Single {
+            source: model_source,
+            selection: None,
+        };
+
+        let selection = source.choose_action_with_metadata("goal", &[], None, None);
+
+        assert_eq!(selection.action, WorkspaceAction::Continue);
+        assert_eq!(
+            selection
+                .tool_call_id
+                .as_ref()
+                .map(crate::contracts::tool_call_id::ToolCallId::as_str),
+            Some("cli-source-call")
+        );
     }
 }

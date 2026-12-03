@@ -8,6 +8,7 @@ use super::errors::*;
 use super::providers::*;
 use super::tool_set::AdvertisedToolNames;
 
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_anthropic_response(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,

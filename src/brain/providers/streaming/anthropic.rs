@@ -54,6 +54,7 @@ impl AnthropicFinalActions {
     }
 
     /// Return the single complete tool call only after a valid terminal frame.
+    #[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
     pub(crate) fn finish(self) -> Result<(String, Value), AnthropicAssemblyError> {
         let (_, name, arguments) = self.finish_with_metadata()?;
         Ok((name, arguments))

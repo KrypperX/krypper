@@ -79,8 +79,15 @@ impl WorkspacePlan {
         &self.operation_tool_call_ids
     }
 
-    pub(crate) fn into_actions(self) -> Vec<WorkspaceAction> {
+    pub(crate) fn into_selections(self) -> Vec<DecisionSelection> {
         self.operations
+            .into_iter()
+            .zip(self.operation_tool_call_ids)
+            .map(|(action, tool_call_id)| DecisionSelection {
+                action,
+                tool_call_id,
+            })
+            .collect()
     }
 
     pub(crate) fn with_project_guidance_context(

@@ -12,6 +12,7 @@ use super::{
     GoalTurnResult, WorkspaceAction, WorkspaceObservation,
 };
 use crate::brain::{WorkspacePlan, WorkspacePlanError};
+use crate::contracts::goal_turn::{task_cancellation_requested, DecisionSelection};
 use crate::harness::impact::{analyze_plan, ImpactCheckedPlan};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
 use crate::tools::registry::workspace_operations;
@@ -225,27 +226,33 @@ where
                                 crate::task_lifecycle::WorkspaceGuidanceReadError::GuidanceChanged,
                             ));
                         }
-                        plan.into_actions()
+                        plan.into_selections()
                     }
                     Err(crate::task_lifecycle::WorkspaceGuidanceReadError::InvalidTargetPath) => {
-                        vec![WorkspaceAction::Unsupported {
-                            action: "planned mutation target is unsafe".to_owned(),
+                        vec![DecisionSelection {
+                            action: WorkspaceAction::Unsupported {
+                                action: "planned mutation target is unsafe".to_owned(),
+                            },
+                            tool_call_id: None,
                         }]
                     }
                     Err(error) => return Err(GoalTurnError::RootProjectGuidance(error)),
                 }
             } else {
-                plan.into_actions()
+                plan.into_selections()
             }
         }
-        Err(error) => vec![WorkspaceAction::Unsupported {
-            action: error.to_string(),
+        Err(error) => vec![DecisionSelection {
+            action: WorkspaceAction::Unsupported {
+                action: error.to_string(),
+            },
+            tool_call_id: None,
         }],
     };
     let revisions = operations
         .iter()
         .map(|action| {
-            workspace_mutation_target(action)
+            workspace_mutation_target(&action.action)
                 .and_then(|path| expected_revisions.and_then(|items| items.get(path)))
                 .cloned()
         })
@@ -316,7 +323,7 @@ fn create_follow_up_turn(session: &mut TaskSession, task_id: Uuid) -> io::Result
 }
 
 struct PlanDecisionSource<'a, D: ?Sized> {
-    operations: std::vec::IntoIter<WorkspaceAction>,
+    operations: std::vec::IntoIter<DecisionSelection>,
     expected_revisions: std::vec::IntoIter<Option<String>>,
     pending_revision: Option<Option<String>>,
     control_source: &'a mut D,
@@ -328,25 +335,85 @@ impl<D: BoundedDecisionSource + ?Sized> BoundedDecisionSource for PlanDecisionSo
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
-        match self.operations.next() {
-            Some(action) => {
+        self.choose_action_with_metadata(goal, observations, None, None)
+            .action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> DecisionSelection {
+        if task_cancellation_requested(cancellation) {
+            return DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            };
+        }
+        let selection = match self.operations.next() {
+            Some(mut selection) => {
                 self.pending_revision = Some(self.expected_revisions.next().unwrap_or(None));
-                if is_registered_workspace_operation(&action) {
-                    action
+                if is_registered_workspace_operation(&selection.action) {
+                    selection
                 } else {
-                    unsupported_action(action)
+                    selection.action = unsupported_action(selection.action);
+                    selection.tool_call_id = None;
+                    selection
                 }
             }
             None => {
                 self.pending_revision = Some(None);
-                match self.control_source.choose_action(goal, observations) {
-                    action @ (WorkspaceAction::Complete { .. }
-                    | WorkspaceAction::Continue
-                    | WorkspaceAction::Cancel) => action,
-                    action => unsupported_action(action),
+                let mut selection = self.control_source.choose_action_with_metadata(
+                    goal,
+                    observations,
+                    guidance,
+                    cancellation,
+                );
+                if matches!(
+                    &selection.action,
+                    WorkspaceAction::Complete { .. }
+                        | WorkspaceAction::Continue
+                        | WorkspaceAction::Cancel
+                ) {
+                    selection
+                } else {
+                    selection.action = unsupported_action(selection.action);
+                    selection.tool_call_id = None;
+                    selection
                 }
             }
+        };
+        if task_cancellation_requested(cancellation) {
+            DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            }
+        } else {
+            selection
         }
+    }
+
+    fn choose_action_with_root_project_guidance(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+    ) -> WorkspaceAction {
+        self.choose_action_with_metadata(goal, observations, guidance, None)
+            .action
+    }
+
+    fn choose_action_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> WorkspaceAction {
+        self.choose_action_with_metadata(goal, observations, guidance, cancellation)
+            .action
     }
 
     fn expected_file_revision(&mut self, _action: &WorkspaceAction) -> Option<String> {

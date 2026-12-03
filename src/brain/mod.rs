@@ -41,9 +41,16 @@ pub(crate) use http::{
     validate_endpoint,
 };
 pub(crate) use limits::{OLLAMA_ADDRESS, SYSTEM_INSTRUCTIONS};
-pub(crate) use parse::{parse_model_plan_response, parse_responses_response};
+#[allow(unused_imports)] // action-only wrappers remain for internal compatibility
+pub(crate) use parse::{
+    parse_model_plan_response, parse_responses_response, parse_responses_response_with_metadata,
+};
+#[allow(unused_imports)] // action-only wrapper remains for internal compatibility
 pub(crate) use parse_anthropic::parse_anthropic_response;
+pub(crate) use parse_anthropic::parse_anthropic_response_with_metadata;
+#[allow(unused_imports)] // action-only wrapper remains for internal compatibility
 pub(crate) use parse_gemini::parse_gemini_response;
+pub(crate) use parse_gemini::parse_gemini_response_with_metadata;
 pub(crate) use plan::MAX_PLAN_OPERATIONS;
 pub(crate) use providers::capability_evidence;
 pub(crate) use providers::ModelTokenUsage;

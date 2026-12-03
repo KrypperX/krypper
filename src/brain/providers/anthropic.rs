@@ -144,7 +144,7 @@ impl AnthropicDecisionSource {
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
         streaming: bool,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         if streaming {
             return self.stream_validated_action(goal, observations, project_guidance, None);
         }
@@ -160,15 +160,16 @@ impl AnthropicDecisionSource {
         streaming: bool,
     ) -> Result<WorkspaceAction, ModelError> {
         self.choose_with_streaming(goal, observations, project_guidance, streaming)
+            .map(|selection| selection.action)
     }
 
-    fn stream_validated_action(
+    pub(crate) fn stream_validated_action(
         &mut self,
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         self.stream_validated_action_with_text(
             goal,
             observations,
@@ -187,7 +188,7 @@ impl AnthropicDecisionSource {
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
         mut on_text: F,
-    ) -> Result<WorkspaceAction, ModelError>
+    ) -> Result<DecisionSelection, ModelError>
     where
         F: FnMut(String) -> Result<(), ModelError>,
     {
@@ -206,7 +207,10 @@ impl AnthropicDecisionSource {
         let request = encode_model_request(&body)?;
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
         if task_cancellation_requested(cancellation) {
-            return Ok(WorkspaceAction::Cancel);
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
         }
         let mut assembly =
             super::streaming::AnthropicFinalActions::new(MAX_STREAMED_TOOL_ARGUMENT_BYTES);
@@ -230,15 +234,23 @@ impl AnthropicDecisionSource {
             },
         )?;
         if task_cancellation_requested(cancellation) {
-            return Ok(WorkspaceAction::Cancel);
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
         }
-        let (name, arguments) = assembly.finish().map_err(map_anthropic_assembly_error)?;
-        action_from_provider_call(
-            ModelProvider::Anthropic,
-            &name,
-            &arguments,
-            &advertised_tools,
-        )
+        let (tool_call_id, name, arguments) = assembly
+            .finish_with_metadata()
+            .map_err(map_anthropic_assembly_error)?;
+        Ok(DecisionSelection {
+            action: action_from_provider_call(
+                ModelProvider::Anthropic,
+                &name,
+                &arguments,
+                &advertised_tools,
+            )?,
+            tool_call_id,
+        })
     }
 
     fn choose(
@@ -246,7 +258,7 @@ impl AnthropicDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         self.choose_with_streaming(
             goal,
             observations,
@@ -264,9 +276,15 @@ impl AnthropicDecisionSource {
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         if task_cancellation_requested(cancellation) {
-            return Ok(WorkspaceAction::Cancel);
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
+        if cancellation.is_none() {
+            return self.choose(goal, observations, project_guidance);
         }
         let streaming = ModelProvider::Anthropic
             .capabilities()
@@ -284,7 +302,7 @@ impl AnthropicDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         let remaining = self.core.consume_decision_budget()?;
         let request = build_anthropic_request_with_extensions(
             &self.core.model,
@@ -305,8 +323,8 @@ impl AnthropicDecisionSource {
             &workspace_headers,
             &request,
         )?;
-        parse_anthropic_response(&response, &advertised_tools)
+        parse_anthropic_response_with_metadata(&response, &advertised_tools)
     }
 }
 
-super::impl_hosted_bounded_decision_source!(AnthropicDecisionSource, choose_with_cancellation);
+super::impl_hosted_bounded_decision_source!(AnthropicDecisionSource);

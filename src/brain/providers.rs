@@ -2,19 +2,22 @@ use super::context::{
     compact_observations_for_model, ObservationCompactionReport, MAX_OBSERVATION_BYTES,
 };
 use super::limits::MAX_STREAMED_TOOL_ARGUMENT_BYTES;
+#[cfg(test)]
+use super::parse_responses_response;
 use super::{
     action_from_call, action_from_error, action_from_provider_call,
     build_anthropic_request_with_extensions, build_gemini_request_with_extensions,
     build_responses_request_with_extensions, consume_decision_budget, enable_responses_streaming,
     encode_model_request, gemini_generate_content_endpoint, hosted_model_agent,
-    parse_anthropic_response, parse_gemini_response, parse_responses_response, post_hosted,
-    post_hosted_sse_with_headers_cancellation, post_hosted_with_headers, post_profile_with_bearer,
-    post_responses_text_stream, tool_definitions, validate_endpoint, validate_model_name,
-    validate_model_name_for_provider, AdvertisedToolNames, ModelError, OllamaDecisionSource,
-    SYSTEM_INSTRUCTIONS,
+    parse_anthropic_response_with_metadata, parse_gemini_response_with_metadata,
+    parse_responses_response_with_metadata, post_hosted, post_hosted_sse_with_headers_cancellation,
+    post_hosted_with_headers, post_profile_with_bearer, post_responses_text_stream,
+    tool_definitions, validate_endpoint, validate_model_name, validate_model_name_for_provider,
+    AdvertisedToolNames, ModelError, OllamaDecisionSource, SYSTEM_INSTRUCTIONS,
 };
 use crate::contracts::goal_turn::{
-    task_cancellation_requested, BoundedDecisionSource, WorkspaceAction, WorkspaceObservation,
+    task_cancellation_requested, BoundedDecisionSource, DecisionSelection, WorkspaceAction,
+    WorkspaceObservation,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -738,6 +741,43 @@ impl BoundedDecisionSource for ModelDecisionSource {
             Err(error) => action_from_error(error),
         }
     }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        if task_cancellation_requested(cancellation) {
+            return DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            };
+        }
+        let selection = match self.model_observations(observations) {
+            Ok(Some(compacted)) => {
+                self.source
+                    .choose_action_with_metadata(goal, &compacted, guidance, cancellation)
+            }
+            Ok(None) => {
+                self.source
+                    .choose_action_with_metadata(goal, observations, guidance, cancellation)
+            }
+            Err(error) => DecisionSelection {
+                action: action_from_error(error),
+                tool_call_id: None,
+            },
+        };
+        if task_cancellation_requested(cancellation) {
+            DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            }
+        } else {
+            selection
+        }
+    }
 }
 
 /// State and common budget handling shared by hosted decision sources.
@@ -774,15 +814,15 @@ impl HostedSourceCore {
 }
 
 macro_rules! impl_hosted_bounded_decision_source {
-    ($source:ty $(, $cancellation_method:ident)? ) => {
+    ($source:ty) => {
         impl BoundedDecisionSource for $source {
             fn choose_action(
                 &mut self,
                 goal: &str,
                 observations: &[WorkspaceObservation],
             ) -> WorkspaceAction {
-                self.choose(goal, observations, None)
-                    .unwrap_or_else(action_from_error)
+                self.choose_action_with_metadata(goal, observations, None, None)
+                    .action
             }
 
             fn needs_root_project_guidance(&self) -> bool {
@@ -795,11 +835,10 @@ macro_rules! impl_hosted_bounded_decision_source {
                 observations: &[WorkspaceObservation],
                 guidance: Option<&str>,
             ) -> WorkspaceAction {
-                self.choose(goal, observations, guidance)
-                    .unwrap_or_else(action_from_error)
+                self.choose_action_with_metadata(goal, observations, guidance, None)
+                    .action
             }
 
-            $(
             fn choose_action_with_cancellation(
                 &mut self,
                 goal: &str,
@@ -807,10 +846,38 @@ macro_rules! impl_hosted_bounded_decision_source {
                 guidance: Option<&str>,
                 cancellation: Option<&AtomicBool>,
             ) -> WorkspaceAction {
-                self.$cancellation_method(goal, observations, guidance, cancellation)
-                    .unwrap_or_else(action_from_error)
+                self.choose_action_with_metadata(goal, observations, guidance, cancellation)
+                    .action
             }
-            )?
+
+            fn choose_action_with_metadata(
+                &mut self,
+                goal: &str,
+                observations: &[WorkspaceObservation],
+                guidance: Option<&str>,
+                cancellation: Option<&AtomicBool>,
+            ) -> DecisionSelection {
+                if task_cancellation_requested(cancellation) {
+                    return DecisionSelection {
+                        action: WorkspaceAction::Cancel,
+                        tool_call_id: None,
+                    };
+                }
+                let selection = self
+                    .choose_with_cancellation(goal, observations, guidance, cancellation)
+                    .unwrap_or_else(|error| DecisionSelection {
+                        action: action_from_error(error),
+                        tool_call_id: None,
+                    });
+                if task_cancellation_requested(cancellation) {
+                    DecisionSelection {
+                        action: WorkspaceAction::Cancel,
+                        tool_call_id: None,
+                    }
+                } else {
+                    selection
+                }
+            }
         }
     };
 }

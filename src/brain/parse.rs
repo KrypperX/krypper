@@ -11,6 +11,7 @@ use super::plan::*;
 use super::providers::*;
 use super::tool_set::AdvertisedToolNames;
 
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_model_response(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,
@@ -111,6 +112,7 @@ fn parse_ollama_tool_call_id(id: Option<&str>) -> Result<Option<ToolCallId>, Mod
     id.map(|id| validate_tool_call_id(id, None)).transpose()
 }
 
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_responses_response(
     response: &[u8],
     provider: ModelProvider,

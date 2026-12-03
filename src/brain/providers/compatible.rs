@@ -365,6 +365,7 @@ fn build_compatible_chat_request_with_retrieval_context_for(
     encode_model_request(&request)
 }
 
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_compatible_chat_response(
     response: &[u8],
     provider: ModelProvider,
@@ -382,12 +383,20 @@ pub(crate) fn parse_compatible_chat_response_with_metadata(
     parse_compatible_chat_response_for_with_metadata(response, Some(provider), advertised_tools)
 }
 
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_profile_compatible_chat_response(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<WorkspaceAction, ModelError> {
-    parse_compatible_chat_response_for_with_metadata(response, None, advertised_tools)
+    parse_profile_compatible_chat_response_with_metadata(response, advertised_tools)
         .map(|selection| selection.action)
+}
+
+pub(crate) fn parse_profile_compatible_chat_response_with_metadata(
+    response: &[u8],
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<DecisionSelection, ModelError> {
+    parse_compatible_chat_response_for_with_metadata(response, None, advertised_tools)
 }
 
 fn compatible_invalid_json(provider: Option<ModelProvider>) -> ModelError {
@@ -663,7 +672,7 @@ impl OpenAiCompatibleDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         self.last_token_usage = None;
         let remaining = self.core.consume_decision_budget()?;
         let request_context = CompatibleRequestContext {
@@ -715,13 +724,31 @@ impl OpenAiCompatibleDecisionSource {
         };
         self.last_token_usage = parse_model_token_usage(&response);
         match self.provider {
-            Some(provider) => parse_compatible_chat_response(
+            Some(provider) => parse_compatible_chat_response_with_metadata(
                 &response,
                 ModelProvider::OpenAiCompatible(provider),
                 &advertised_tools,
             ),
-            None => parse_profile_compatible_chat_response(&response, &advertised_tools),
+            None => {
+                parse_profile_compatible_chat_response_with_metadata(&response, &advertised_tools)
+            }
         }
+    }
+
+    fn choose_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<DecisionSelection, ModelError> {
+        if task_cancellation_requested(cancellation) {
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
+        self.choose(goal, observations, project_guidance)
     }
 }
 
