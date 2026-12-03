@@ -191,6 +191,23 @@ impl ProviderProfileSource {
 
 /// Narrow capability hooks the CLI needs beyond the shared bounded decision contract.
 pub(crate) trait ProviderDecisionSource: BoundedDecisionSource {
+    fn supports_text_deltas(&self) -> bool {
+        false
+    }
+
+    fn choose_action_with_text_deltas(
+        &mut self,
+        _goal: &str,
+        _observations: &[WorkspaceObservation],
+        _guidance: Option<&str>,
+        _cancellation: Option<&AtomicBool>,
+        _on_text: &mut dyn FnMut(String),
+    ) -> Result<DecisionSelection, ModelError> {
+        Err(ModelError::InvalidToolCall(
+            "provider adapter does not support text streaming",
+        ))
+    }
+
     fn set_repository_context(&mut self, _context: Value) -> Result<(), &'static str> {
         Err("--repository-context-json is supported by OpenAI-compatible providers")
     }
@@ -219,9 +236,45 @@ impl ProviderDecisionSource for OllamaDecisionSource {
 }
 
 impl ProviderDecisionSource for GeminiDecisionSource {}
-impl ProviderDecisionSource for ResponsesDecisionSource {}
+impl ProviderDecisionSource for ResponsesDecisionSource {
+    fn supports_text_deltas(&self) -> bool {
+        true
+    }
+
+    fn choose_action_with_text_deltas(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+        on_text: &mut dyn FnMut(String),
+    ) -> Result<DecisionSelection, ModelError> {
+        self.stream_validated_action(goal, observations, guidance, cancellation, |text| {
+            on_text(text);
+            Ok(())
+        })
+    }
+}
 
 impl ProviderDecisionSource for AnthropicDecisionSource {
+    fn supports_text_deltas(&self) -> bool {
+        true
+    }
+
+    fn choose_action_with_text_deltas(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+        on_text: &mut dyn FnMut(String),
+    ) -> Result<DecisionSelection, ModelError> {
+        self.stream_validated_action_with_text(goal, observations, guidance, cancellation, |text| {
+            on_text(text);
+            Ok(())
+        })
+    }
+
     fn set_anthropic_workspace_id(&mut self, workspace_id: &str) -> Result<(), &'static str> {
         self.set_workspace_id(workspace_id)
     }
@@ -624,6 +677,58 @@ impl ModelDecisionSource {
 
     pub(crate) fn adapter_id(&self) -> AdapterId {
         self.adapter_id
+    }
+
+    pub(crate) fn supports_text_deltas(&self) -> bool {
+        self.source.supports_text_deltas()
+    }
+
+    pub(crate) fn choose_action_with_text_deltas(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+        on_text: &mut dyn FnMut(String),
+    ) -> DecisionSelection {
+        if task_cancellation_requested(cancellation) {
+            return DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            };
+        }
+        let selection = match self.model_observations(observations) {
+            Ok(Some(compacted)) => self.source.choose_action_with_text_deltas(
+                goal,
+                &compacted,
+                guidance,
+                cancellation,
+                on_text,
+            ),
+            Ok(None) => self.source.choose_action_with_text_deltas(
+                goal,
+                observations,
+                guidance,
+                cancellation,
+                on_text,
+            ),
+            Err(error) => Err(error),
+        };
+        let selection = match selection {
+            Ok(selection) => selection,
+            Err(error) => DecisionSelection {
+                action: action_from_error(error),
+                tool_call_id: None,
+            },
+        };
+        if task_cancellation_requested(cancellation) {
+            DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            }
+        } else {
+            selection
+        }
     }
 
     pub(crate) fn set_observation_context_budget(

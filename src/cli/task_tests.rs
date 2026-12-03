@@ -1416,6 +1416,82 @@ fn task_help_documents_verified_mode_and_file_checks() {
 }
 
 #[test]
+fn task_help_documents_stream_text_jsonl_limits() {
+    let (code, output, error) = run(
+        &[OsString::from("--help")],
+        "",
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    );
+
+    assert_eq!(code, 0, "{error}");
+    assert!(output.contains("--stream-text-jsonl"));
+    assert!(output.contains("requires --json"));
+    assert!(output.contains("Responses or Anthropic Messages"));
+    assert!(output.contains("partial preview only; not saved or replayable"));
+}
+
+#[test]
+fn task_rejects_unsupported_text_stream_provider_before_local_request() {
+    use std::io::ErrorKind;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake Ollama endpoint");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let endpoint = listener.local_addr().expect("listener address");
+    let request_observed = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            match listener.accept() {
+                Ok((_stream, _)) => return true,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept fake provider request: {error}"),
+            }
+        }
+    });
+    let args = [
+        "--goal",
+        "Create the requested output",
+        "--max-actions",
+        "1",
+        "--model",
+        "fixture-model",
+        "--json",
+        "--stream-text-jsonl",
+    ]
+    .map(OsString::from);
+    let mut input = Cursor::new(Vec::<u8>::new());
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+
+    let code = run_task_with_endpoint(&args, &mut input, &mut output, &mut error, endpoint)
+        .expect("usage error is reported normally");
+
+    assert_eq!(code, 2);
+    assert!(String::from_utf8_lossy(&error)
+        .contains("selected provider does not support --stream-text-jsonl"));
+    assert!(!request_observed.join().expect("request probe completed"));
+}
+
+#[test]
+fn task_text_stream_preflight_rejects_verified_and_automatic_fallback_modes() {
+    assert_eq!(
+        super::stream_text_preflight_error(true, true, false, Some(true)),
+        Some("--stream-text-jsonl is not supported with --verified")
+    );
+    assert_eq!(
+        super::stream_text_preflight_error(true, false, true, Some(true)),
+        Some("--stream-text-jsonl is not supported with automatic fallback")
+    );
+}
+
+#[test]
 fn verified_cli_rejects_workspace_escape_and_duplicate_check_paths() {
     let fixture = TempWorkspace::new();
     for (files, expected) in [
@@ -1530,6 +1606,40 @@ fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
         assert!(error.starts_with("usage: krypper task "));
         assert!(error.ends_with(&format!("krypper task: error: {message}\n")));
     }
+}
+
+#[test]
+fn task_parser_accepts_stream_text_jsonl_with_json() {
+    let args = ["--json", "--stream-text-jsonl"].map(OsString::from);
+
+    let parsed = super::options::parse_task_arguments(&args);
+
+    assert!(parsed.is_ok());
+    let parsed = parsed.unwrap();
+    assert!(parsed.json);
+    assert!(parsed.stream_text_jsonl);
+}
+
+#[test]
+fn task_parser_rejects_stream_text_jsonl_without_json() {
+    let args = ["--stream-text-jsonl"].map(OsString::from);
+
+    let error = super::options::parse_task_arguments(&args)
+        .err()
+        .expect("text streaming needs JSON output");
+
+    assert_eq!(error, "--stream-text-jsonl requires --json");
+}
+
+#[test]
+fn task_parser_rejects_duplicate_stream_text_jsonl() {
+    let args = ["--json", "--stream-text-jsonl", "--stream-text-jsonl"].map(OsString::from);
+
+    let error = super::options::parse_task_arguments(&args)
+        .err()
+        .expect("text streaming option must be unique");
+
+    assert_eq!(error, "--stream-text-jsonl may be provided only once");
 }
 
 #[test]
