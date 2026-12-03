@@ -63,6 +63,19 @@ fn run(cwd: Option<&Path>, args: &[&str]) -> Output {
 }
 
 fn run_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
+    run_with_input_inner(cwd, args, input, false)
+}
+
+fn run_with_input_allowing_early_close(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
+    run_with_input_inner(cwd, args, input, true)
+}
+
+fn run_with_input_inner(
+    cwd: &Path,
+    args: &[&str],
+    input: &[u8],
+    allow_broken_pipe: bool,
+) -> Output {
     let mut command = command(Some(cwd), args);
     let mut child: Child = command
         .stdin(Stdio::piped())
@@ -70,12 +83,12 @@ fn run_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start Krypper");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(input)
-        .expect("write test input");
+    let write = child.stdin.take().expect("piped stdin").write_all(input);
+    match write {
+        Ok(()) => {}
+        Err(error) if allow_broken_pipe && error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("write test input to {args:?}: {error}"),
+    }
     child.wait_with_output().expect("wait for Krypper")
 }
 
@@ -3857,7 +3870,11 @@ fn task_history_reads_checkpoint_pages_without_resuming_effects() {
     fs::write(&changed_file, "updated by caller").unwrap();
 
     let read_page = |args: &[&str]| {
-        let output = run_with_input(&workspace, args, b"create must-not-exist.txt never\n");
+        let output = run_with_input_allowing_early_close(
+            &workspace,
+            args,
+            b"create must-not-exist.txt never\n",
+        );
         assert!(output.status.success(), "{}", stderr(&output));
         assert!(output.stderr.is_empty(), "{}", stderr(&output));
         let text = stdout(&output);
