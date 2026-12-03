@@ -65,6 +65,36 @@ impl GrantExpiry {
     }
 }
 
+/// Direct process authorization is one exact request selected by the trusted host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum DirectExecIntent {
+    ReadOnly(OfflineReadOnlyExecRequest),
+    BoundedWorkspace(krypper_sandbox::OfflineBoundedWorkspaceExecRequest),
+}
+
+impl DirectExecIntent {
+    pub(super) fn requirements(&self) -> ValidatedExecutionRequirements {
+        match self {
+            Self::ReadOnly(request) => request.requirements(),
+            Self::BoundedWorkspace(request) => request.requirements().clone(),
+        }
+    }
+
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::ReadOnly(request) => match request.network() {
+                NetworkRequirement::IsolatedLoopback => "isolated_loopback_read_only_exec_v1",
+                NetworkRequirement::RestrictedEgress => "managed_connect_read_only_exec_v1",
+                NetworkRequirement::DenyAll => "offline_read_only_exec_v1",
+                _ => "unsupported_read_only_exec_network",
+            },
+            Self::BoundedWorkspace(_) => {
+                krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ProcessGrant {
     pub(super) task_id: Uuid,
@@ -75,7 +105,7 @@ pub(super) struct ProcessGrant {
     pub(super) exact_filter: Option<String>,
     pub(super) expiry: Option<GrantExpiry>,
     pub(super) policy: Arc<OfflineCargoPolicy>,
-    pub(super) read_only_exec: Option<OfflineReadOnlyExecRequest>,
+    pub(super) direct_exec: Option<DirectExecIntent>,
     pub(super) consumed: bool,
     pub(super) approved_digest: Option<[u8; 32]>,
 }
@@ -166,7 +196,7 @@ pub(super) fn start_if_authorized<T, E>(
         || current.scope != expected.scope
         || current.exact_filter != expected.exact_filter
         || current.expiry != expected.expiry
-        || current.read_only_exec != expected.read_only_exec
+        || current.direct_exec != expected.direct_exec
         || current.approved_digest != expected.approved_digest
         || current.consumed
         || current.expired()
@@ -217,21 +247,11 @@ impl ProcessIntent {
     ) -> Self {
         Self {
             version: PROCESS_INTENT_VERSION,
-            operation: match grant
-                .read_only_exec
+            operation: grant
+                .direct_exec
                 .as_ref()
-                .map(OfflineReadOnlyExecRequest::network)
-            {
-                Some(NetworkRequirement::IsolatedLoopback) => {
-                    "isolated_loopback_read_only_exec_v1".to_owned()
-                }
-                Some(NetworkRequirement::RestrictedEgress) => {
-                    "managed_connect_read_only_exec_v1".to_owned()
-                }
-                Some(NetworkRequirement::DenyAll) => "offline_read_only_exec_v1".to_owned(),
-                Some(_) => "unsupported_read_only_exec_network".to_owned(),
-                None => "offline_cargo_test".to_owned(),
-            },
+                .map_or("offline_cargo_test", DirectExecIntent::operation)
+                .to_owned(),
             task_id: grant.task_id,
             session_id,
             grant_id: grant.grant_id,
@@ -1028,7 +1048,7 @@ mod tests {
             exact_filter: None,
             expiry: Some(GrantExpiry::from_lifetime(Duration::from_secs(60)).unwrap()),
             policy,
-            read_only_exec: Some(request),
+            direct_exec: Some(super::DirectExecIntent::ReadOnly(request)),
             consumed: false,
             approved_digest: None,
         };
@@ -1131,7 +1151,7 @@ mod tests {
             exact_filter: filter.map(str::to_owned),
             expiry,
             policy: policy(),
-            read_only_exec: None,
+            direct_exec: None,
             consumed: false,
             approved_digest: None,
         };

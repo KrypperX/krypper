@@ -923,6 +923,33 @@ impl OfflineReadOnlyExecRequest {
     }
 }
 
+/// An exact, offline argv request for the disposable workspace profile. Unlike the read-only
+/// request type, this requires a separately selected mode and a matching one-shot approval.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfflineBoundedWorkspaceExecRequest(ValidatedExecutionRequirements);
+
+impl OfflineBoundedWorkspaceExecRequest {
+    /// Specify the closed executable, bounded argv and workspace-relative working directory.
+    /// No caller-supplied mount, network, resource limits or filesystem settings are accepted.
+    pub fn new(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            executable,
+            arguments,
+            working_directory,
+        )
+        .map(Self)
+    }
+
+    /// Immutable, host-defined requirements for this exact request.
+    pub fn requirements(&self) -> &ValidatedExecutionRequirements {
+        &self.0
+    }
+}
+
 fn validated_read_only_requirements(
     network: NetworkRequirement,
     executable: SandboxExecutable,

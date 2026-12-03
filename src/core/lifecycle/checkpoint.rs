@@ -258,6 +258,7 @@ impl From<CheckpointTurnOutcome> for TurnOutcome {
 enum CheckpointActivityAction {
     OfflineCargoTest,
     OfflineReadOnlyExec,
+    OfflineBoundedWorkspaceExec,
     FullAccessHostProcess,
     ReadFile,
     ReadRange,
@@ -275,6 +276,7 @@ impl From<TurnActivityAction> for CheckpointActivityAction {
         match action {
             TurnActivityAction::OfflineCargoTest => Self::OfflineCargoTest,
             TurnActivityAction::OfflineReadOnlyExec => Self::OfflineReadOnlyExec,
+            TurnActivityAction::OfflineBoundedWorkspaceExec => Self::OfflineBoundedWorkspaceExec,
             TurnActivityAction::FullAccessHostProcess => Self::FullAccessHostProcess,
             TurnActivityAction::ReadFile => Self::ReadFile,
             TurnActivityAction::ReadRange => Self::ReadRange,
@@ -294,6 +296,9 @@ impl From<CheckpointActivityAction> for TurnActivityAction {
         match action {
             CheckpointActivityAction::OfflineCargoTest => Self::OfflineCargoTest,
             CheckpointActivityAction::OfflineReadOnlyExec => Self::OfflineReadOnlyExec,
+            CheckpointActivityAction::OfflineBoundedWorkspaceExec => {
+                Self::OfflineBoundedWorkspaceExec
+            }
             CheckpointActivityAction::FullAccessHostProcess => Self::FullAccessHostProcess,
             CheckpointActivityAction::ReadFile => Self::ReadFile,
             CheckpointActivityAction::ReadRange => Self::ReadRange,

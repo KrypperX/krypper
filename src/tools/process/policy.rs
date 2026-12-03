@@ -265,9 +265,15 @@ impl OfflineCargoPolicy {
         &self,
         request: &OfflineReadOnlyExecRequest,
     ) -> Result<ProcessPolicyFacts, &'static str> {
-        let requirements = request.requirements();
+        self.authorization_facts_for_direct_exec(request.requirements())
+    }
+
+    pub(crate) fn authorization_facts_for_direct_exec(
+        &self,
+        requirements: ValidatedExecutionRequirements,
+    ) -> Result<ProcessPolicyFacts, &'static str> {
         let workspace_cwd =
-            krypper_sandbox::runner_contract::workspace_cwd_path(request.working_directory())
+            krypper_sandbox::runner_contract::workspace_cwd_path(requirements.working_directory())
                 .ok_or("process working directory is invalid")?;
         let environment = krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
             .iter()
@@ -293,7 +299,9 @@ impl OfflineCargoPolicy {
         let profile_limits = self.profile.limits();
         let profile_limits = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
             requirements.profile_id(),
-        ) {
+        ) || requirements.workspace()
+            == krypper_sandbox::WorkspaceRequirement::BoundedCopyV1
+        {
             requirements.profile_limits()
         } else {
             profile_limits

@@ -5,8 +5,8 @@
 
 use super::errors::{TaskSessionWorkspaceError, WorkspaceReadError};
 use super::process_authorization::{
-    launch_command_matches_intent, start_if_authorized, GrantExpiry, GrantMode, GrantScope,
-    ProcessGrant, ProcessGrantState, ProcessIntent, ProcessStartError,
+    launch_command_matches_intent, start_if_authorized, DirectExecIntent, GrantExpiry, GrantMode,
+    GrantScope, ProcessGrant, ProcessGrantState, ProcessIntent, ProcessStartError,
 };
 use crate::core::task::{
     Task, TaskActivityEvent, TaskHistoryEvent, TaskState, TransitionError, TurnActivitySummary,
@@ -62,7 +62,7 @@ struct ProcessGrantSpec {
     scope: GrantScope,
     exact_filter: Option<String>,
     expiry: Option<GrantExpiry>,
-    read_only_exec: Option<crate::tools::process::OfflineReadOnlyExecRequest>,
+    direct_exec: Option<DirectExecIntent>,
     source_grant_id: Option<Uuid>,
 }
 
@@ -534,7 +534,7 @@ impl TaskSession {
                 scope: GrantScope::Session,
                 exact_filter: None,
                 expiry: None,
-                read_only_exec: None,
+                direct_exec: None,
                 source_grant_id: None,
             },
         )
@@ -558,7 +558,7 @@ impl TaskSession {
                 scope: GrantScope::ExactFilter,
                 exact_filter: exact_filter.map(str::to_owned),
                 expiry: Some(expiry),
-                read_only_exec: None,
+                direct_exec: None,
                 source_grant_id: None,
             },
         )
@@ -582,7 +582,7 @@ impl TaskSession {
                 scope: GrantScope::ExactFilter,
                 exact_filter: exact_filter.map(str::to_owned),
                 expiry: Some(expiry),
-                read_only_exec: None,
+                direct_exec: None,
                 source_grant_id: None,
             },
         )
@@ -606,7 +606,7 @@ impl TaskSession {
                 scope: GrantScope::ExactIntent,
                 exact_filter: None,
                 expiry: Some(expiry),
-                read_only_exec: Some(request),
+                direct_exec: Some(DirectExecIntent::ReadOnly(request)),
                 source_grant_id: None,
             },
         )
@@ -618,6 +618,57 @@ impl TaskSession {
         &self,
         task_id: Uuid,
         request: crate::tools::process::OfflineReadOnlyExecRequest,
+        lifetime: Duration,
+    ) -> Result<(), &'static str> {
+        self.authorize_direct_exec_once_from_current_policy(
+            task_id,
+            DirectExecIntent::ReadOnly(request),
+            lifetime,
+        )
+    }
+
+    /// Bind one explicitly approved disposable workspace action to a trusted host policy.
+    pub fn authorize_offline_bounded_workspace_exec_once(
+        &self,
+        task_id: Uuid,
+        policy: crate::OfflineCargoPolicy,
+        request: crate::OfflineBoundedWorkspaceExecRequest,
+        lifetime: Duration,
+    ) -> Result<(), &'static str> {
+        let expiry = GrantExpiry::from_lifetime(lifetime)?;
+        self.install_process_grant(
+            task_id,
+            Arc::new(policy),
+            ProcessGrantSpec {
+                mode: GrantMode::OneShot,
+                scope: GrantScope::ExactIntent,
+                exact_filter: None,
+                expiry: Some(expiry),
+                direct_exec: Some(DirectExecIntent::BoundedWorkspace(request)),
+                source_grant_id: None,
+            },
+        )
+    }
+
+    /// After explicit approval, bind one specific temporary-workspace action to the task's
+    /// pinned policy and workspace revision. A read-only approval never selects this mode.
+    pub fn authorize_offline_bounded_workspace_exec_once_from_current_policy(
+        &self,
+        task_id: Uuid,
+        request: crate::OfflineBoundedWorkspaceExecRequest,
+        lifetime: Duration,
+    ) -> Result<(), &'static str> {
+        self.authorize_direct_exec_once_from_current_policy(
+            task_id,
+            DirectExecIntent::BoundedWorkspace(request),
+            lifetime,
+        )
+    }
+
+    fn authorize_direct_exec_once_from_current_policy(
+        &self,
+        task_id: Uuid,
+        request: DirectExecIntent,
         lifetime: Duration,
     ) -> Result<(), &'static str> {
         let expiry = GrantExpiry::from_lifetime(lifetime)?;
@@ -657,7 +708,7 @@ impl TaskSession {
                 scope: GrantScope::ExactIntent,
                 exact_filter: None,
                 expiry: Some(expiry),
-                read_only_exec: Some(request),
+                direct_exec: Some(request),
                 source_grant_id: Some(source_grant_id),
             },
         )
@@ -735,7 +786,7 @@ impl TaskSession {
             return Ok(crate::ProcessResult::denied(test_filter));
         };
         if grant.task_id != task_id
-            || grant.read_only_exec.is_some()
+            || grant.direct_exec.is_some()
             || !grant.allows_filter(test_filter)
             || grant.expired()
             || grant.consumed
@@ -842,6 +893,40 @@ impl TaskSession {
         request: &crate::tools::process::OfflineReadOnlyExecRequest,
         observer: &mut dyn crate::ProcessOutputObserver,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
+        self.run_direct_sandbox_exec(
+            task_id,
+            turn_id,
+            DirectExecIntent::ReadOnly(request.clone()),
+            observer,
+        )
+    }
+
+    /// Run one exactly approved offline action in a disposable workspace only.
+    pub fn run_offline_bounded_workspace_exec(
+        &self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        request: &crate::OfflineBoundedWorkspaceExecRequest,
+    ) -> Result<crate::ProcessResult, WorkspaceReadError> {
+        self.run_direct_sandbox_exec(
+            task_id,
+            turn_id,
+            DirectExecIntent::BoundedWorkspace(request.clone()),
+            &mut crate::tools::process::discard_process_output,
+        )
+    }
+
+    fn run_direct_sandbox_exec(
+        &self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        request: DirectExecIntent,
+        observer: &mut dyn crate::ProcessOutputObserver,
+    ) -> Result<crate::ProcessResult, WorkspaceReadError> {
+        let requirements = request.requirements();
+        let profile = crate::contracts::process_execution::direct_exec_profile(&requirements);
+        let denied =
+            || crate::ProcessResult::empty_for_profile(crate::ProcessOutcome::Denied, profile);
         let task = self.running_workspace_task(task_id, turn_id)?;
         let state = self
             .process_grants
@@ -849,9 +934,7 @@ impl TaskSession {
             .ok()
             .and_then(|grants| grants.get(&task_id).cloned());
         let Some(state) = state else {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         };
         let grant = state.lock().ok().and_then(|state| {
             state
@@ -861,21 +944,17 @@ impl TaskSession {
                 .cloned()
         });
         let Some(grant) = grant else {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         };
         if grant.task_id != task_id
             || grant.scope != GrantScope::ExactIntent
-            || grant.read_only_exec.as_ref() != Some(request)
+            || grant.direct_exec.as_ref() != Some(&request)
             || grant.exact_filter.is_some()
             || grant.expired()
             || grant.consumed
             || grant.epoch == 0
         {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         }
         let root = task
             .workspace_root
@@ -884,9 +963,7 @@ impl TaskSession {
                 message: error.message().to_owned(),
             })?;
         if !workspace_revision_fence_is_registered_for_root(&task.workspace_revision, root) {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         }
         let (revision_guard, revision) =
             task.workspace_revision
@@ -897,19 +974,13 @@ impl TaskSession {
         let _revision_guard = revision_guard;
         let intent = process_intent(&grant, self.id, None, root, revision);
         let Ok(intent) = intent else {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         };
         let Ok(expected_digest) = intent.digest() else {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         };
         if grant.approved_digest != Some(expected_digest) {
-            return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                request.network(),
-            ));
+            return Ok(denied());
         }
         #[cfg(test)]
         if self.test_process_results.borrow().contains_key(&task_id) {
@@ -926,27 +997,19 @@ impl TaskSession {
                 )
             });
             if !authorized {
-                return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                    request.network(),
-                ));
+                return Ok(denied());
             }
             let mut process_results = self.test_process_results.borrow_mut();
             let Some(results) = process_results.get_mut(&task_id) else {
-                return Ok(crate::ProcessResult::denied_read_only_exec_for_network(
-                    request.network(),
-                ));
+                return Ok(denied());
             };
             self.test_process_filters
                 .borrow_mut()
                 .entry(task_id)
                 .or_default()
                 .push(None);
-            let mut result = results.pop_front().unwrap_or_else(|| {
-                crate::ProcessResult::denied_read_only_exec_for_network(request.network())
-            });
-            result.profile = crate::contracts::process_execution::read_only_profile_for_network(
-                request.network(),
-            );
+            let mut result = results.pop_front().unwrap_or_else(denied);
+            result.profile = profile;
             return Ok(result);
         }
         let spawn_gate = process_spawn_gate(ProcessSpawnGateContext {
@@ -959,10 +1022,10 @@ impl TaskSession {
             session_id: self.id,
             test_filter: None,
         });
-        Ok(crate::tools::process::run_read_only_exec_observed(
+        Ok(crate::tools::process::run_sandbox_direct_exec_observed(
             root,
             &grant.policy,
-            request,
+            requirements,
             spawn_gate,
             observer,
         ))
@@ -1077,10 +1140,13 @@ fn process_intent(
     let identity = root
         .identity()
         .map_err(|_| "workspace identity is unavailable")?;
-    let facts = match grant.read_only_exec.as_ref() {
-        Some(request) => grant
+    let facts = match grant.direct_exec.as_ref() {
+        Some(DirectExecIntent::ReadOnly(request)) => grant
             .policy
             .authorization_facts_for_read_only_exec(request)?,
+        Some(DirectExecIntent::BoundedWorkspace(request)) => grant
+            .policy
+            .authorization_facts_for_direct_exec(request.requirements().clone())?,
         None => grant.policy.authorization_facts()?,
     };
     Ok(ProcessIntent::for_grant(
@@ -1148,9 +1214,9 @@ fn process_spawn_gate(context: ProcessSpawnGateContext) -> SpawnAuthorizationGat
         let Some(active) = state.current.as_ref() else {
             return Err(SpawnGateError::Denied);
         };
-        let active_scope_matches = if expected.read_only_exec.is_some() {
+        let active_scope_matches = if expected.direct_exec.is_some() {
             active.scope == GrantScope::ExactIntent
-                && active.read_only_exec == expected.read_only_exec
+                && active.direct_exec == expected.direct_exec
                 && test_filter.is_none()
         } else {
             active.allows_filter(test_filter.as_deref())
@@ -1161,7 +1227,7 @@ fn process_spawn_gate(context: ProcessSpawnGateContext) -> SpawnAuthorizationGat
             || active.mode != expected.mode
             || active.scope != expected.scope
             || active.exact_filter != expected.exact_filter
-            || active.read_only_exec != expected.read_only_exec
+            || active.direct_exec != expected.direct_exec
             || active.expiry != expected.expiry
             || !active_scope_matches
             || active.expired()

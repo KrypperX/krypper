@@ -32,6 +32,9 @@ fn process_result_summary(result: &crate::ProcessResult) -> String {
         crate::contracts::process_execution::ProcessExecutionProfile::RestrictedEgressReadOnlyExecV1 => {
             format!("managed CONNECT read-only process {:?}", result.outcome)
         }
+        crate::contracts::process_execution::ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1 => {
+            format!("offline temporary-workspace process {:?}", result.outcome)
+        }
         crate::contracts::process_execution::ProcessExecutionProfile::FullAccessHostProcessV1 => {
             format!("Full Access host process {:?}", result.outcome)
         }
@@ -781,6 +784,72 @@ mod offline_read_only_exec_approval_tests {
                 action: "offline_read_only_exec"
             })
         ));
+    }
+
+    #[test]
+    fn bounded_workspace_requires_its_own_prompt_even_in_risk_based_mode() {
+        let workspace = crate::test_support::TempDir::with_prefix("harness-bounded-workspace-");
+        let toolchain = crate::test_support::TempDir::with_prefix("harness-bounded-toolchain-");
+        let (mut session, task_id, turn_id) = running_turn(workspace.path());
+        let policy = policy(toolchain.path());
+        let request = crate::OfflineBoundedWorkspaceExecRequest::new(
+            SandboxExecutable::Rustc,
+            vec!["--version".into()],
+            ".",
+        )
+        .unwrap();
+        let action = WorkspaceAction::OfflineBoundedWorkspaceExec {
+            request: request.clone(),
+        };
+        let mut no_prompt =
+            ActionPermissionGate::with_offline_policy(PermissionMode::RiskBased, &policy, None);
+        assert!(matches!(
+            no_prompt.authorize_for_dispatch(&session, task_id, turn_id, &action, None),
+            Err(GoalTurnError::PermissionPromptUnavailable {
+                action: "offline_bounded_workspace_exec"
+            })
+        ));
+        session.queue_offline_cargo_results_for_test(
+            task_id,
+            [crate::ProcessResult::empty(crate::ProcessOutcome::Exited(
+                0,
+            ))],
+        );
+        assert_eq!(
+            session
+                .run_offline_bounded_workspace_exec(task_id, turn_id, &request)
+                .unwrap()
+                .outcome,
+            crate::ProcessOutcome::Denied
+        );
+        let mut prompt = |task, turn, candidate: &WorkspaceAction| {
+            assert_eq!(task, task_id);
+            assert_eq!(turn, turn_id);
+            assert_eq!(candidate, &action);
+            Ok(true)
+        };
+        let mut gate = ActionPermissionGate::with_offline_policy(
+            PermissionMode::RiskBased,
+            &policy,
+            Some(&mut prompt),
+        );
+        gate.authorize_for_dispatch(&session, task_id, turn_id, &action, None)
+            .unwrap();
+        let result = session
+            .run_offline_bounded_workspace_exec(task_id, turn_id, &request)
+            .unwrap();
+        assert!(result.succeeded());
+        assert_eq!(
+            result.profile,
+            crate::ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1
+        );
+        assert_eq!(
+            session
+                .run_offline_bounded_workspace_exec(task_id, turn_id, &request)
+                .unwrap()
+                .outcome,
+            crate::ProcessOutcome::Denied
+        );
     }
 
     #[test]

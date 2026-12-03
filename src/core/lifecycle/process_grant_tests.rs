@@ -131,6 +131,109 @@ fn output_observer_entry_points_preserve_grant_authority_and_session_history() {
 }
 
 #[test]
+fn bounded_workspace_grant_does_not_authorize_read_only_or_fixed_cargo() {
+    let workspace = TempDir::with_prefix("bounded-workspace-exec-grant-");
+    let (_runtime, policy) = policy_fixture();
+    let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
+    let task_id = session.create_task("bounded workspace grant").id();
+    let turn_id = running_turn(&mut session, task_id);
+    session
+        .authorize_offline_cargo_tests(task_id, policy)
+        .unwrap();
+    let bounded = crate::OfflineBoundedWorkspaceExecRequest::new(
+        crate::SandboxExecutable::Cargo,
+        vec!["check".into()],
+        "nested/project",
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .run_offline_bounded_workspace_exec(task_id, turn_id, &bounded)
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied,
+        "legacy Cargo approval cannot authorize a writeable-copy mode"
+    );
+    session
+        .authorize_offline_bounded_workspace_exec_once_from_current_policy(
+            task_id,
+            bounded.clone(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+
+    let read_only = crate::OfflineReadOnlyExecRequest::new(
+        crate::SandboxExecutable::Cargo,
+        vec!["check".into()],
+        "nested/project",
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .run_offline_read_only_exec(task_id, turn_id, &read_only)
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied
+    );
+    assert_eq!(
+        session
+            .run_offline_cargo_tests(task_id, turn_id, None)
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied
+    );
+    {
+        let grants = session.process_grants.lock().unwrap();
+        let state = grants.get(&task_id).unwrap().lock().unwrap();
+        let grant = state.current.as_ref().unwrap();
+        assert_eq!(grant.mode, GrantMode::OneShot);
+        assert_eq!(grant.scope, GrantScope::ExactIntent);
+        assert_eq!(
+            grant.direct_exec,
+            Some(DirectExecIntent::BoundedWorkspace(bounded.clone()))
+        );
+        assert!(grant.approved_digest.is_some());
+        assert!(!grant.consumed);
+    }
+    session.queue_offline_cargo_results_for_test(
+        task_id,
+        [crate::ProcessResult::empty(crate::ProcessOutcome::Exited(
+            0,
+        ))],
+    );
+    let changed = crate::OfflineBoundedWorkspaceExecRequest::new(
+        crate::SandboxExecutable::Cargo,
+        vec!["test".into()],
+        "nested/project",
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .run_offline_bounded_workspace_exec(task_id, turn_id, &changed)
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied,
+        "a changed argv cannot consume or use the exact approval"
+    );
+    let result = session
+        .run_offline_bounded_workspace_exec(task_id, turn_id, &bounded)
+        .unwrap();
+    assert!(result.succeeded());
+    assert_eq!(
+        result.profile,
+        crate::ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1
+    );
+    assert_eq!(
+        session
+            .run_offline_bounded_workspace_exec(task_id, turn_id, &bounded)
+            .unwrap()
+            .outcome,
+        crate::ProcessOutcome::Denied,
+        "approval cannot be replayed"
+    );
+}
+
+#[test]
 fn approved_read_only_exec_is_bound_to_one_request_and_consumed_once() {
     let workspace = TempDir::with_prefix("read-only-exec-grant-workspace-");
     let (_runtime, policy) = policy_fixture();

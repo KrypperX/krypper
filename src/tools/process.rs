@@ -32,9 +32,11 @@ pub use self::policy::{OfflineCargoPolicy, OfflineCargoPolicyError};
 pub use self::result::ProcessResult;
 #[allow(dead_code, unused_imports)]
 pub(crate) use self::supervisor::{
-    run, run_observed, run_read_only_exec, run_read_only_exec_observed,
+    run, run_observed, run_sandbox_direct_exec, run_sandbox_direct_exec_observed,
 };
-pub use krypper_sandbox::{OfflineReadOnlyExecRequest, SandboxExecutable};
+pub use krypper_sandbox::{
+    OfflineBoundedWorkspaceExecRequest, OfflineReadOnlyExecRequest, SandboxExecutable,
+};
 
 pub(crate) fn discard_process_output(
     _run_id: uuid::Uuid,

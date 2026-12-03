@@ -221,6 +221,8 @@ pub enum TurnActivityAction {
     OfflineCargoTest,
     /// A bounded direct-argv offline/read-only process profile failed.
     OfflineReadOnlyExec,
+    /// An offline process using a disposable workspace copy.
+    OfflineBoundedWorkspaceExec,
     /// A direct host process requested under Full Access.
     FullAccessHostProcess,
     /// A workspace file read failed.
