@@ -1,6 +1,6 @@
 //! Deserialization types for Ollama chat responses.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 #[derive(Deserialize)]
@@ -28,7 +28,16 @@ pub(crate) enum OllamaMessageRole {
 
 #[derive(Deserialize)]
 pub(crate) struct OllamaToolCall {
+    #[serde(default, deserialize_with = "deserialize_present_tool_call_id")]
+    pub(super) id: Option<String>,
     pub(super) function: OllamaFunctionCall,
+}
+
+fn deserialize_present_tool_call_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]

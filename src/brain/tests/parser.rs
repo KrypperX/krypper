@@ -96,6 +96,62 @@ fn parser_maps_only_one_supported_tool_call() {
 }
 
 #[test]
+fn ollama_parser_preserves_only_valid_provider_tool_call_ids() {
+    let advertised_tools = all_advertised_tools();
+    let response = |id: Option<Value>| {
+        let mut call = json!({
+            "function": {"name":"complete_task", "arguments":{"result":"done"}}
+        });
+        if let Some(id) = id {
+            call["id"] = id;
+        }
+        json!({"message":{"role":"assistant", "tool_calls":[call]}}).to_string()
+    };
+
+    let selected = crate::brain::parse::parse_model_response_with_metadata(
+        response(Some(json!("call_A-09.:_"))).as_bytes(),
+        &advertised_tools,
+    )
+    .expect("parse valid call ID");
+    assert_eq!(
+        selected.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("call_A-09.:_")
+    );
+    assert_eq!(
+        selected.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+
+    let selected = crate::brain::parse::parse_model_response_with_metadata(
+        response(None).as_bytes(),
+        &advertised_tools,
+    )
+    .expect("missing call ID remains valid");
+    assert!(selected.tool_call_id.is_none());
+
+    for invalid_id in [
+        json!(""),
+        json!("a".repeat(257)),
+        json!("call/id"),
+        json!("call id"),
+        json!("é"),
+        Value::Null,
+        json!(17),
+    ] {
+        assert!(
+            crate::brain::parse::parse_model_response_with_metadata(
+                response(Some(invalid_id.clone())).as_bytes(),
+                &advertised_tools,
+            )
+            .is_err(),
+            "accepted invalid ID {invalid_id:?}"
+        );
+    }
+}
+
+#[test]
 fn parser_rejects_tool_calls_without_an_assistant_role() {
     assert!(parse_model_response(
         br#"{"message":{"tool_calls":[{"function":{"name":"create_file","arguments":{"path":"unsafe.txt","contents":"must not write"}}}]}}"#

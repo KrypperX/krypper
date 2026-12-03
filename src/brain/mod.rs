@@ -79,7 +79,9 @@ pub(crate) use limits::MAX_MODEL_REQUEST_BYTES;
 #[cfg(test)]
 pub(crate) use parse::parse_model_response;
 #[cfg(test)]
-use providers::parse_compatible_chat_response;
+pub(crate) use providers::{
+    parse_compatible_chat_response, parse_compatible_chat_response_with_metadata,
+};
 #[cfg(test)]
 pub(crate) use request::{build_chat_request, build_plan_request_with_project_guidance};
 #[cfg(test)]

@@ -19,9 +19,11 @@ pub mod streaming;
 pub mod task_lifecycle;
 pub(crate) mod tools;
 
+pub use contracts::goal_turn::DecisionSelection;
 pub use contracts::process_execution::{
     ProcessExecutionProfile, ProcessOutcome, ProcessResource, ProcessResult,
 };
+pub use contracts::tool_call_id::{ToolCallId, ToolCallIdError};
 pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub use tools::process::{
     OfflineCargoPolicy, OfflineCargoPolicyError, OfflineReadOnlyExecRequest, SandboxExecutable,

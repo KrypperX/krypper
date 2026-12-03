@@ -208,6 +208,61 @@ fn anthropic_workspace_id_rejects_empty_oversized_and_unsafe_values() {
 }
 
 #[test]
+fn anthropic_messages_parser_preserves_optional_validated_tool_use_ids() {
+    let response = |id: Option<Value>| {
+        let mut call = anthropic_tool_use("complete_task", json!({"result":"done"}));
+        match id {
+            Some(id) => call["id"] = id,
+            None => {
+                call.as_object_mut().unwrap().remove("id");
+            }
+        }
+        json!({"stop_reason":"tool_use", "content":[call]}).to_string()
+    };
+
+    let selected = crate::brain::parse_anthropic::parse_anthropic_response_with_metadata(
+        response(Some(json!("toolu_A-09.:_"))).as_bytes(),
+        &all_advertised_tools(),
+    )
+    .expect("parse valid Anthropic tool-use ID");
+    assert_eq!(
+        selected.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("toolu_A-09.:_")
+    );
+    assert_eq!(
+        selected.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+
+    let selected = crate::brain::parse_anthropic::parse_anthropic_response_with_metadata(
+        response(None).as_bytes(),
+        &all_advertised_tools(),
+    )
+    .expect("missing Anthropic ID remains valid");
+    assert!(selected.tool_call_id.is_none());
+
+    for invalid_id in [
+        json!(""),
+        json!("a".repeat(257)),
+        json!("toolu/id"),
+        json!("é"),
+        Value::Null,
+        json!(17),
+    ] {
+        assert!(
+            crate::brain::parse_anthropic::parse_anthropic_response_with_metadata(
+                response(Some(invalid_id.clone())).as_bytes(),
+                &all_advertised_tools(),
+            )
+            .is_err(),
+            "accepted invalid Anthropic tool-use ID {invalid_id:?}"
+        );
+    }
+}
+
+#[test]
 fn anthropic_messages_parser_rejects_malformed_unsupported_and_multiple_calls() {
     let one_call = anthropic_tool_use("complete_task", json!({"result":"done"}));
     let invalid_responses = [

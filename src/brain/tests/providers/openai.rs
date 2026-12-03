@@ -112,3 +112,58 @@ fn openai_responses_parser_rejects_malformed_unsupported_and_multiple_calls() {
         .is_err());
     }
 }
+
+#[test]
+fn openai_responses_parser_preserves_optional_validated_call_ids() {
+    let response = |call_id: Option<Value>| {
+        let mut call = openai_function_call("complete_task", json!({"result":"done"}));
+        if let Some(call_id) = call_id {
+            call["call_id"] = call_id;
+        }
+        json!({"status":"completed", "output":[call]}).to_string()
+    };
+
+    let selected = crate::brain::parse::parse_responses_response_with_metadata(
+        response(Some(json!("call_A-09.:_"))).as_bytes(),
+        ModelProvider::OpenAi,
+        &all_advertised_tools(),
+    )
+    .expect("parse valid Responses call ID");
+    assert_eq!(
+        selected.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("call_A-09.:_")
+    );
+    assert_eq!(
+        selected.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+
+    let selected = crate::brain::parse::parse_responses_response_with_metadata(
+        response(None).as_bytes(),
+        ModelProvider::OpenAi,
+        &all_advertised_tools(),
+    )
+    .expect("missing Responses call ID remains valid");
+    assert!(selected.tool_call_id.is_none());
+
+    for invalid_id in [
+        json!(""),
+        json!("a".repeat(257)),
+        json!("call/id"),
+        json!("é"),
+        Value::Null,
+        json!(17),
+    ] {
+        assert!(
+            crate::brain::parse::parse_responses_response_with_metadata(
+                response(Some(invalid_id.clone())).as_bytes(),
+                ModelProvider::OpenAi,
+                &all_advertised_tools(),
+            )
+            .is_err(),
+            "accepted invalid Responses call ID {invalid_id:?}"
+        );
+    }
+}

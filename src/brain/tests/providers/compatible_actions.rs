@@ -173,6 +173,63 @@ fn deepseek_and_zai_parsers_accept_object_and_json_text_arguments() {
 }
 
 #[test]
+fn compatible_chat_parser_preserves_optional_validated_call_ids() {
+    let response = |id: Option<Value>| {
+        let mut call = compatible_chat_function_call("complete_task", json!({"result":"done"}));
+        if let Some(id) = id {
+            call["id"] = id;
+        } else {
+            call.as_object_mut().unwrap().remove("id");
+        }
+        compatible_chat_response(vec![call])
+    };
+
+    let selected = parse_compatible_chat_response_with_metadata(
+        response(Some(json!("compatible_A-09.:_"))).as_bytes(),
+        ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Cloudflare),
+        &all_advertised_tools(),
+    )
+    .expect("parse valid compatible-chat call ID");
+    assert_eq!(
+        selected.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("compatible_A-09.:_")
+    );
+    assert_eq!(
+        selected.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+
+    let selected = parse_compatible_chat_response_with_metadata(
+        response(None).as_bytes(),
+        ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Cloudflare),
+        &all_advertised_tools(),
+    )
+    .expect("missing compatible-chat ID remains valid");
+    assert!(selected.tool_call_id.is_none());
+
+    for invalid_id in [
+        json!(""),
+        json!("a".repeat(257)),
+        json!("compat/id"),
+        json!("é"),
+        Value::Null,
+        json!(17),
+    ] {
+        assert!(
+            parse_compatible_chat_response_with_metadata(
+                response(Some(invalid_id.clone())).as_bytes(),
+                ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Cloudflare),
+                &all_advertised_tools(),
+            )
+            .is_err(),
+            "accepted invalid compatible-chat ID {invalid_id:?}"
+        );
+    }
+}
+
+#[test]
 fn compatible_chat_parser_rejects_missing_malformed_unsupported_and_multiple_calls() {
     let one_call = compatible_chat_function_call("complete_task", json!({"result":"done"}));
     let invalid_responses = [

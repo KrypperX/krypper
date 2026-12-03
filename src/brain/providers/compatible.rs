@@ -1,6 +1,7 @@
 use super::super::context::build_task_prompt_with_repository_context_json;
 use super::*;
 use crate::brain::AdvertisedToolNames;
+use crate::contracts::goal_turn::DecisionSelection;
 
 /// Token counts returned by a provider response. Missing fields stay unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -369,14 +370,24 @@ pub(crate) fn parse_compatible_chat_response(
     provider: ModelProvider,
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<WorkspaceAction, ModelError> {
-    parse_compatible_chat_response_for(response, Some(provider), advertised_tools)
+    parse_compatible_chat_response_with_metadata(response, provider, advertised_tools)
+        .map(|selection| selection.action)
+}
+
+pub(crate) fn parse_compatible_chat_response_with_metadata(
+    response: &[u8],
+    provider: ModelProvider,
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<DecisionSelection, ModelError> {
+    parse_compatible_chat_response_for_with_metadata(response, Some(provider), advertised_tools)
 }
 
 pub(crate) fn parse_profile_compatible_chat_response(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<WorkspaceAction, ModelError> {
-    parse_compatible_chat_response_for(response, None, advertised_tools)
+    parse_compatible_chat_response_for_with_metadata(response, None, advertised_tools)
+        .map(|selection| selection.action)
 }
 
 fn compatible_invalid_json(provider: Option<ModelProvider>) -> ModelError {
@@ -392,11 +403,11 @@ fn compatible_invalid_tool_call(
     })
 }
 
-fn parse_compatible_chat_response_for(
+fn parse_compatible_chat_response_for_with_metadata(
     response: &[u8],
     provider: Option<ModelProvider>,
     advertised_tools: &AdvertisedToolNames,
-) -> Result<WorkspaceAction, ModelError> {
+) -> Result<DecisionSelection, ModelError> {
     let response: Value =
         serde_json::from_slice(response).map_err(|_| compatible_invalid_json(provider))?;
     let choices = response
@@ -440,6 +451,7 @@ fn parse_compatible_chat_response_for(
     let call = calls
         .first()
         .ok_or_else(|| compatible_invalid_tool_call(provider, "expected exactly one tool call"))?;
+    let tool_call_id = super::super::action::parse_tool_call_id(call.get("id"), provider)?;
     if call.get("type").and_then(Value::as_str) != Some("function") {
         return Err(compatible_invalid_tool_call(
             provider,
@@ -474,10 +486,14 @@ fn parse_compatible_chat_response_for(
             ));
         }
     };
-    match provider {
+    let action = match provider {
         Some(provider) => action_from_provider_call(provider, name, &arguments, advertised_tools),
         None => super::action_from_call(name, &arguments, advertised_tools),
-    }
+    }?;
+    Ok(DecisionSelection {
+        action,
+        tool_call_id,
+    })
 }
 
 fn parse_model_token_usage(response: &[u8]) -> Option<ModelTokenUsage> {

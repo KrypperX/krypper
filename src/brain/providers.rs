@@ -40,8 +40,6 @@ pub(crate) use provider_catalog::{
 pub use anthropic::AnthropicDecisionSource;
 pub(crate) use anthropic::AnthropicWorkspaceId;
 #[cfg(test)]
-pub(crate) use compatible::parse_compatible_chat_response;
-#[cfg(test)]
 pub(crate) use compatible::{build_compatible_chat_request, OpenAiCompatibleParts};
 pub use compatible::{
     build_compatible_chat_request_with_extensions, ModelTokenUsage, OpenAiCompatibleDecisionSource,
@@ -50,6 +48,10 @@ pub use compatible::{
 #[cfg(test)]
 pub(crate) use compatible::{
     build_compatible_chat_request_with_retrieval_context, CompatibleRequestContext,
+};
+#[cfg(test)]
+pub(crate) use compatible::{
+    parse_compatible_chat_response, parse_compatible_chat_response_with_metadata,
 };
 pub(crate) use compatible::{
     CloudflareAccountId, CloudflareGatewayId, OpenAiCompatibleCredentials,

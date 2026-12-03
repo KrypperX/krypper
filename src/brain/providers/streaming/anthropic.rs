@@ -1,5 +1,6 @@
 use super::provider_text_delta;
 use crate::contracts::sse::SseFrame;
+use crate::contracts::tool_call_id::ToolCallId;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +16,7 @@ pub(crate) enum AnthropicAssemblyError {
 /// It returns text deltas separately from tool arguments and never executes a
 /// tool. The caller remains responsible for validating the final action.
 pub(crate) struct AnthropicFinalActions {
-    blocks: BTreeMap<usize, (String, String)>,
+    blocks: BTreeMap<usize, (Option<ToolCallId>, String, String)>,
     completed_blocks: BTreeSet<usize>,
     max_bytes_per_call: usize,
     completed: bool,
@@ -54,6 +55,14 @@ impl AnthropicFinalActions {
 
     /// Return the single complete tool call only after a valid terminal frame.
     pub(crate) fn finish(self) -> Result<(String, Value), AnthropicAssemblyError> {
+        let (_, name, arguments) = self.finish_with_metadata()?;
+        Ok((name, arguments))
+    }
+
+    /// Return the complete call with its optional validated provider ID.
+    pub(crate) fn finish_with_metadata(
+        self,
+    ) -> Result<(Option<ToolCallId>, String, Value), AnthropicAssemblyError> {
         if self.failed
             || !self.completed
             || !self.tool_use_stop
@@ -64,14 +73,14 @@ impl AnthropicFinalActions {
                 "stream ended without one complete tool call",
             ));
         }
-        let (_, (name, arguments)) = self
+        let (_, (tool_call_id, name, arguments)) = self
             .blocks
             .into_iter()
             .next()
             .ok_or(AnthropicAssemblyError::InvalidToolCall("missing tool call"))?;
         let arguments =
             serde_json::from_str(&arguments).map_err(|_| AnthropicAssemblyError::InvalidJson)?;
-        Ok((name, arguments))
+        Ok((tool_call_id, name, arguments))
     }
 
     fn push_frame(&mut self, frame: &SseFrame) -> Result<Option<String>, AnthropicAssemblyError> {
@@ -100,10 +109,18 @@ impl AnthropicFinalActions {
                 let block = &event["content_block"];
                 if block["type"] == "tool_use" {
                     let name = block["name"].as_str().ok_or_else(Self::invalid_tool_call)?;
+                    let tool_call_id = match block.get("id") {
+                        None => None,
+                        Some(Value::String(id)) => {
+                            Some(ToolCallId::parse(id).map_err(|_| Self::invalid_tool_call())?)
+                        }
+                        Some(_) => return Err(Self::invalid_tool_call()),
+                    };
                     if !self.blocks.is_empty() || self.completed_blocks.contains(&index) {
                         return Err(Self::invalid_tool_call());
                     }
-                    self.blocks.insert(index, (name.to_owned(), String::new()));
+                    self.blocks
+                        .insert(index, (tool_call_id, name.to_owned(), String::new()));
                 }
             }
             Some("content_block_delta") => {
@@ -117,7 +134,7 @@ impl AnthropicFinalActions {
                     let chunk = event["delta"]["partial_json"]
                         .as_str()
                         .ok_or_else(Self::invalid_tool_call)?;
-                    let (_, arguments) = self
+                    let (_, _, arguments) = self
                         .blocks
                         .get_mut(&index)
                         .ok_or_else(Self::invalid_tool_call)?;
@@ -235,6 +252,65 @@ mod tests {
         let (name, arguments) = complete_tool_use().finish().expect("complete call");
         assert_eq!(name, "read_file");
         assert_eq!(arguments, json!({"path":"README.md"}));
+
+        let (tool_call_id, name, arguments) = complete_tool_use()
+            .finish_with_metadata()
+            .expect("complete call with optional metadata");
+        assert!(tool_call_id.is_none());
+        assert_eq!(name, "read_file");
+        assert_eq!(arguments, json!({"path":"README.md"}));
+    }
+
+    #[test]
+    fn preserves_optional_validated_tool_use_ids() {
+        let mut actions = AnthropicFinalActions::new(32);
+        actions
+            .push(&frame(
+                "content_block_start",
+                json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_A-09.:_","name":"read_file"}}),
+            ))
+            .expect("valid tool start");
+        actions
+            .push(&argument_delta(0, r#"{"path":"README.md"}"#))
+            .expect("arguments");
+        actions
+            .push(&frame("content_block_stop", json!({"index":0})))
+            .expect("block stop");
+        actions
+            .push(&frame(
+                "message_delta",
+                json!({"delta":{"stop_reason":"tool_use"}}),
+            ))
+            .expect("tool-use stop reason");
+        actions
+            .push(&frame("message_stop", json!({})))
+            .expect("message stop");
+        let (tool_call_id, name, _) = actions.finish_with_metadata().expect("complete call");
+        assert_eq!(
+            tool_call_id.as_ref().map(|id| id.as_str()),
+            Some("toolu_A-09.:_")
+        );
+        assert_eq!(name, "read_file");
+
+        for id in [
+            json!(""),
+            json!("a".repeat(257)),
+            json!("toolu/id"),
+            json!("é"),
+            Value::Null,
+            json!(17),
+        ] {
+            let mut actions = AnthropicFinalActions::new(32);
+            assert!(
+                actions
+                    .push(&frame(
+                        "content_block_start",
+                        json!({"index":0,"content_block":{"type":"tool_use","id":id,"name":"read_file"}}),
+                    ))
+                    .is_err(),
+                "accepted invalid tool-use ID {id:?}"
+            );
+        }
     }
 
     #[test]

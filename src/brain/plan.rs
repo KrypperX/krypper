@@ -1,4 +1,5 @@
-use crate::contracts::goal_turn::{workspace_action_name, WorkspaceAction};
+use crate::contracts::goal_turn::{workspace_action_name, DecisionSelection, WorkspaceAction};
+use crate::contracts::tool_call_id::ToolCallId;
 use crate::task_lifecycle::WorkspaceGuidanceReadError;
 use crate::tools::registry::workspace_operations;
 use std::fmt;
@@ -12,6 +13,7 @@ pub(crate) const MAX_PLAN_OPERATIONS: usize = 32;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspacePlan {
     operations: Vec<WorkspaceAction>,
+    operation_tool_call_ids: Vec<Option<ToolCallId>>,
     project_guidance_context: Option<String>,
 }
 
@@ -21,14 +23,32 @@ impl WorkspacePlan {
         operations: Vec<WorkspaceAction>,
         maximum: usize,
     ) -> Result<Self, WorkspacePlanError> {
+        Self::try_from_selections(
+            operations
+                .into_iter()
+                .map(|action| DecisionSelection {
+                    action,
+                    tool_call_id: None,
+                })
+                .collect(),
+            maximum,
+        )
+    }
+
+    /// Creates a plan from validated operation selections, preserving each provider call ID.
+    pub(crate) fn try_from_selections(
+        selections: Vec<DecisionSelection>,
+        maximum: usize,
+    ) -> Result<Self, WorkspacePlanError> {
         let maximum = maximum.min(MAX_PLAN_OPERATIONS);
-        if operations.is_empty() {
+        if selections.is_empty() {
             return Err(WorkspacePlanError::EmptyPlan);
         }
-        if operations.len() > maximum {
+        if selections.len() > maximum {
             return Err(WorkspacePlanError::TooManyOperations { maximum });
         }
-        if operations.iter().any(|action| {
+        if selections.iter().any(|selection| {
+            let action = &selection.action;
             !is_workspace_operation(action)
                 || !workspace_operations()
                     .iter()
@@ -37,8 +57,14 @@ impl WorkspacePlan {
             return Err(WorkspacePlanError::UnsupportedOperation);
         }
 
+        let (operations, operation_tool_call_ids): (Vec<_>, Vec<_>) = selections
+            .into_iter()
+            .map(|selection| (selection.action, selection.tool_call_id))
+            .unzip();
+
         Ok(Self {
             operations,
+            operation_tool_call_ids,
             project_guidance_context: None,
         })
     }
@@ -46,6 +72,11 @@ impl WorkspacePlan {
     /// Returns the operations in their proposed execution order.
     pub fn operations(&self) -> &[WorkspaceAction] {
         &self.operations
+    }
+
+    /// Returns provider IDs aligned with the operations in execution order.
+    pub fn operation_tool_call_ids(&self) -> &[Option<ToolCallId>] {
+        &self.operation_tool_call_ids
     }
 
     pub(crate) fn into_actions(self) -> Vec<WorkspaceAction> {

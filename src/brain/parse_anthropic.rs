@@ -1,6 +1,6 @@
 //! Parsing of Anthropic Messages payloads.
 
-use crate::contracts::goal_turn::WorkspaceAction;
+use crate::contracts::goal_turn::{DecisionSelection, WorkspaceAction};
 use serde_json::Value;
 
 use super::action::*;
@@ -12,6 +12,14 @@ pub(crate) fn parse_anthropic_response(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<WorkspaceAction, ModelError> {
+    parse_anthropic_response_with_metadata(response, advertised_tools)
+        .map(|selection| selection.action)
+}
+
+pub(crate) fn parse_anthropic_response_with_metadata(
+    response: &[u8],
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<DecisionSelection, ModelError> {
     let provider = ModelProvider::Anthropic;
     let response: Value =
         serde_json::from_slice(response).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
@@ -62,5 +70,10 @@ pub(crate) fn parse_anthropic_response(
             provider,
             "tool use has no input",
         ))?;
-    action_from_provider_call(provider, name, arguments, advertised_tools)
+    let tool_call_id = parse_tool_call_id(call.get("id"), Some(provider))?;
+    let action = action_from_provider_call(provider, name, arguments, advertised_tools)?;
+    Ok(DecisionSelection {
+        action,
+        tool_call_id,
+    })
 }

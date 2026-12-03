@@ -28,6 +28,35 @@ impl ResponsesFinalActions {
         &mut self,
         frame: &SseFrame,
     ) -> Result<Option<Vec<(String, String, serde_json::Value)>>, ArgumentsError> {
+        self.consume_with_metadata(frame)?
+            .map(|calls| {
+                calls
+                    .into_iter()
+                    .map(|(tool_call_id, name, arguments)| {
+                        tool_call_id
+                            .map(|id| (id.as_str().to_owned(), name, arguments))
+                            .ok_or(ArgumentsError::InvalidEvent)
+                    })
+                    .collect()
+            })
+            .transpose()
+    }
+
+    /// Consume one frame and return validated optional provider call IDs only
+    /// after successful response completion and all per-call done events.
+    pub fn consume_with_metadata(
+        &mut self,
+        frame: &SseFrame,
+    ) -> Result<
+        Option<
+            Vec<(
+                Option<crate::contracts::tool_call_id::ToolCallId>,
+                String,
+                serde_json::Value,
+            )>,
+        >,
+        ArgumentsError,
+    > {
         if self.finished || self.failed {
             return Err(ArgumentsError::InvalidEvent);
         }
@@ -53,19 +82,25 @@ impl ResponsesFinalActions {
             }
         }
         let result = match event {
-            Some("response.output_item.added") => self.batch.register_call(frame).map(|_| None),
+            Some("response.output_item.added") => self
+                .batch
+                .register_call_with_optional_id(frame)
+                .map(|_| None),
             Some("response.function_call_arguments.delta") => self.batch.push(frame).map(|_| None),
             Some("response.function_call_arguments.done") => {
                 self.batch.complete(frame).map(|_| None)
             }
-            Some("response.output_item.done") => {
-                self.batch.complete_output_item(frame).map(|_| None)
-            }
+            Some("response.output_item.done") => self
+                .batch
+                .complete_output_item_with_optional_id(frame)
+                .map(|_| None),
             Some("response.completed") => {
                 if self.batch.calls.is_empty() {
                     Err(ArgumentsError::InvalidEvent)
                 } else {
-                    self.batch.finalized_named_calls(frame).map(Some)
+                    self.batch
+                        .finalized_named_calls_with_optional_ids(frame)
+                        .map(Some)
                 }
             }
             _ => Ok(None),
