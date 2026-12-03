@@ -182,6 +182,8 @@ pub(super) fn supervise(
                 PostExitDrain::Complete => {
                     if cpu_budget_exceeded {
                         StopReason::CpuBudget
+                    } else if started.elapsed() >= wall {
+                        StopReason::WallTimeout
                     } else if let Some(code) = exit.code() {
                         StopReason::Exited(code)
                     } else {
@@ -522,13 +524,28 @@ mod tests {
     }
 
     fn run_command_with_observer(
-        mut command: Command,
+        command: Command,
         output_limit: usize,
         observer: &mut dyn ProcessOutputObserver,
     ) -> SandboxRunResult {
+        run_command_with_observer_wall_limit(
+            command,
+            output_limit,
+            observer,
+            RunLimits::offline_cargo_test().wall_millis,
+        )
+    }
+
+    fn run_command_with_observer_wall_limit(
+        mut command: Command,
+        output_limit: usize,
+        observer: &mut dyn ProcessOutputObserver,
+        wall_millis: u64,
+    ) -> SandboxRunResult {
         let group = std::env::temp_dir().join(format!("krypper-supervision-{}", Uuid::new_v4()));
         fs::create_dir(&group).unwrap();
-        let limits = RunLimits::offline_cargo_test();
+        let mut limits = RunLimits::offline_cargo_test();
+        limits.wall_millis = wall_millis;
         fs::write(group.join("cpu.stat"), "usage_usec 0\n").unwrap();
         fs::write(group.join("pids.events"), "max 0\n").unwrap();
 
@@ -686,6 +703,23 @@ mod tests {
         let result = worker.join().unwrap();
         assert_eq!(result.outcome, SandboxOutcome::Exited(0));
         assert_eq!(result.stdout, b"firstlater");
+    }
+
+    #[test]
+    fn slow_output_observer_cannot_hide_a_wall_timeout() {
+        use std::thread;
+        use std::time::Duration;
+
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf payload; sleep 0.02; exit 0"]);
+        let mut observer = |_run_id, _sequence, _stream, _bytes: &[u8]| {
+            thread::sleep(Duration::from_millis(100));
+            ControlFlow::Continue(())
+        };
+
+        let result = run_command_with_observer_wall_limit(command, 1024, &mut observer, 40);
+
+        assert_eq!(result.outcome, SandboxOutcome::TimedOut);
     }
 
     #[test]
