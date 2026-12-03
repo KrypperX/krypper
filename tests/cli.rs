@@ -3883,6 +3883,15 @@ fn task_history_reads_checkpoint_pages_without_resuming_effects() {
         serde_json::from_str::<serde_json::Value>(text).unwrap()
     };
     let first = read_page(&["task-history", checkpoint_path, "--limit", "1"]);
+    let explicit_snapshot = read_page(&[
+        "task-history",
+        checkpoint_path,
+        "--format",
+        "snapshot",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(explicit_snapshot, first);
     assert_eq!(first["version"], 1);
     assert_eq!(first["task_state"], "running");
     assert_eq!(first["lifecycle"][0]["position"], 1);
@@ -3934,12 +3943,118 @@ fn task_history_reads_checkpoint_pages_without_resuming_effects() {
 }
 
 #[test]
+fn task_history_replays_saved_history_as_versioned_event_pages() {
+    let dir = TempDir::new();
+    let workspace = dir.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = dir.path().join("private-checkpoint.json");
+    let checkpoint_path = checkpoint.to_str().unwrap();
+    let paused = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--goal",
+            "private-goal",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            checkpoint_path,
+        ],
+        b"create private-file.txt private-content\ncontinue\n",
+    );
+    assert!(paused.status.success(), "{}", stderr(&paused));
+    let original = fs::read(&checkpoint).unwrap();
+
+    let read_page = |args: &[&str]| {
+        let output = run_with_input_allowing_early_close(
+            &workspace,
+            args,
+            b"create must-not-exist.txt never\n",
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(!text.contains("private-goal"), "{text}");
+        assert!(!text.contains("private-file.txt"), "{text}");
+        assert!(!text.contains("private-content"), "{text}");
+        assert!(!text.contains(workspace.to_str().unwrap()), "{text}");
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
+    };
+
+    let first = read_page(&[
+        "task-history",
+        checkpoint_path,
+        "--format",
+        "events",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["format"], "events");
+    assert_eq!(first["task_state"], "running");
+    assert_eq!(first["events"].as_array().unwrap().len(), 2);
+    assert_eq!(first["events"][0]["version"], 1);
+    assert_eq!(first["events"][0]["sequence"], 1);
+    assert_eq!(first["events"][0]["type"], "task_lifecycle_changed");
+    assert_eq!(first["events"][0]["history_position"], 1);
+    assert_eq!(first["events"][1]["sequence"], 2);
+    assert_eq!(first["events"][1]["type"], "task_activity_recorded");
+    assert_eq!(first["events"][1]["activity_position"], 1);
+    assert_eq!(first["has_more"], true);
+
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second_args = [
+        "task-history",
+        checkpoint_path,
+        "--format",
+        "events",
+        "--limit",
+        "1",
+        "--after",
+        cursor,
+    ];
+    let second = read_page(&second_args);
+    assert_eq!(second, read_page(&second_args));
+    assert_eq!(second["task_id"], first["task_id"]);
+    assert_eq!(second["events"][0]["sequence"], 1);
+    assert_eq!(second["events"][0]["history_position"], 2);
+    assert_eq!(second["events"][1]["sequence"], 2);
+    assert_eq!(second["events"][1]["activity_position"], 2);
+    assert_eq!(fs::read(&checkpoint).unwrap(), original);
+    assert!(!workspace.join("must-not-exist.txt").exists());
+
+    let changed = dir.path().join("changed-checkpoint.json");
+    fs::write(&changed, [&original[..], b" "].concat()).unwrap();
+    let expired = run_with_input(
+        &workspace,
+        &[
+            "task-history",
+            changed.to_str().unwrap(),
+            "--format",
+            "events",
+            "--after",
+            cursor,
+        ],
+        b"",
+    );
+    assert_eq!(expired.status.code(), Some(2));
+    assert!(expired.stdout.is_empty());
+    assert!(stderr(&expired).contains("cursor expired"));
+}
+
+#[test]
 fn task_history_rejects_invalid_input_and_non_regular_checkpoints() {
     let dir = TempDir::new();
+    let help = run_with_input(dir.path(), &["task-history", "--help"], b"");
+    assert!(help.status.success());
+    assert!(stdout(&help).contains("--format snapshot|events"));
+
     for arguments in [
         vec!["task-history"],
         vec!["task-history", "missing.json", "--after", "not-a-cursor"],
         vec!["task-history", "missing.json", "--limit", "129"],
+        vec!["task-history", "missing.json", "--format", "jsonl"],
         vec![
             "task-history",
             "missing.json",
@@ -3947,6 +4062,14 @@ fn task_history_rejects_invalid_input_and_non_regular_checkpoints() {
             "1",
             "--limit",
             "2",
+        ],
+        vec![
+            "task-history",
+            "missing.json",
+            "--format",
+            "events",
+            "--format",
+            "snapshot",
         ],
     ] {
         let output = run_with_input(dir.path(), &arguments, b"");

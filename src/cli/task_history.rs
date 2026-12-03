@@ -1,8 +1,11 @@
-//! Local, read-only transport for metadata pages from an immutable checkpoint.
+//! Local, read-only transport for metadata and event pages from a checkpoint.
 
 use super::checkpoint_files::read_regular_task_checkpoint;
 use super::help::usage_error;
-use crate::streaming::{read_checkpoint_history_page, MAX_HISTORY_PAGE_PER_LOG};
+use crate::streaming::{
+    emit_task_history_page, read_checkpoint_history_page, EventSink, StreamEmitter, StreamEnvelope,
+    MAX_HISTORY_PAGE_PER_LOG,
+};
 use crate::task_lifecycle::{TaskHistoryTransition, TaskSession, TurnActivitySummary};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -12,7 +15,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 pub(super) const USAGE: &str =
-    "usage: krypper task-history [-h] CHECKPOINT [--limit N] [--after CURSOR]";
+    "usage: krypper task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR]";
 
 // One version byte, a checkpoint digest, and two big-endian positions.
 const CURSOR_BYTES: usize = 1 + 32 + 8 + 8;
@@ -26,16 +29,46 @@ pub(super) fn run(
 ) -> io::Result<i32> {
     if arguments.len() == 1 && (arguments[0] == "-h" || arguments[0] == "--help") {
         writeln!(output, "{USAGE}")?;
-        writeln!(output, "Read a bounded JSON page from a saved checkpoint in the current workspace. No actions are run.")?;
+        writeln!(output, "Read a bounded page from a saved checkpoint in the current workspace. No actions are run.")?;
+        writeln!(
+            output,
+            "  --format snapshot  return lifecycle/activity metadata (default)"
+        )?;
+        writeln!(
+            output,
+            "  --format events    return versioned TaskSession history events"
+        )?;
+        writeln!(
+            output,
+            "  --limit N           return at most N records from each history (1–128)"
+        )?;
+        writeln!(
+            output,
+            "  --after CURSOR      continue from a cursor for these checkpoint bytes"
+        )?;
         return Ok(0);
     }
     let Some((path, rest)) = arguments.split_first() else {
         return usage_error(error, Some("task-history"), "checkpoint path is required");
     };
+    let mut format = None;
     let mut limit = None;
     let mut after = None;
     for pair in rest.chunks(2) {
         match pair {
+            [option, value] if option == "--format" && format.is_none() => {
+                format = match value.to_str() {
+                    Some("snapshot") => Some(OutputFormat::Snapshot),
+                    Some("events") => Some(OutputFormat::Events),
+                    _ => {
+                        return usage_error(
+                            error,
+                            Some("task-history"),
+                            "format must be snapshot or events",
+                        )
+                    }
+                };
+            }
             [option, value] if option == "--limit" && limit.is_none() => {
                 limit = value
                     .to_str()
@@ -63,7 +96,7 @@ pub(super) fn run(
                 return usage_error(
                     error,
                     Some("task-history"),
-                    "expected --limit N or --after CURSOR once",
+                    "expected --format FORMAT, --limit N, or --after CURSOR once",
                 )
             }
         }
@@ -99,11 +132,33 @@ pub(super) fn run(
         limit.unwrap_or(MAX_HISTORY_PAGE_PER_LOG),
     )
     .map_err(io::Error::other)?;
+    let format = format.unwrap_or_default();
     let mut next = [0; CURSOR_BYTES];
     next[0] = VERSION;
     next[1..33].copy_from_slice(digest.as_ref());
     next[33..41].copy_from_slice(&page.next.lifecycle_position().to_be_bytes());
     next[41..49].copy_from_slice(&page.next.activity_position().to_be_bytes());
+    let next_cursor = URL_SAFE_NO_PAD.encode(next);
+    if format == OutputFormat::Events {
+        let mut emitter = StreamEmitter::new(CollectingEventSink::default());
+        emit_task_history_page(&page, &mut emitter).map_err(|error| {
+            io::Error::other(format!("failed to project checkpoint history: {error:?}"))
+        })?;
+        let response = EventPageView {
+            version: VERSION,
+            format: "events",
+            task_id: task.id().to_string(),
+            task_state: task.state().as_str(),
+            events: emitter.into_inner().events,
+            next_cursor,
+            has_more: page.has_more,
+        };
+        serde_json::to_writer(&mut *output, &response).map_err(io::Error::other)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        return Ok(0);
+    }
+
     let page = View {
         version: VERSION,
         task_id: task.id().to_string(),
@@ -149,13 +204,34 @@ pub(super) fn run(
                 kind: activity_kind(event.summary()),
             })
             .collect(),
-        next_cursor: URL_SAFE_NO_PAD.encode(next),
+        next_cursor,
         has_more: page.has_more,
     };
     serde_json::to_writer(&mut *output, &page).map_err(io::Error::other)?;
     output.write_all(b"\n")?;
     output.flush()?;
     Ok(0)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OutputFormat {
+    #[default]
+    Snapshot,
+    Events,
+}
+
+#[derive(Default)]
+struct CollectingEventSink {
+    events: Vec<StreamEnvelope>,
+}
+
+impl EventSink for CollectingEventSink {
+    type Error = std::convert::Infallible;
+
+    fn send(&mut self, event: &StreamEnvelope) -> Result<(), Self::Error> {
+        self.events.push(event.clone());
+        Ok(())
+    }
 }
 
 fn decode_cursor(value: &str) -> Option<[u8; CURSOR_BYTES]> {
@@ -173,6 +249,17 @@ struct View {
     task_state: &'static str,
     lifecycle: Vec<Lifecycle>,
     activity: Vec<Activity>,
+    next_cursor: String,
+    has_more: bool,
+}
+
+#[derive(Serialize)]
+struct EventPageView {
+    version: u8,
+    format: &'static str,
+    task_id: String,
+    task_state: &'static str,
+    events: Vec<StreamEnvelope>,
     next_cursor: String,
     has_more: bool,
 }
