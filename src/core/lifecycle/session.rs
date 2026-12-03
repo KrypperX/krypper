@@ -710,7 +710,7 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         test_filter: Option<&str>,
-        observer: &mut dyn crate::streaming::ProcessOutputObserver,
+        observer: &mut dyn crate::ProcessOutputObserver,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
         let task = self.running_workspace_task(task_id, turn_id)?;
         if crate::tools::process::validate_test_filter(test_filter).is_err() {
@@ -840,7 +840,7 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         request: &crate::tools::process::OfflineReadOnlyExecRequest,
-        observer: &mut dyn crate::streaming::ProcessOutputObserver,
+        observer: &mut dyn crate::ProcessOutputObserver,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
         let task = self.running_workspace_task(task_id, turn_id)?;
         let state = self
@@ -990,7 +990,7 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         request: &crate::tools::process::HostProcessRequest,
-        observer: &mut dyn crate::streaming::ProcessOutputObserver,
+        observer: &mut dyn crate::ProcessOutputObserver,
     ) -> Result<crate::ProcessResult, WorkspaceReadError> {
         self.running_workspace_task(task_id, turn_id)?;
         let (generation, cancellation) = {

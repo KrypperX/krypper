@@ -94,25 +94,76 @@ pub enum ProcessOutputStream {
 /// observer applies backpressure, and the runner does not enqueue or retain
 /// additional output for it.
 pub trait ProcessOutputObserver {
-    fn on_output(
+    fn on_output(&mut self, chunk: ProcessOutputChunk<'_>) -> ControlFlow<()>;
+}
+
+/// Correlation and payload for one observed process-output chunk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessOutputChunk<'a> {
+    pub run_id: Uuid,
+    pub sequence: u64,
+    pub stream: ProcessOutputStream,
+    pub bytes: &'a [u8],
+}
+
+/// Assigns sequence numbers and synchronously dispatches output for one run.
+pub struct ProcessOutputDelivery<'a> {
+    run_id: Uuid,
+    next_sequence: u64,
+    observer: Option<&'a mut dyn ProcessOutputObserver>,
+    stopped: bool,
+}
+
+impl<'a> ProcessOutputDelivery<'a> {
+    pub fn new(run_id: Uuid, observer: Option<&'a mut dyn ProcessOutputObserver>) -> Self {
+        Self {
+            run_id,
+            next_sequence: 0,
+            observer,
+            stopped: false,
+        }
+    }
+
+    /// Delivers the next chunk inline and returns `Break` from a rejecting observer.
+    pub fn deliver(
         &mut self,
-        run_id: Uuid,
-        sequence: u64,
         stream: ProcessOutputStream,
         bytes: &[u8],
-    ) -> ControlFlow<()>;
+    ) -> io::Result<ControlFlow<()>> {
+        if bytes.len() > MAX_PROCESS_OUTPUT_CHUNK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "process output chunk exceeds the fixed maximum",
+            ));
+        }
+        if self.stopped {
+            return Ok(ControlFlow::Break(()));
+        }
+        let Some(observer) = self.observer.as_deref_mut() else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        self.next_sequence = self
+            .next_sequence
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("process output sequence exhausted"))?;
+        let result = observer.on_output(ProcessOutputChunk {
+            run_id: self.run_id,
+            sequence: self.next_sequence,
+            stream,
+            bytes,
+        });
+        if result.is_break() {
+            self.stopped = true;
+            self.observer = None;
+        }
+        Ok(result)
+    }
 }
 
 pub(crate) struct DiscardProcessOutputObserver;
 
 impl ProcessOutputObserver for DiscardProcessOutputObserver {
-    fn on_output(
-        &mut self,
-        _run_id: Uuid,
-        _sequence: u64,
-        _stream: ProcessOutputStream,
-        _bytes: &[u8],
-    ) -> ControlFlow<()> {
+    fn on_output(&mut self, _chunk: ProcessOutputChunk<'_>) -> ControlFlow<()> {
         ControlFlow::Continue(())
     }
 }
@@ -121,14 +172,8 @@ impl<F> ProcessOutputObserver for F
 where
     F: FnMut(Uuid, u64, ProcessOutputStream, &[u8]) -> ControlFlow<()>,
 {
-    fn on_output(
-        &mut self,
-        run_id: Uuid,
-        sequence: u64,
-        stream: ProcessOutputStream,
-        bytes: &[u8],
-    ) -> ControlFlow<()> {
-        self(run_id, sequence, stream, bytes)
+    fn on_output(&mut self, chunk: ProcessOutputChunk<'_>) -> ControlFlow<()> {
+        self(chunk.run_id, chunk.sequence, chunk.stream, chunk.bytes)
     }
 }
 

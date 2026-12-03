@@ -59,10 +59,15 @@ fn process_output_observer_maps_supervisor_chunks_and_preserves_run_correlation(
     let task_id = Uuid::new_v4();
     let turn_id = Uuid::new_v4();
     let mut emitter = StreamEmitter::new(RecordingSink::default());
-    let mut observer = ProcessOutputEventObserver::new(&mut emitter, "item", task_id, turn_id)
-        .unwrap();
+    let mut observer =
+        ProcessOutputEventObserver::new(&mut emitter, "item", task_id, turn_id).unwrap();
     assert_eq!(
-        observer.on_output(run_id, 7, ProcessOutputStream::Stderr, &[0, 0xff, b'\n'],),
+        observer.on_output(krypper_sandbox::ProcessOutputChunk {
+            run_id,
+            sequence: 7,
+            stream: ProcessOutputStream::Stderr,
+            bytes: &[0, 0xff, b'\n'],
+        }),
         ControlFlow::Continue(())
     );
     drop(observer);
@@ -91,15 +96,16 @@ fn failed_process_output_delivery_is_saved_and_stops_observation() {
     use uuid::Uuid;
 
     let mut emitter = StreamEmitter::new(FailingSink);
-    let mut observer = ProcessOutputEventObserver::new(
-        &mut emitter,
-        "item",
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-    )
-    .unwrap();
+    let mut observer =
+        ProcessOutputEventObserver::new(&mut emitter, "item", Uuid::new_v4(), Uuid::new_v4())
+            .unwrap();
     assert_eq!(
-        observer.on_output(Uuid::new_v4(), 1, ProcessOutputStream::Stdout, b"output",),
+        observer.on_output(krypper_sandbox::ProcessOutputChunk {
+            run_id: Uuid::new_v4(),
+            sequence: 1,
+            stream: ProcessOutputStream::Stdout,
+            bytes: b"output",
+        }),
         ControlFlow::Break(())
     );
     assert_eq!(observer.take_error(), Some(EmitError::Sink("disconnected")));

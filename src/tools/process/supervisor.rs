@@ -143,6 +143,7 @@ pub(crate) fn run_read_only_exec_observed(
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
 fn run_with_landlock_requirement(
     root: &WorkspaceRoot,
     policy: &OfflineCargoPolicy,

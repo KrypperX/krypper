@@ -5,7 +5,9 @@
 //! cleans up descendants that remain in the launched process group.
 
 use crate::contracts::process_execution::{ProcessOutcome, ProcessResult};
-use krypper_sandbox::{ProcessOutputObserver, ProcessOutputStream, SpawnAuthorizationGate};
+#[cfg(target_os = "linux")]
+use krypper_sandbox::{ProcessOutputDelivery, ProcessOutputStream};
+use krypper_sandbox::{ProcessOutputObserver, SpawnAuthorizationGate};
 #[cfg(target_os = "linux")]
 use krypper_sandbox::{SpawnAction, SpawnGateError};
 #[cfg(target_os = "linux")]
@@ -116,10 +118,8 @@ fn drain_pipe(
     stdout: bool,
     output: &mut CapturedOutput,
     output_limit: usize,
-    run_id: uuid::Uuid,
     stream: ProcessOutputStream,
-    output_sequence: &mut u64,
-    observer: &mut Option<&mut dyn ProcessOutputObserver>,
+    output_delivery: &mut ProcessOutputDelivery<'_>,
     retain_output: bool,
 ) -> io::Result<PipeDrainOutcome> {
     let mut buffer = [0_u8; krypper_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES];
@@ -137,17 +137,12 @@ fn drain_pipe(
                     }
                     output.retained += retained;
                     output.limit_exceeded |= retained < count;
-                    if retained > 0 {
-                        *output_sequence = output_sequence
-                            .checked_add(1)
-                            .ok_or_else(|| io::Error::other("process output sequence exhausted"))?;
-                        if observer.as_deref_mut().is_some_and(|observer| {
-                            observer
-                                .on_output(run_id, *output_sequence, stream, &buffer[..retained])
-                                .is_break()
-                        }) {
-                            return Ok(PipeDrainOutcome::ObserverStopped);
-                        }
+                    if retained > 0
+                        && output_delivery
+                            .deliver(stream, &buffer[..retained])?
+                            .is_break()
+                    {
+                        return Ok(PipeDrainOutcome::ObserverStopped);
                     }
                 }
                 if output.limit_exceeded {
@@ -199,7 +194,7 @@ pub(crate) fn run_observed(
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn run_with_limits(
     request: &HostProcessRequest,
     cancelled: Arc<AtomicBool>,
@@ -310,8 +305,7 @@ fn run_with_limits_and_observer(
     let mut stderr_eof = false;
     let mut terminal_outcome = None;
     let mut leader_exited = false;
-    let mut output_sequence = 0_u64;
-    let mut output_observer = Some(observer);
+    let mut output_delivery = ProcessOutputDelivery::new(run_id, Some(observer));
     loop {
         if cancelled.load(Ordering::SeqCst) {
             terminal_outcome = Some(ProcessOutcome::Cancelled);
@@ -322,17 +316,14 @@ fn run_with_limits_and_observer(
             true,
             &mut output,
             output_limit,
-            run_id,
             ProcessOutputStream::Stdout,
-            &mut output_sequence,
-            &mut output_observer,
+            &mut output_delivery,
             true,
         ) {
             Ok(PipeDrainOutcome::Eof) => stdout_eof = true,
             Ok(PipeDrainOutcome::Pending) => {}
             Ok(PipeDrainOutcome::ObserverStopped) => {
                 output.observer_stopped = true;
-                output_observer = None;
             }
             Err(_) => {
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
@@ -348,17 +339,14 @@ fn run_with_limits_and_observer(
             false,
             &mut output,
             output_limit,
-            run_id,
             ProcessOutputStream::Stderr,
-            &mut output_sequence,
-            &mut output_observer,
+            &mut output_delivery,
             true,
         ) {
             Ok(PipeDrainOutcome::Eof) => stderr_eof = true,
             Ok(PipeDrainOutcome::Pending) => {}
             Ok(PipeDrainOutcome::ObserverStopped) => {
                 output.observer_stopped = true;
-                output_observer = None;
             }
             Err(_) => {
                 terminal_outcome = Some(ProcessOutcome::OutcomeUnknown);
@@ -400,17 +388,14 @@ fn run_with_limits_and_observer(
             true,
             &mut output,
             output_limit,
-            run_id,
             ProcessOutputStream::Stdout,
-            &mut output_sequence,
-            &mut output_observer,
+            &mut output_delivery,
             retain_output,
         ) {
             Ok(PipeDrainOutcome::Eof) => stdout_eof = true,
             Ok(PipeDrainOutcome::Pending) => {}
             Ok(PipeDrainOutcome::ObserverStopped) => {
                 output.observer_stopped = true;
-                output_observer = None;
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
             Err(_) => break,
@@ -421,17 +406,14 @@ fn run_with_limits_and_observer(
             false,
             &mut output,
             output_limit,
-            run_id,
             ProcessOutputStream::Stderr,
-            &mut output_sequence,
-            &mut output_observer,
+            &mut output_delivery,
             retain_output,
         ) {
             Ok(PipeDrainOutcome::Eof) => stderr_eof = true,
             Ok(PipeDrainOutcome::Pending) => {}
             Ok(PipeDrainOutcome::ObserverStopped) => {
                 output.observer_stopped = true;
-                output_observer = None;
                 terminal_outcome = Some(ProcessOutcome::Cancelled);
             }
             Err(_) => break,
@@ -996,6 +978,61 @@ mod tests {
             observed.iter().map(|event| event.0).collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_output_observer_applies_synchronous_backpressure() {
+        use super::{run_with_limits_and_observer, HOST_EXEC_OUTPUT_LIMIT};
+        use std::ops::ControlFlow;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let request = HostProcessRequest::new(
+            "/bin/sh".into(),
+            vec!["-c".into(), "printf first; sleep 0.02; printf later".into()],
+            "/tmp".into(),
+        )
+        .unwrap();
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut first = true;
+            let mut observer = |_run_id, _sequence, _stream, bytes: &[u8]| {
+                if first {
+                    first = false;
+                    observed_tx.send(bytes.to_vec()).unwrap();
+                    resume_rx.recv().unwrap();
+                }
+                ControlFlow::Continue(())
+            };
+            let result = run_with_limits_and_observer(
+                &request,
+                Arc::new(AtomicBool::new(false)),
+                unrestricted_test_gate(),
+                Duration::from_secs(2),
+                HOST_EXEC_OUTPUT_LIMIT,
+                &mut observer,
+            );
+            completed_tx.send(result).unwrap();
+        });
+
+        assert_eq!(
+            observed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"first"
+        );
+        assert!(completed_rx
+            .recv_timeout(Duration::from_millis(25))
+            .is_err());
+        resume_tx.send(()).unwrap();
+        let result = completed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(result.outcome, ProcessOutcome::Exited(0));
+        assert_eq!(result.stdout, "firstlater");
     }
 
     #[cfg(target_os = "linux")]

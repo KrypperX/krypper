@@ -1,6 +1,5 @@
 use super::events::{StreamEnvelope, StreamEvent};
-use crate::streaming::ProcessOutputStream;
-use krypper_sandbox::ProcessOutputObserver;
+use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 use std::ops::ControlFlow;
 use uuid::Uuid;
 
@@ -123,13 +122,7 @@ fn bounded_correlation_id(value: String) -> Result<String, &'static str> {
 }
 
 impl<S: EventSink> ProcessOutputObserver for ProcessOutputEventObserver<'_, S> {
-    fn on_output(
-        &mut self,
-        run_id: Uuid,
-        output_sequence: u64,
-        stream: ProcessOutputStream,
-        bytes: &[u8],
-    ) -> ControlFlow<()> {
+    fn on_output(&mut self, chunk: ProcessOutputChunk<'_>) -> ControlFlow<()> {
         if self.failure.is_some() {
             return ControlFlow::Break(());
         }
@@ -137,10 +130,10 @@ impl<S: EventSink> ProcessOutputObserver for ProcessOutputEventObserver<'_, S> {
             item_id: self.item_id.clone(),
             task_id: self.task_id.clone(),
             turn_id: self.turn_id.clone(),
-            run_id: run_id.to_string(),
-            output_sequence,
-            stream,
-            bytes: bytes.to_vec(),
+            run_id: chunk.run_id.to_string(),
+            output_sequence: chunk.sequence,
+            stream: chunk.stream,
+            bytes: chunk.bytes.to_vec(),
         }) {
             Ok(_) => ControlFlow::Continue(()),
             Err(error) => {
