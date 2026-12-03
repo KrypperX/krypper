@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::task::CorrelatedTurnActivity;
 use crate::test_support::CurrentDirGuard;
 use proptest::prelude::*;
 use std::fs;
@@ -139,6 +140,216 @@ fn checkpoint_preserves_only_metadata_for_workspace_activity() {
     assert_eq!(
         fs::read_to_string("source.txt").unwrap(),
         format!("{read_secret} {query_secret} {replacement_secret}")
+    );
+}
+
+#[test]
+fn task_activity_call_id_stays_on_its_summary_position() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task_id = session.create_task("correlate one activity").id();
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .transition(TaskState::Running)
+        .unwrap();
+
+    let turn_id = {
+        let task = session.get_task_mut(task_id).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+        turn_id
+    };
+    let summaries = [
+        TurnActivitySummary::FileRead { bytes_read: 17 },
+        TurnActivitySummary::TextSearched { location_count: 2 },
+        TurnActivitySummary::Completed,
+    ];
+    session
+        .complete_turn_with_correlated_activity(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "completed".to_owned(),
+            },
+            &[
+                CorrelatedTurnActivity {
+                    summary: summaries[0],
+                    tool_call_id: Some(crate::ToolCallId::parse("call-first").unwrap()),
+                },
+                CorrelatedTurnActivity {
+                    summary: summaries[1],
+                    tool_call_id: None,
+                },
+                CorrelatedTurnActivity {
+                    summary: summaries[2],
+                    tool_call_id: None,
+                },
+            ],
+        )
+        .unwrap();
+
+    let legacy_turn_id = {
+        let task = session.get_task_mut(task_id).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+        turn_id
+    };
+    let legacy_summary = TurnActivitySummary::BudgetExhausted { actions: 4 };
+    session
+        .complete_turn_with_activity(
+            task_id,
+            legacy_turn_id,
+            TurnOutcome::Failure {
+                detail: "action budget exhausted".to_owned(),
+            },
+            &[legacy_summary],
+        )
+        .unwrap();
+
+    let task = session.get_task(task_id).unwrap();
+    let events = task.activity_history();
+    assert_eq!(
+        events
+            .iter()
+            .map(TaskActivityEvent::summary)
+            .collect::<Vec<_>>(),
+        [summaries[0], summaries[1], summaries[2], legacy_summary]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(TaskActivityEvent::sequence)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(
+        events[0].tool_call_id().map(crate::ToolCallId::as_str),
+        Some("call-first")
+    );
+    assert!(events[1..]
+        .iter()
+        .all(|event| event.tool_call_id().is_none()));
+    assert_eq!(
+        task.get_turn(turn_id).unwrap().activity_history(),
+        &summaries
+    );
+}
+
+#[test]
+fn checkpoint_versions_one_and_two_restore_activity_without_call_ids() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task_id = session.create_task("restore legacy activity").id();
+    let task = session.get_task_mut(task_id).unwrap();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+    session
+        .complete_turn_with_activity(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "completed".to_owned(),
+            },
+            &[TurnActivitySummary::FileRead { bytes_read: 3 }],
+        )
+        .unwrap();
+
+    let current = session.export_checkpoint().unwrap();
+    for version in [1, 2] {
+        let mut document: serde_json::Value = serde_json::from_slice(&current).unwrap();
+        document["version"] = serde_json::json!(version);
+        for event in document["tasks"][0]["activity_history"]
+            .as_array_mut()
+            .unwrap()
+        {
+            event.as_object_mut().unwrap().remove("tool_call_id");
+        }
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let restored =
+            TaskSession::restore_checkpoint_in_workspace(&bytes, workspace.0.path()).unwrap();
+        let event = &restored.get_task(task_id).unwrap().activity_history()[0];
+        assert_eq!(
+            event.summary(),
+            TurnActivitySummary::FileRead { bytes_read: 3 }
+        );
+        assert!(event.tool_call_id().is_none());
+    }
+}
+
+#[test]
+fn checkpoint_version_three_round_trips_a_valid_call_id() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task_id = session.create_task("round trip activity ID").id();
+    let task = session.get_task_mut(task_id).unwrap();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+    let summary = TurnActivitySummary::FileRead { bytes_read: 9 };
+    session
+        .complete_turn_with_correlated_activity(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "completed".to_owned(),
+            },
+            &[CorrelatedTurnActivity {
+                summary,
+                tool_call_id: Some(crate::ToolCallId::parse("call-round-trip").unwrap()),
+            }],
+        )
+        .unwrap();
+
+    let bytes = session.export_checkpoint().unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(document["version"], 3);
+    assert_eq!(
+        document["tasks"][0]["activity_history"][0]["tool_call_id"],
+        "call-round-trip"
+    );
+
+    let restored =
+        TaskSession::restore_checkpoint_in_workspace(&bytes, workspace.0.path()).unwrap();
+    let event = &restored.get_task(task_id).unwrap().activity_history()[0];
+    assert_eq!(event.summary(), summary);
+    assert_eq!(
+        event.tool_call_id().map(crate::ToolCallId::as_str),
+        Some("call-round-trip")
+    );
+}
+
+#[test]
+fn checkpoint_version_three_rejects_an_invalid_call_id() {
+    let workspace = TempWorkspace::new();
+    let mut session = TaskSession::new_in_workspace(workspace.0.path()).unwrap();
+    let task_id = session.create_task("reject invalid activity ID").id();
+    let task = session.get_task_mut(task_id).unwrap();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+    session
+        .complete_turn_with_correlated_activity(
+            task_id,
+            turn_id,
+            TurnOutcome::Success {
+                result: "completed".to_owned(),
+            },
+            &[CorrelatedTurnActivity {
+                summary: TurnActivitySummary::FileRead { bytes_read: 4 },
+                tool_call_id: Some(crate::ToolCallId::parse("call-valid").unwrap()),
+            }],
+        )
+        .unwrap();
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&session.export_checkpoint().unwrap()).unwrap();
+    document["tasks"][0]["activity_history"][0]["tool_call_id"] = serde_json::json!("call/invalid");
+    let invalid = serde_json::to_vec(&document).unwrap();
+
+    assert_eq!(
+        TaskSession::restore_checkpoint_in_workspace(&invalid, workspace.0.path()).unwrap_err(),
+        TaskSessionCheckpointError::InvalidCheckpoint,
     );
 }
 

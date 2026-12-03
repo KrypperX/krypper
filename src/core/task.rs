@@ -1,4 +1,5 @@
 use crate::tools::{capture_workspace_root, CliError, FileIdentity, WorkspaceRoot};
+use crate::ToolCallId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -565,13 +566,30 @@ impl TaskHistoryEvent {
     }
 }
 
+/// Internal activity input that keeps provider correlation beside one summary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CorrelatedTurnActivity {
+    pub(crate) summary: TurnActivitySummary,
+    pub(crate) tool_call_id: Option<ToolCallId>,
+}
+
+impl From<TurnActivitySummary> for CorrelatedTurnActivity {
+    fn from(summary: TurnActivitySummary) -> Self {
+        Self {
+            summary,
+            tool_call_id: None,
+        }
+    }
+}
+
 /// An immutable metadata-only action summary in a task's activity history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskActivityEvent {
     pub(super) task_id: Uuid,
     pub(super) turn_id: Uuid,
     pub(super) sequence: u64,
     pub(super) summary: TurnActivitySummary,
+    pub(super) tool_call_id: Option<ToolCallId>,
 }
 
 impl TaskActivityEvent {
@@ -593,6 +611,11 @@ impl TaskActivityEvent {
     /// Returns the action or stop summary without workspace data or result text.
     pub fn summary(&self) -> TurnActivitySummary {
         self.summary
+    }
+
+    /// Returns the validated opaque provider call ID associated with this activity, if present.
+    pub fn tool_call_id(&self) -> Option<&ToolCallId> {
+        self.tool_call_id.as_ref()
     }
 }
 
@@ -1018,14 +1041,14 @@ impl Task {
         turn_id: Uuid,
         outcome: TurnOutcome,
     ) -> Result<(), TurnCompletionError> {
-        self.complete_turn_with_activity(turn_id, outcome, &[])
+        self.complete_turn_with_correlated_activity(turn_id, outcome, &[])
     }
 
-    pub(super) fn complete_turn_with_activity(
+    pub(super) fn complete_turn_with_correlated_activity(
         &mut self,
         turn_id: Uuid,
         outcome: TurnOutcome,
-        activity: &[TurnActivitySummary],
+        activity: &[CorrelatedTurnActivity],
     ) -> Result<(), TurnCompletionError> {
         let turn_index = self
             .turns
@@ -1059,19 +1082,26 @@ impl Task {
         Ok(())
     }
 
-    pub(super) fn record_activity(&mut self, turn_index: usize, activity: &[TurnActivitySummary]) {
+    pub(super) fn record_activity(
+        &mut self,
+        turn_index: usize,
+        activity: &[CorrelatedTurnActivity],
+    ) {
         self.activity_history.reserve(activity.len());
         self.turns[turn_index]
             .activity_history
             .reserve(activity.len());
         let turn_id = self.turns[turn_index].id;
-        for summary in activity.iter().copied() {
-            self.turns[turn_index].activity_history.push(summary);
+        for activity in activity {
+            self.turns[turn_index]
+                .activity_history
+                .push(activity.summary);
             self.activity_history.push(TaskActivityEvent {
                 task_id: self.id,
                 turn_id,
                 sequence: self.activity_history.len() as u64 + 1,
-                summary,
+                summary: activity.summary,
+                tool_call_id: activity.tool_call_id.clone(),
             });
         }
     }
