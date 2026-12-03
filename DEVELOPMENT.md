@@ -400,9 +400,21 @@ not provide replay, resumption, transport reconnection, or automatic
 cancellation.
 
 Separately, task cancellation is passed to the opt-in native Responses and
-Anthropic decision-stream paths. Those paths stop before another read or frame
-after cancellation; a synchronous socket read already in progress remains
-bounded by the request timeout and cannot be interrupted immediately.
+Anthropic decision-stream paths. For requests with a task cancellation signal,
+hosted SSE transport uses `ureq`'s one-second per-read timeout and retries only
+that timeout while the task remains active. This lets the reader recheck
+cancellation during an idle response body without turning an ordinary idle
+interval into a stream failure. Cancellation is observed within one transport
+read interval; the existing 120-second overall request/body deadline remains
+in force. Requests without a cancellation signal keep their existing timeout
+behavior. See [`ureq`'s per-read timeout contract](https://docs.rs/ureq/3.5.2/ureq/config/struct.ConfigBuilder.html#method.timeout_per_read).
+
+`ureq` applies the per-read timeout to TLS and response-header reads as well as
+the body. A transport read that makes no progress for one second before the
+response body starts therefore fails the request. The client does not replay a
+request after it may have been sent. Other transport errors and overall/body
+timeouts remain terminal; a cancelled or incomplete stream never yields an
+action.
 
 The streaming module is transport-only and never grants tool authority,
 mutates task state, or persists event payloads. Future runtime integration

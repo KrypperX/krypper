@@ -707,6 +707,269 @@ fn serve_local_sse(body: &'static str) -> (String, std::thread::JoinHandle<()>) 
     (endpoint, server)
 }
 
+struct ControlledSseServer {
+    endpoint: String,
+    request_received: std::sync::mpsc::Receiver<()>,
+    send_headers: std::sync::mpsc::Sender<()>,
+    headers_sent: std::sync::mpsc::Receiver<()>,
+    send_body: std::sync::mpsc::Sender<()>,
+    body_write_succeeded: std::sync::mpsc::Receiver<bool>,
+    server: std::thread::JoinHandle<()>,
+}
+
+fn serve_controlled_sse(body: &'static str) -> ControlledSseServer {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+    let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
+    let (request_received_tx, request_received_rx) = mpsc::sync_channel(0);
+    let (send_headers_tx, send_headers_rx) = mpsc::channel();
+    let (headers_sent_tx, headers_sent_rx) = mpsc::sync_channel(0);
+    let (send_body_tx, send_body_rx) = mpsc::channel();
+    let (body_write_succeeded_tx, body_write_succeeded_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept request");
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let count = socket.read(&mut chunk).expect("read request");
+            assert_ne!(count, 0, "client closed before completing its request");
+            request.extend_from_slice(&chunk[..count]);
+            let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                continue;
+            };
+            let request_headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = request_headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .expect("request content length");
+            if request.len() >= header_end + 4 + content_length {
+                break;
+            }
+        }
+        request_received_tx.send(()).expect("test observes request");
+        if send_headers_rx.recv().is_ok() {
+            let response_headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket
+                .write_all(response_headers.as_bytes())
+                .expect("send SSE response headers");
+            headers_sent_tx
+                .send(())
+                .expect("test observes response headers");
+            if send_body_rx.recv().is_ok() {
+                let succeeded = socket.write_all(body.as_bytes()).is_ok();
+                body_write_succeeded_tx
+                    .send(succeeded)
+                    .expect("test observes body write result");
+            }
+        }
+    });
+
+    ControlledSseServer {
+        endpoint,
+        request_received: request_received_rx,
+        send_headers: send_headers_tx,
+        headers_sent: headers_sent_rx,
+        send_body: send_body_tx,
+        body_write_succeeded: body_write_succeeded_rx,
+        server,
+    }
+}
+
+struct ControlledSseClient {
+    cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    received_frames: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    finished: std::sync::mpsc::Receiver<bool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+fn start_controlled_sse_client(endpoint: String) -> ControlledSseClient {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let received_frames = Arc::new(AtomicUsize::new(0));
+    let (finished_tx, finished) = mpsc::channel();
+    let client_cancellation = Arc::clone(&cancellation);
+    let client_received_frames = Arc::clone(&received_frames);
+    let thread = std::thread::spawn(move || {
+        let result = super::post_hosted_sse_with_headers_cancellation(
+            &super::hosted_model_agent(),
+            super::ModelProvider::OpenAi,
+            &endpoint,
+            "local-test-key",
+            &[],
+            b"{}",
+            Some(&client_cancellation),
+            |_| {
+                client_received_frames.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        finished_tx
+            .send(result.is_ok())
+            .expect("test receives completion");
+    });
+
+    ControlledSseClient {
+        cancellation,
+        received_frames,
+        finished,
+        thread,
+    }
+}
+
+#[test]
+fn cancellable_hosted_sse_survives_multiple_idle_read_poll_intervals() {
+    use std::time::Duration;
+
+    let fixture = serve_controlled_sse("data: alive\n\n");
+    let client = start_controlled_sse_client(fixture.endpoint.clone());
+
+    fixture
+        .request_received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server received request");
+    fixture
+        .send_headers
+        .send(())
+        .expect("allow response headers");
+    fixture
+        .headers_sent
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server sent headers");
+    std::thread::sleep(Duration::from_millis(2_200));
+    assert!(
+        client.finished.try_recv().is_err(),
+        "idle stream ended before data"
+    );
+    fixture.send_body.send(()).expect("allow the delayed event");
+
+    assert!(client
+        .finished
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stream completes after delayed event"));
+    assert!(fixture
+        .body_write_succeeded
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server body write completed"));
+    drop(fixture.send_body);
+    fixture.server.join().expect("server completed");
+    client.thread.join().expect("client completed");
+    assert_eq!(
+        client
+            .received_frames
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[test]
+fn cancellation_stops_a_blocked_hosted_sse_body_read_within_two_seconds() {
+    use std::sync::mpsc::TryRecvError;
+    use std::time::Duration;
+
+    let fixture = serve_controlled_sse("data: must-not-be-processed\n\n");
+    let client = start_controlled_sse_client(fixture.endpoint.clone());
+
+    fixture
+        .request_received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server received request");
+    fixture
+        .send_headers
+        .send(())
+        .expect("allow response headers");
+    fixture
+        .headers_sent
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server sent headers");
+    std::thread::sleep(Duration::from_millis(1_200));
+    assert_eq!(client.finished.try_recv(), Err(TryRecvError::Empty));
+
+    client
+        .cancellation
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    fixture.send_body.send(()).expect("send later SSE frame");
+    assert!(fixture
+        .body_write_succeeded
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server attempted later frame"));
+    let responsive_result = client.finished.recv_timeout(Duration::from_secs(2));
+    let cancellation_was_responsive = responsive_result.is_ok();
+    drop(fixture.send_body);
+    fixture.server.join().expect("server completed");
+    let final_result = match responsive_result {
+        Ok(result) => Ok(result),
+        Err(_) => client.finished.recv_timeout(Duration::from_secs(2)),
+    };
+    client.thread.join().expect("client completed");
+
+    assert!(
+        cancellation_was_responsive,
+        "cancellation exceeded two seconds"
+    );
+    assert!(final_result.expect("cancelled client completed"));
+    assert_eq!(
+        client
+            .received_frames
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
+fn cancellation_stops_a_blocked_hosted_sse_response_header_read() {
+    use std::sync::mpsc::TryRecvError;
+    use std::time::Duration;
+
+    let fixture = serve_controlled_sse("data: must-not-be-processed\n\n");
+    let client = start_controlled_sse_client(fixture.endpoint.clone());
+
+    fixture
+        .request_received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server received request");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(client.finished.try_recv(), Err(TryRecvError::Empty));
+
+    client
+        .cancellation
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let responsive_result = client.finished.recv_timeout(Duration::from_secs(2));
+    let cancellation_was_responsive = responsive_result.is_ok();
+    drop(fixture.send_headers);
+    drop(fixture.send_body);
+    fixture.server.join().expect("server completed");
+    let final_result = match responsive_result {
+        Ok(result) => Ok(result),
+        Err(_) => client.finished.recv_timeout(Duration::from_secs(2)),
+    };
+    client.thread.join().expect("client completed");
+
+    assert!(
+        cancellation_was_responsive,
+        "cancellation exceeded two seconds"
+    );
+    assert!(final_result.expect("cancelled client completed"));
+    assert_eq!(
+        client
+            .received_frames
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
 #[test]
 fn responses_stream_stops_processing_frames_after_task_cancellation() {
     use super::{ResponsesDecisionSource, ResponsesProvider};
