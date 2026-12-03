@@ -5,7 +5,6 @@ use super::policy::{validate_test_filter, OfflineCargoPolicy};
 use super::result::ProcessResult;
 use crate::tools::WorkspaceRoot;
 use crate::ProcessExecutionProfile;
-#[cfg(target_os = "linux")]
 use krypper_sandbox::run_process_with_output_observer;
 use krypper_sandbox::{
     DirectoryDescriptors, LandlockRequirement, OfflineReadOnlyExecRequest, ProcessOutputObserver,
