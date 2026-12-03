@@ -36,6 +36,17 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn bounded_copy_rejects_a_destination_that_is_not_tmpfs() {
+    let f = Fixture::new();
+    let lower = File::open(&f.lower).unwrap();
+    let workspace = File::open(&f.upper).unwrap();
+
+    let error = copy_bounded_workspace(&lower, &workspace, ".").unwrap_err();
+
+    assert!(error.to_string().contains("destination is not a workspace tmpfs"));
+}
+
+#[test]
 fn copies_independent_files_and_preserves_link_entries_without_following() {
     let f = Fixture::new();
     host_fs::create_dir(f.lower.join("nested")).unwrap();

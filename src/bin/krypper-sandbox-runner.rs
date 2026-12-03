@@ -121,16 +121,7 @@ mod linux {
         bounded_copy: bool,
         policy_result: std::io::Result<LandlockSetupStatus>,
     ) -> i32 {
-        let mut status = match policy_result {
-            Ok(LandlockSetupStatus::Applied { abi }) if bounded_copy => {
-                RunnerStatus::BoundedWorkspaceApplied { abi }
-            }
-            Ok(LandlockSetupStatus::Applied { abi }) => RunnerStatus::Applied { abi },
-            Ok(LandlockSetupStatus::Unavailable { abi }) => RunnerStatus::Unavailable { abi },
-            Err(error) => RunnerStatus::Failed {
-                errno: error.raw_os_error().unwrap_or(libc::EIO),
-            },
-        };
+        let mut status = runner_status_after_landlock_setup(policy_result, bounded_copy);
         if invocation.managed_connect {
             if let RunnerStatus::Applied { abi } = status {
                 let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
@@ -153,8 +144,8 @@ mod linux {
                 };
             }
         }
-        if matches!(status, RunnerStatus::Unavailable { .. })
-            && invocation.requirement == Requirement::Required
+        if !runner_setup_allows_payload(status, invocation.requirement)
+            && matches!(status, RunnerStatus::Unavailable { .. })
         {
             return report_status(status);
         }
@@ -169,7 +160,7 @@ mod linux {
             );
             return 125;
         };
-        if matches!(status, RunnerStatus::Failed { .. }) {
+        if !runner_setup_allows_payload(status, invocation.requirement) {
             let _ = write_status(&mut status_pipe, status);
             return 125;
         }
@@ -205,6 +196,32 @@ mod linux {
         let error = payload.exec();
         eprintln!("offline process exec failed: {error}");
         126
+    }
+
+    fn runner_status_after_landlock_setup(
+        policy_result: std::io::Result<LandlockSetupStatus>,
+        bounded_copy: bool,
+    ) -> RunnerStatus {
+        match policy_result {
+            Ok(LandlockSetupStatus::Applied { abi }) if bounded_copy => {
+                RunnerStatus::BoundedWorkspaceApplied { abi }
+            }
+            Ok(LandlockSetupStatus::Applied { abi }) => RunnerStatus::Applied { abi },
+            Ok(LandlockSetupStatus::Unavailable { abi }) => RunnerStatus::Unavailable { abi },
+            Err(error) => RunnerStatus::Failed {
+                errno: error.raw_os_error().unwrap_or(libc::EIO),
+            },
+        }
+    }
+
+    fn runner_setup_allows_payload(status: RunnerStatus, requirement: Requirement) -> bool {
+        match status {
+            RunnerStatus::Failed { .. } => false,
+            RunnerStatus::Unavailable { .. } => requirement == Requirement::Optional,
+            RunnerStatus::Applied { .. }
+            | RunnerStatus::BoundedWorkspaceApplied { .. }
+            | RunnerStatus::ManagedConnectApplied { .. } => true,
+        }
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -464,8 +481,13 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
-        use super::{parse_invocation, Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD};
+        use super::{
+            parse_invocation, runner_setup_allows_payload, runner_status_after_landlock_setup,
+            Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD,
+        };
         use krypper_sandbox::runner_contract::RUNNER_MOUNT_PATH;
+        use krypper_sandbox::runner_protocol::RunnerStatus;
+        use krypper_sandbox::LandlockSetupStatus;
         use std::cell::Cell;
 
         #[test]
@@ -490,6 +512,34 @@ mod linux {
             assert_eq!(exit_code, 125);
             assert!(failure_reported.get());
             assert!(!payload_started.get());
+        }
+
+        #[test]
+        fn bounded_workspace_landlock_failure_stops_before_payload_path() {
+            let payload_started = Cell::new(false);
+            let status = runner_status_after_landlock_setup(
+                Err(std::io::Error::other("Landlock setup failed")),
+                true,
+            );
+
+            assert!(matches!(status, RunnerStatus::Failed { .. }));
+            assert!(!runner_setup_allows_payload(status, Requirement::Required));
+            if runner_setup_allows_payload(status, Requirement::Required) {
+                payload_started.set(true);
+            }
+
+            assert!(!payload_started.get());
+        }
+
+        #[test]
+        fn required_landlock_unavailable_stops_before_payload_path() {
+            let status = runner_status_after_landlock_setup(
+                Ok(LandlockSetupStatus::Unavailable { abi: None }),
+                true,
+            );
+
+            assert!(!runner_setup_allows_payload(status, Requirement::Required));
+            assert!(runner_setup_allows_payload(status, Requirement::Optional));
         }
 
         #[test]
