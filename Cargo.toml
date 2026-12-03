@@ -15,6 +15,9 @@ publish = false
 members = ["crates/krypper-sandbox"]
 resolver = "2"
 
+[features]
+bounded-workspace-host-fixture = ["krypper-sandbox/bounded-workspace-host-fixture"]
+
 [dependencies]
 krypper-sandbox = { version = "0.1.0", path = "crates/krypper-sandbox" }
 ignore = "0.4.34"

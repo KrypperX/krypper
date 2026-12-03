@@ -1163,6 +1163,8 @@ pub struct SandboxRunRequest {
     pub(crate) limits: RunLimits,
     pub(crate) cancelled: Arc<AtomicBool>,
     pub(crate) spawn_gate: Option<SpawnAuthorizationGate>,
+    #[cfg(feature = "bounded-workspace-host-fixture")]
+    pub(crate) bounded_workspace_host_fixture: bool,
 }
 
 /// The action supplied by Sandbox to start its already-constructed payload command.
@@ -1216,6 +1218,8 @@ impl SandboxRunRequest {
             limits,
             cancelled,
             spawn_gate: None,
+            #[cfg(feature = "bounded-workspace-host-fixture")]
+            bounded_workspace_host_fixture: false,
         }
     }
 
@@ -1234,8 +1238,45 @@ impl SandboxRunRequest {
         self
     }
 
+    /// Allow only the opt-in host fixture to exercise the exact staged profile.
+    #[cfg(feature = "bounded-workspace-host-fixture")]
+    #[doc(hidden)]
+    pub fn with_bounded_workspace_host_fixture(mut self) -> Self {
+        self.bounded_workspace_host_fixture = true;
+        self
+    }
+
+    #[cfg(feature = "bounded-workspace-host-fixture")]
+    fn allows_bounded_workspace_host_fixture(&self) -> bool {
+        self.bounded_workspace_host_fixture
+            && std::env::var_os("KRYPPER_REAL_SANDBOX").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            && std::env::var_os("KRYPPER_REAL_BOUNDED_WORKSPACE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            && self.requirements.workspace == WorkspaceRequirement::BoundedCopyV1
+            && ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+                self.requirements.executable,
+                self.requirements.arguments.clone(),
+                &self.requirements.working_directory,
+            )
+            .as_ref()
+                == Ok(&self.requirements)
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
-        if !self.requirements.has_supported_shape() {
+        let mut supported = self.requirements.has_supported_shape();
+        if self.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+            // No released Product path opts in. The fixture separately binds the exact shape.
+            #[cfg(feature = "bounded-workspace-host-fixture")]
+            {
+                supported = self.allows_bounded_workspace_host_fixture();
+            }
+            #[cfg(not(feature = "bounded-workspace-host-fixture"))]
+            {
+                supported = false;
+            }
+        }
+        if !supported {
             return Err("execution requirements do not match a supported profile");
         }
         if self.requirements.is_fixed_offline_cargo_test() {
@@ -1243,7 +1284,13 @@ impl SandboxRunRequest {
         } else if self.test_filter.is_some()
             || self.landlock_requirement != LandlockRequirement::Required
         {
-            return Err("read-only exec requires direct argv and mandatory Landlock");
+            return Err(
+                if self.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+                    "bounded workspace exec requires direct argv and mandatory Landlock"
+                } else {
+                    "read-only exec requires direct argv and mandatory Landlock"
+                },
+            );
         }
         self.limits
             .validate_against(self.requirements.profile_limits())?;
@@ -1778,6 +1825,10 @@ fn run_offline_cargo_with_backend_and_output_observer(
     let mut required_controls = OFFLINE_CARGO_REQUIRED_CONTROLS.to_vec();
     if request.requirements.is_read_only_exec_v1() {
         required_controls.push(SandboxControl::LandlockFilesystemWrites);
+    }
+    if request.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+        required_controls.push(SandboxControl::LandlockFilesystemWrites);
+        required_controls.push(SandboxControl::BoundedWorkspaceSnapshot);
     }
     if request.requirements.uses_isolated_loopback() {
         required_controls.push(SandboxControl::IsolatedLoopbackNetwork);
@@ -2478,6 +2529,28 @@ mod execution_contract_tests {
                 "../outside",
             ),
             Err(ExecutionRequirementsError::InvalidWorkingDirectory)
+        );
+    }
+
+    #[test]
+    fn bounded_workspace_default_request_never_reaches_the_spawn_gate() {
+        let requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Cargo,
+            vec!["check".into()],
+            ".",
+        )
+        .unwrap();
+        let limits = requirements.profile_limits().to_run_limits().unwrap();
+        let request = request_with(requirements, limits)
+            .with_landlock_requirement(LandlockRequirement::Required)
+            .with_spawn_gate(Box::new(|_, _| {
+                panic!("staged profile must remain disabled by default")
+            }));
+        let result = run_process(request);
+        assert_eq!(result.outcome, SandboxOutcome::Denied);
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("execution requirements do not match a supported profile")
         );
     }
 

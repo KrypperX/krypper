@@ -40,7 +40,8 @@ impl SandboxExecutionBackend for Backend {
         match control {
             crate::SandboxControl::LandlockFilesystemWrites => true,
             crate::SandboxControl::IsolatedLoopbackNetwork => true,
-            crate::SandboxControl::SeccompFilter => {
+            crate::SandboxControl::BoundedWorkspaceSnapshot
+            | crate::SandboxControl::SeccompFilter => {
                 cfg!(all(
                     target_endian = "little",
                     any(

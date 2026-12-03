@@ -6,6 +6,9 @@ rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 
+[features]
+bounded-workspace-host-fixture = []
+
 [dependencies]
 httparse = "1.10"
 libc = "0.2"

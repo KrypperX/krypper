@@ -418,6 +418,12 @@ fn execute_direct_exec(
     )
     .with_landlock_requirement(LandlockRequirement::Required)
     .with_spawn_gate(spawn_gate);
+    #[cfg(all(test, feature = "bounded-workspace-host-fixture"))]
+    let request = if process_profile == ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1 {
+        request.with_bounded_workspace_host_fixture()
+    } else {
+        request
+    };
     from_runner(
         krypper_sandbox::run_process_with_output_observer(request, observer),
         None,

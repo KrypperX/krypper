@@ -182,3 +182,29 @@ and cannot create new Unix sockets. These filters do not replace filesystem conf
 arbitrary syscalls safe.
 Ordinary CI evaluates the generated BPF policy and Bubblewrap command construction, but cannot establish
 that the host Bubblewrap version accepts the descriptor or that the kernel enforces the filter.
+
+### Draft-only disposable workspace profile
+
+The disposable profile is not enabled for ordinary Product calls. On a compatible Linux host,
+the fixture-only feature plus both exact environment opt-ins stage the same typed approval,
+TaskSession gate, Bubblewrap command, trusted runner and cgroup supervisor for the behavioral
+test. The host also needs a working Landlock ABI supported by the runner (currently 3 through 12)
+and Bubblewrap support for pinned FD binds and sized tmpfs mounts. No deployment is implied by
+building the test fixture.
+
+```bash
+git rev-parse HEAD
+cargo build --bins --locked
+KRYPPER_REAL_SANDBOX=1 \
+KRYPPER_REAL_BOUNDED_WORKSPACE=1 \
+KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
+KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+cargo test --locked --offline --lib --features bounded-workspace-host-fixture \
+  real_bounded_workspace -- --ignored --nocapture --test-threads=1
+```
+
+The fixture checks nested cwd, temporary writes and next-run freshness, unchanged source files,
+denied reads/listing at the lower mount, scratch-only writes outside the snapshot, memory and
+swap controls, clean teardown, and denial before payload on copy quota or cwd validation errors.
+A `SKIP`, a failed host prerequisite, or ordinary CI is not evidence that these controls work on a
+real host.

@@ -21,6 +21,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+#[cfg(feature = "bounded-workspace-host-fixture")]
+mod bounded_workspace;
 mod cargo;
 mod environment;
 mod isolated_loopback;
