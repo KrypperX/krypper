@@ -72,19 +72,55 @@ mod linux {
         }
 
         let bounded_copy = invocation.profile_id == BOUNDED_COPY_EXEC_PROFILE_ID;
-        let policy_result = if bounded_copy {
+        if bounded_copy {
+            let working_directory = invocation.working_directory.clone();
             // This descriptor originally supplied the Bubblewrap read-only bind. A pathname
             // open below pins the actual lower mount, not the original host-side descriptor.
-            if let Err(error) = close_if_open(WORKSPACE_MOUNT.0)
-                .and_then(|()| prepare_bounded_workspace(&invocation.working_directory))
-            {
-                eprintln!("bounded workspace preparation failed before payload: {error}");
-                return report_failure(error.raw_os_error().unwrap_or(libc::EIO));
-            }
-            krypper_sandbox::apply_bounded_workspace_landlock_policy()
-        } else {
-            apply_landlock_write_policy()
-        };
+            return run_after_bounded_workspace_copy(
+                || {
+                    close_if_open(WORKSPACE_MOUNT.0)
+                        .and_then(|()| prepare_bounded_workspace(&working_directory))
+                },
+                |error| {
+                    eprintln!("bounded workspace preparation failed before payload: {error}");
+                    report_failure(error.raw_os_error().unwrap_or(libc::EIO))
+                },
+                || {
+                    finish_after_setup(
+                        invocation,
+                        payload_cwd,
+                        true,
+                        krypper_sandbox::apply_bounded_workspace_landlock_policy(),
+                    )
+                },
+            );
+        }
+
+        finish_after_setup(
+            invocation,
+            payload_cwd,
+            false,
+            apply_landlock_write_policy(),
+        )
+    }
+
+    fn run_after_bounded_workspace_copy<T>(
+        prepare: impl FnOnce() -> std::io::Result<()>,
+        on_failure: impl FnOnce(std::io::Error) -> T,
+        on_success: impl FnOnce() -> T,
+    ) -> T {
+        match prepare() {
+            Ok(()) => on_success(),
+            Err(error) => on_failure(error),
+        }
+    }
+
+    fn finish_after_setup(
+        invocation: Invocation,
+        payload_cwd: String,
+        bounded_copy: bool,
+        policy_result: std::io::Result<LandlockSetupStatus>,
+    ) -> i32 {
         let mut status = match policy_result {
             Ok(LandlockSetupStatus::Applied { abi }) if bounded_copy => {
                 RunnerStatus::BoundedWorkspaceApplied { abi }
@@ -430,6 +466,31 @@ mod linux {
     mod tests {
         use super::{parse_invocation, Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD};
         use krypper_sandbox::runner_contract::RUNNER_MOUNT_PATH;
+        use std::cell::Cell;
+
+        #[test]
+        fn bounded_workspace_copy_failure_stops_before_payload_path() {
+            let failure_reported = Cell::new(false);
+            let payload_started = Cell::new(false);
+
+            let exit_code = super::run_after_bounded_workspace_copy(
+                || Err(std::io::Error::other("snapshot copy failed")),
+                |error| {
+                    assert_eq!(error.to_string(), "snapshot copy failed");
+                    failure_reported.set(true);
+                    125
+                },
+                || {
+                    // The success continuation owns the status/ACK exchange and payload exec.
+                    payload_started.set(true);
+                    0
+                },
+            );
+
+            assert_eq!(exit_code, 125);
+            assert!(failure_reported.get());
+            assert!(!payload_started.get());
+        }
 
         #[test]
         fn bounded_copy_runner_requires_landlock_and_starts_at_tmpfs_root() {
