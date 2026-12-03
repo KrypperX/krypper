@@ -16,18 +16,15 @@ use crate::harness::context::ObservationCompactionReport;
 use crate::routing::{AutomaticRoutingRequest, RoutingCandidate, RoutingSelection};
 use serde_json::Value;
 use std::error::Error;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use std::{fmt, io};
 use uuid::Uuid;
 
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-static TASK_CANCELLED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-static TASK_SIGNAL_HANDLER: OnceLock<io::Result<()>> = OnceLock::new();
 
 pub(super) struct CliFallbackRuntime {
     store: TaskRoutingStateStore,
@@ -47,16 +44,12 @@ pub(super) struct CliFallbackRuntime {
 #[derive(Debug)]
 pub(super) enum CliFallbackRuntimeError {
     TaskRoutingState(TaskRoutingStateError),
-    CancellationRegistration(&'static io::Error),
 }
 
 impl fmt::Display for CliFallbackRuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TaskRoutingState(error) => error.fmt(formatter),
-            Self::CancellationRegistration(_) => {
-                formatter.write_str("could not register task cancellation handler")
-            }
         }
     }
 }
@@ -65,7 +58,6 @@ impl Error for CliFallbackRuntimeError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::TaskRoutingState(error) => Some(error),
-            Self::CancellationRegistration(error) => Some(*error),
         }
     }
 }
@@ -73,6 +65,7 @@ impl Error for CliFallbackRuntimeError {
 pub(super) struct CliFallbackRuntimeConfig<'a> {
     pub(super) paths: &'a UserSettingsPaths,
     pub(super) task_id: Uuid,
+    pub(super) cancellation: Arc<AtomicBool>,
     pub(super) resumed: bool,
     pub(super) initial_selection: RoutingSelection,
     pub(super) initial_source: ModelDecisionSource,
@@ -90,8 +83,6 @@ impl CliFallbackRuntime {
             .map_err(CliFallbackRuntimeError::TaskRoutingState)?;
         let (store, _) = TaskRoutingStateStore::open(config.paths, config.task_id)
             .map_err(CliFallbackRuntimeError::TaskRoutingState)?;
-        let cancellation = task_cancellation_signal()
-            .map_err(CliFallbackRuntimeError::CancellationRegistration)?;
         Ok(Self {
             task_state: cli_fallback_task_state(config.resumed, store.checkpoint().as_ref()),
             store,
@@ -104,7 +95,7 @@ impl CliFallbackRuntime {
             last_observation_compaction: None,
             last_token_usage: None,
             turn_boundary_confirmed: false,
-            cancellation,
+            cancellation: config.cancellation,
         })
     }
 
@@ -304,21 +295,6 @@ impl FallbackRuntime for CliFallbackRuntime {
     fn needs_root_project_guidance(&self) -> bool {
         true
     }
-}
-
-fn task_cancellation_signal() -> Result<Arc<AtomicBool>, &'static io::Error> {
-    let cancellation = Arc::clone(TASK_CANCELLED.get_or_init(|| Arc::new(AtomicBool::new(false))));
-    let registration = TASK_SIGNAL_HANDLER.get_or_init(|| {
-        signal_hook::flag::register_conditional_shutdown(
-            signal_hook::consts::SIGINT,
-            130,
-            Arc::clone(&cancellation),
-        )?;
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancellation))
-            .map(|_| ())
-    });
-    registration.as_ref()?;
-    Ok(cancellation)
 }
 
 fn wait_until_or_cancelled(cancellation: &AtomicBool, delay: Duration) -> bool {
@@ -610,6 +586,7 @@ mod tests {
         let error = CliFallbackRuntime::new(CliFallbackRuntimeConfig {
             paths: &paths,
             task_id,
+            cancellation: Arc::new(AtomicBool::new(false)),
             resumed: true,
             initial_selection: RoutingSelection {
                 provider: Some("ollama".to_owned()),
@@ -638,26 +615,6 @@ mod tests {
             .and_then(|source| source.downcast_ref::<TaskRoutingStateError>())
             .expect("runtime error preserves task-state source");
         assert!(state_error.source().is_some());
-    }
-
-    #[test]
-    fn cancellation_registration_error_preserves_message_and_io_source() {
-        static REGISTRATION_FAILURE: OnceLock<io::Error> = OnceLock::new();
-        let cause = REGISTRATION_FAILURE.get_or_init(|| io::ErrorKind::PermissionDenied.into());
-        let error = CliFallbackRuntimeError::CancellationRegistration(cause);
-        assert_eq!(
-            error.to_string(),
-            "could not register task cancellation handler"
-        );
-        assert_eq!(
-            error
-                .source()
-                .unwrap()
-                .downcast_ref::<io::Error>()
-                .unwrap()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
     }
 
     #[test]
@@ -728,6 +685,7 @@ mod tests {
             reason: crate::routing::SelectionReasonCode::ManualOverride,
         };
         let forwarded = Arc::new(AtomicBool::new(false));
+        let cancellation = Arc::new(AtomicBool::new(false));
         let initial_source = ModelDecisionSource::from_source_for_test(
             AdapterId::new("cli-fallback-cancellation-test"),
             CancellationProbe {
@@ -737,6 +695,7 @@ mod tests {
         let mut runtime = CliFallbackRuntime::new(CliFallbackRuntimeConfig {
             paths: &paths,
             task_id: Uuid::new_v4(),
+            cancellation: Arc::clone(&cancellation),
             resumed: false,
             initial_selection: selection.clone(),
             initial_source,
@@ -746,13 +705,111 @@ mod tests {
             observation_context_budget_bytes: None,
         })
         .expect("new CLI fallback runtime");
-        runtime.cancellation = Arc::new(AtomicBool::new(false));
-        let cancellation = AtomicBool::new(false);
 
         let response =
             runtime.decide_with_cancellation(&selection, "goal", &[], None, Some(&cancellation));
 
         assert_eq!(response.action(), &WorkspaceAction::Cancel);
         assert!(forwarded.load(Ordering::SeqCst));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_fallback_runtime_forwards_its_signal_cancellation_to_the_provider() {
+        use crate::brain::{AdapterId, ProviderDecisionSource};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct SignalProbe {
+            observed_cancellation: Arc<AtomicBool>,
+        }
+
+        impl BoundedDecisionSource for SignalProbe {
+            fn choose_action(
+                &mut self,
+                _goal: &str,
+                _observations: &[WorkspaceObservation],
+            ) -> WorkspaceAction {
+                WorkspaceAction::Continue
+            }
+
+            fn choose_action_with_cancellation(
+                &mut self,
+                _goal: &str,
+                _observations: &[WorkspaceObservation],
+                _guidance: Option<&str>,
+                cancellation: Option<&AtomicBool>,
+            ) -> WorkspaceAction {
+                // SAFETY: this test registered SIGUSR1 to set the fallback runtime's flag.
+                unsafe {
+                    libc::raise(signal_hook::consts::SIGUSR1);
+                }
+                self.observed_cancellation.store(
+                    cancellation.is_some_and(|flag| flag.load(Ordering::SeqCst)),
+                    Ordering::SeqCst,
+                );
+                WorkspaceAction::Cancel
+            }
+        }
+
+        impl ProviderDecisionSource for SignalProbe {}
+
+        let directory = TempDir::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let paths = UserSettingsPaths {
+            model: directory.path().join("config.toml"),
+            credentials: directory.path().join("credentials.json"),
+            permission_mode: directory.path().join("permission-mode"),
+            provider_profiles: directory.path().join("provider-profiles.json"),
+            model_evidence: directory.path().join("model-evidence.json"),
+            model_evidence_key: directory.path().join("model-evidence.key"),
+            offline_process: directory.path().join("offline-process.json"),
+        };
+        let selection = RoutingSelection {
+            provider: Some("openai".to_owned()),
+            model: "test-model".to_owned(),
+            reason: crate::routing::SelectionReasonCode::ManualOverride,
+        };
+        let observed_cancellation = Arc::new(AtomicBool::new(false));
+        let task_cancellation = Arc::new(AtomicBool::new(false));
+        let _registration = signal_hook::flag::register(
+            signal_hook::consts::SIGUSR1,
+            Arc::clone(&task_cancellation),
+        )
+        .expect("register fallback signal");
+        let initial_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("cli-fallback-signal-cancellation-test"),
+            SignalProbe {
+                observed_cancellation: Arc::clone(&observed_cancellation),
+            },
+        );
+        let mut runtime = CliFallbackRuntime::new(CliFallbackRuntimeConfig {
+            paths: &paths,
+            task_id: Uuid::new_v4(),
+            cancellation: Arc::clone(&task_cancellation),
+            resumed: false,
+            initial_selection: selection.clone(),
+            initial_source,
+            action_budget: 1,
+            ollama_endpoint: SocketAddr::from(([127, 0, 0, 1], 11434)),
+            repository_context: None,
+            observation_context_budget_bytes: None,
+        })
+        .expect("new CLI fallback runtime");
+
+        let response = runtime.decide_with_cancellation(
+            &selection,
+            "goal",
+            &[],
+            None,
+            Some(&task_cancellation),
+        );
+
+        assert_eq!(response.action(), &WorkspaceAction::Cancel);
+        assert!(observed_cancellation.load(Ordering::SeqCst));
     }
 }
