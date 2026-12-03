@@ -260,19 +260,22 @@ remain metadata-only: they do not contain user text, workspace paths, action
 arguments, or action results; an activity may include its validated bounded
 tool-call ID.
 
-Keep `next_cursor` only after processing the full page and pass it back as
-`--after` while `has_more` is true. A page has at most 128 records per log; a
-smaller limit can be selected (1–128). In `events` format, envelope sequences
-start at 1 for each command invocation and describe delivery order within that
-page; they are not replay cursors or a combined chronology for the two logs.
-Deduplicate with task ID, event type, and that history's position:
+Keep `next_cursor` only after processing the full page. Pass it back as
+`--after` while `has_more` is true, or retain it to continue when a later saved
+checkpoint appends to the same task history. New version 2 cursors bind the
+TaskSession/task IDs and the projected lifecycle/activity records through
+their independent positions. They remain valid across checkpoint updates only
+when that acknowledged prefix is unchanged; changed or truncated prefixes
+expire. Earlier version 1 cursors remain bound to the exact checkpoint bytes
+that created them. A page has at most 128 records per log; a smaller limit can
+be selected (1–128). In `events` format, envelope sequences start at 1 for each
+command invocation and describe delivery order within that page; they are not
+replay cursors or a combined chronology for the two logs. Deduplicate with
+task ID, event type, and that history's position:
 `history_position` for lifecycle events and `activity_position` for activity
 events. Retrying with the same input is read-only. The cursor is not an
-authorization token. It works across processes only for the **same checkpoint
-bytes**. For a new or changed checkpoint, discard the old view and start
-without a cursor. This replays only the immutable checkpoint snapshot; it does
-not tail a running task or recover events that were never saved in that
-checkpoint.
+authorization token. This reads only saved checkpoint history; it does not
+tail a running task or recover events that were never saved in a checkpoint.
 
 ### Observation context compaction
 
