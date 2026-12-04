@@ -6,15 +6,14 @@ it does not make live requests or establish account/model interoperability.
 
 ## Krypper status at the time of evaluation
 
-Krypper currently declares native decision streaming for OpenAI Responses, xAI
-Responses, Anthropic Messages, and Ollama. Gemini and the seven built-in
-OpenAI-compatible chat-completions selectors declare it unsupported. Gemini
-uses the `:generateContent` endpoint; the chat-completions adapters send
-`stream: false`. No local streamed-action fixtures cover these adapters. See
-[`DEVELOPMENT.md`](../DEVELOPMENT.md#structured-streaming-foundation), the
-[provider descriptors](../src/brain/providers/provider_catalog.rs), and the
-[compatible request builder](../src/brain/providers/compatible.rs). Ollama is
-the delivered local NDJSON baseline; this note does not re-evaluate it.
+Krypper declares native decision streaming for built-in OpenAI Responses, xAI
+Responses, Anthropic Messages, Ollama, and opt-in Gemini. The compatible-chat
+catalog does not advertise streaming: the Groq pilot below is limited to
+one explicit route/model, and other compatible-chat requests keep
+`stream: false`. See [the implementation notes](../DEVELOPMENT.md#structured-streaming-foundation),
+[provider descriptors](../src/brain/providers/provider_catalog.rs), and
+[compatible request builder](../src/brain/providers/compatible.rs). Ollama
+is the delivered local NDJSON baseline; this note does not re-evaluate it.
 
 The provider docs below establish that a route or model family advertises a
 streaming API. They do not prove that every model, account, gateway policy, or
@@ -89,10 +88,14 @@ local tool-use guide includes a streamed tool-use loop. The API supports only
 `n = 1`; models and tool features remain model-specific. Chunks may carry
 content and tool-call deltas.
 
-**Assessment.** Supportable on the fixed Groq Chat Completions endpoint.
+**Assessment.** The opt-in pilot targets only the built-in Groq Chat Completions
+route and `openai/gpt-oss-120b` (the model in Groq’s streaming tool-use example).
+Set `KRYPPER_GROQ_STREAM=1` to try decision streaming; all other routes/models
+and configurations retain their non-streaming baseline. No JSONL text preview
+is enabled. This is synthetic offline wire evidence, not live model validation.
 Assemble tool calls by index, preserve IDs/name and argument fragments, and
-validate only after `finish_reason: "tool_calls"` and clean stream completion.
-Treat mid-stream errors as failures. Unverified in Krypper.
+validate only after `finish_reason: "tool_calls"`, `[DONE]`, and clean stream
+completion. Treat errors or truncation as failures without retry or fallback.
 
 **Sources:** [Chat API reference](https://console.groq.com/docs/api-reference),
 [streaming tool use](https://console.groq.com/docs/tool-use/local-tool-calling).

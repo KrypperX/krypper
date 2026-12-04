@@ -1,11 +1,13 @@
 mod anthropic;
 mod gemini;
+mod groq;
 mod responses;
 
 use crate::contracts::sse::SseFrame;
 
 pub(crate) use anthropic::{AnthropicAssemblyError, AnthropicFinalActions};
 pub(super) use gemini::GeminiStream;
+pub(super) use groq::GroqStream;
 pub use responses::{
     ArgumentsError, ResponsesArguments, ResponsesCallBatch, ResponsesFinalActions,
 };

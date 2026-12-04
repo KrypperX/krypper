@@ -1939,3 +1939,169 @@ fn mistral_credentials_bind_to_the_fixed_endpoint() {
     assert_eq!(api_key, key);
     assert!(headers.is_empty());
 }
+
+#[test]
+fn groq_stream_pilot_only_uses_built_in_exact_model() {
+    use super::{
+        OpenAiCompatibleCredentials, OpenAiCompatibleDecisionSource, OpenAiCompatibleProvider,
+    };
+
+    let builtin = |model, credentials| {
+        OpenAiCompatibleDecisionSource::new(model, credentials, 1).expect("built-in adapter")
+    };
+    let key = || "local-fixture-key".to_owned();
+    assert!(builtin(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq { api_key: key() }
+    )
+    .groq_stream_eligible());
+    assert!(!builtin(
+        "openai/gpt-oss-20b",
+        OpenAiCompatibleCredentials::Groq { api_key: key() }
+    )
+    .groq_stream_eligible());
+    assert!(!OpenAiCompatibleDecisionSource::with_endpoint(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleProvider::Groq,
+        key(),
+        1,
+        "http://127.0.0.1:1".to_owned()
+    )
+    .groq_stream_eligible());
+    assert!(!OpenAiCompatibleDecisionSource::with_profile_endpoint(
+        "openai/gpt-oss-120b",
+        key(),
+        1,
+        "http://127.0.0.1:1".to_owned()
+    )
+    .groq_stream_eligible());
+}
+
+#[test]
+fn groq_stream_pilot_assembles_one_completed_action_on_exact_wire_route() {
+    use super::OpenAiCompatibleDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"local-call\",\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{\\\"result\\\":\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"done\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (endpoint, server) = serve_local_sse(body);
+    let mut source = OpenAiCompatibleDecisionSource::groq_stream_pilot_for_test(format!(
+        "{endpoint}/openai/v1/chat/completions"
+    ));
+    let outcome = source
+        .choose_with_streaming("finish", &[], None, None, true)
+        .expect("complete streamed decision");
+    assert_eq!(
+        outcome.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(
+        outcome.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("local-call")
+    );
+    let request = server.join().expect("completed loopback server");
+    let sep = request
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .expect("headers");
+    let headers = String::from_utf8_lossy(&request[..sep]).to_ascii_lowercase();
+    assert!(headers.starts_with("post /openai/v1/chat/completions "));
+    assert!(headers
+        .lines()
+        .any(|line| line == "accept: text/event-stream"));
+    assert!(headers
+        .lines()
+        .any(|line| line == "authorization: bearer local-groq-key"));
+    let request: serde_json::Value =
+        serde_json::from_slice(&request[sep + 4..]).expect("request body");
+    assert_eq!(request["model"], "openai/gpt-oss-120b");
+    assert_eq!(request["stream"], true);
+    assert_eq!(request["parallel_tool_calls"], false);
+}
+
+#[test]
+fn groq_stream_pilot_rejects_truncation_late_error_and_multiple_calls() {
+    use super::OpenAiCompatibleDecisionSource;
+    use serde_json::json;
+    let call = json!({"index":0,"type":"function","function":{
+        "name":"complete_task","arguments":"{\"result\":\"done\"}"
+    }});
+    let chunk = |calls| {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]})
+        )
+    };
+    let initial = chunk(json!([call]));
+    let finish =
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n";
+    let done = "data: [DONE]\n\n";
+    let failed_finish = finish.replace("tool_calls", "length");
+    for body in [
+        format!("{initial}{finish}"),
+        format!("{initial}{done}"),
+        format!("{initial}{failed_finish}{done}"),
+        format!("{initial}{finish}data: {{\"error\":{{}}}}\n\n{done}"),
+        format!("{initial}{finish}{done}data: {{\"error\":{{}}}}\n\n"),
+        format!("{}{finish}{done}", chunk(json!([call, call]))),
+    ] {
+        let (endpoint, server) = serve_local_sse(&body);
+        let mut source = OpenAiCompatibleDecisionSource::groq_stream_pilot_for_test(endpoint);
+        assert!(matches!(
+            source.choose_with_streaming("finish", &[], None, None, true),
+            Err(super::ModelError::ProviderInvalidToolCall(_, _))
+        ));
+        server.join().expect("single loopback request completed");
+    }
+}
+
+#[test]
+fn groq_stream_pilot_keeps_json_default_and_honors_preflight_cancel() {
+    use super::OpenAiCompatibleDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+    use std::sync::atomic::AtomicBool;
+
+    let body = serde_json::json!({"choices":[{
+        "finish_reason":"tool_calls",
+        "message":{"role":"assistant","tool_calls":[{
+            "type":"function","function":{"name":"complete_task","arguments":"{\"result\":\"done\"}"}
+        }]}
+    }]}).to_string();
+    let (endpoint, server) = serve_local_sse(&body);
+    let mut source = OpenAiCompatibleDecisionSource::groq_stream_pilot_for_test(endpoint);
+    let selected = source
+        .choose_with_streaming("finish", &[], None, None, false)
+        .expect("ordinary JSON decision");
+    assert_eq!(
+        selected.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    let request = server.join().expect("ordinary request completed");
+    let body_offset = request
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let request: serde_json::Value = serde_json::from_slice(&request[body_offset..]).unwrap();
+    assert_eq!(request["stream"], false);
+
+    let mut source = OpenAiCompatibleDecisionSource::groq_stream_pilot_for_test(
+        "http://127.0.0.1:1/must-not-connect".to_owned(),
+    );
+    let cancel = AtomicBool::new(true);
+    assert_eq!(
+        source
+            .choose_with_streaming("finish", &[], None, Some(&cancel), true)
+            .unwrap()
+            .action,
+        WorkspaceAction::Cancel
+    );
+}

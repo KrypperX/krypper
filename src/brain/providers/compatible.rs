@@ -519,6 +519,8 @@ fn parse_model_token_usage(response: &[u8]) -> Option<ModelTokenUsage> {
     .then_some(usage)
 }
 
+const GROQ_STREAM_PILOT_MODEL: &str = "openai/gpt-oss-120b";
+
 /// Bounded OpenAI-compatible chat decision source with extensions.
 pub struct OpenAiCompatibleDecisionSource {
     pub(super) core: HostedSourceCore,
@@ -526,6 +528,7 @@ pub struct OpenAiCompatibleDecisionSource {
     extra_headers: Vec<(String, String)>,
     last_token_usage: Option<ModelTokenUsage>,
     repository_context: Option<Value>,
+    groq_stream_eligible: bool,
 }
 
 impl OpenAiCompatibleDecisionSource {
@@ -540,7 +543,7 @@ impl OpenAiCompatibleDecisionSource {
             api_key,
             extra_headers,
         } = credentials.into_parts()?;
-        Ok(Self::with_url_and_headers(
+        let mut source = Self::with_url_and_headers(
             model,
             provider,
             api_key,
@@ -548,7 +551,10 @@ impl OpenAiCompatibleDecisionSource {
             endpoint,
             &[],
             &extra_headers,
-        ))
+        );
+        source.groq_stream_eligible = provider == OpenAiCompatibleProvider::Groq
+            && source.core.model == GROQ_STREAM_PILOT_MODEL;
+        Ok(source)
     }
 
     pub(crate) fn with_profile_endpoint(
@@ -563,6 +569,7 @@ impl OpenAiCompatibleDecisionSource {
             extra_headers: Vec::new(),
             last_token_usage: None,
             repository_context: None,
+            groq_stream_eligible: false,
         }
     }
 
@@ -656,7 +663,27 @@ impl OpenAiCompatibleDecisionSource {
             extra_headers: extra_headers.to_vec(),
             last_token_usage: None,
             repository_context: None,
+            groq_stream_eligible: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn groq_stream_pilot_for_test(endpoint: String) -> Self {
+        let mut source = Self::new(
+            GROQ_STREAM_PILOT_MODEL,
+            OpenAiCompatibleCredentials::Groq {
+                api_key: "local-groq-key".to_owned(),
+            },
+            1,
+        )
+        .expect("fixed Groq adapter");
+        source.core.endpoint = endpoint;
+        source
+    }
+
+    #[cfg(test)]
+    pub(super) fn groq_stream_eligible(&self) -> bool {
+        self.groq_stream_eligible
     }
 
     pub(crate) fn set_repository_context(&mut self, context: Value) {
@@ -667,13 +694,21 @@ impl OpenAiCompatibleDecisionSource {
         self.last_token_usage.take()
     }
 
-    fn choose(
+    pub(super) fn choose_with_streaming(
         &mut self,
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+        streaming: bool,
     ) -> Result<DecisionSelection, ModelError> {
         self.last_token_usage = None;
+        if task_cancellation_requested(cancellation) {
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
         let remaining = self.core.consume_decision_budget()?;
         let request_context = CompatibleRequestContext {
             project_guidance,
@@ -698,6 +733,37 @@ impl OpenAiCompatibleDecisionSource {
             )?,
         };
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
+        if streaming && self.groq_stream_eligible {
+            let provider = ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Groq);
+            let mut streamed_request: Value = serde_json::from_slice(&request)
+                .map_err(|_| ModelError::ProviderInvalidJson(provider))?;
+            streamed_request["stream"] = json!(true);
+            let request = encode_model_request(&streamed_request)?;
+            let mut assembled = super::streaming::GroqStream::default();
+            super::post_hosted_sse_with_headers_cancellation(
+                &self.core.agent,
+                provider,
+                &self.core.endpoint,
+                &self.core.api_key,
+                &[],
+                &request,
+                cancellation,
+                |frame| assembled.push(frame),
+            )?;
+            if task_cancellation_requested(cancellation) {
+                return Ok(DecisionSelection {
+                    action: WorkspaceAction::Cancel,
+                    tool_call_id: None,
+                });
+            }
+            let response = assembled.finish()?;
+            self.last_token_usage = parse_model_token_usage(&response);
+            return parse_compatible_chat_response_with_metadata(
+                &response,
+                provider,
+                &advertised_tools,
+            );
+        }
         let response = match self.provider {
             Some(provider) => {
                 let extra_headers = self
@@ -742,13 +808,13 @@ impl OpenAiCompatibleDecisionSource {
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<DecisionSelection, ModelError> {
-        if task_cancellation_requested(cancellation) {
-            return Ok(DecisionSelection {
-                action: WorkspaceAction::Cancel,
-                tool_call_id: None,
-            });
-        }
-        self.choose(goal, observations, project_guidance)
+        self.choose_with_streaming(
+            goal,
+            observations,
+            project_guidance,
+            cancellation,
+            super::stream_flag_enabled(std::env::var_os("KRYPPER_GROQ_STREAM").as_deref()),
+        )
     }
 }
 
