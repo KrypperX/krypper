@@ -101,43 +101,58 @@ fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() 
 }
 
 #[test]
-fn deepseek_incomplete_stream_never_runs_or_retries_the_action() {
+fn invalid_deepseek_stream_never_runs_or_retries_the_action() {
     let name = "must-not-exist.txt";
-    let terminal = json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
-        "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}});
-    let body = format!(
-        "{}data: {terminal}\n\n",
-        tool_delta(
-            "create_file",
-            json!({"path":name,"contents":"do not execute"}),
-            Some("call_deepseek")
-        )
+    let prefix = tool_delta(
+        "create_file",
+        json!({"path": name, "contents": "do not execute"}),
+        Some("call_deepseek"),
     );
-    let (address, stop_server, server) = mock_server_recording_until_stopped(ok(body));
-    let workspace = TempDir::new();
-    let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
-    let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
-        "deepseek-flash",
-        OpenAiCompatibleProvider::DeepSeek,
-        "local-fixture-key",
-        2,
-        format!("http://{address}/chat/completions"),
-    );
-    let result = run_goal_turn_with_budget(
-        &mut session,
-        task_id,
-        turn_id,
-        "Create a marker file",
-        2,
-        &mut source,
-    );
-    stop_server.send(()).unwrap();
-    let requests = server.join().unwrap();
-    let result = result.unwrap();
-    assert_failed_turn(&result, &session, task_id, turn_id);
-    assert!(!workspace.path().join(name).exists());
-    assert_eq!(requests.len(), 1);
-    assert_eq!(request_body(&requests[0])["stream"], true);
+    for (scenario, usage, done) in [
+        (
+            "missing DONE",
+            json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}),
+            "",
+        ),
+        (
+            "inconsistent usage",
+            json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 6}),
+            "data: [DONE]\n\n",
+        ),
+        ("missing usage fields", json!({}), "data: [DONE]\n\n"),
+    ] {
+        let terminal = json!({
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+            "usage": usage,
+        });
+        let body = format!("{prefix}data: {terminal}\n\n{done}");
+        let (address, stop_server, server) = mock_server_recording_until_stopped(ok(body));
+        let workspace = TempDir::new();
+        let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
+        let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
+            "deepseek-flash",
+            OpenAiCompatibleProvider::DeepSeek,
+            "local-fixture-key",
+            2,
+            format!("http://{address}/chat/completions"),
+        );
+        let result = run_goal_turn_with_budget(
+            &mut session,
+            task_id,
+            turn_id,
+            "Create a marker file",
+            2,
+            &mut source,
+        );
+        stop_server.send(()).unwrap();
+        let requests = server.join().unwrap();
+        let result = result.unwrap();
+        assert_failed_turn(&result, &session, task_id, turn_id);
+        assert!(!workspace.path().join(name).exists(), "{scenario}");
+        assert_eq!(requests.len(), 1, "{scenario}");
+        assert_eq!(request_body(&requests[0])["stream"], true, "{scenario}");
+        assert!(source.take_token_usage().is_none(), "{scenario}");
+    }
 }
 
 #[test]

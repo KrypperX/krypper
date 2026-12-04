@@ -148,9 +148,10 @@ include `tool_calls`, `length`, `aborted`, and resource interruption.
 opt-in for `deepseek-flash` with `KRYPPER_DEEPSEEK_STREAM=1` (or `true`).
 The request explicitly sets `thinking.type: "disabled"`. The default, other
 models (including legacy aliases), and configured profiles remain non-streaming.
-The provider-specific framing preserves terminal usage and indexed call identity
-and requires a successful finish, `[DONE]`, clean EOF and existing tool-action
-validation. It does not surface reasoning text or stream CLI previews. Local
+The provider-specific framing preserves terminal usage and indexed call identity.
+The three required token counts must be non-negative integers, and the total
+must equal prompt plus completion. An action also requires a successful finish,
+`[DONE]`, clean EOF and existing tool-action validation. It does not surface reasoning text or stream CLI previews. Local
 fixtures verify the route, request, response and rejection without `[DONE]`;
 authenticated live compatibility remains unverified.
 
