@@ -70,11 +70,17 @@ fn write_mock_response(stream: &mut TcpStream, response: &MockResponse) {
     } else {
         "Failure"
     };
+    let content_type = if response.body.starts_with("data:") {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     write!(
         stream,
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         response.status,
         reason,
+        content_type,
         response.body.len(),
         response.body
     )

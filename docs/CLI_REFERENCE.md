@@ -290,6 +290,12 @@ Anthropic thinking and signature deltas, prompts, and tool results are not
 included. Unsupported providers, verified mode, and automatic fallback are
 rejected before a provider request.
 
+The built-in Gemini route separately supports `KRYPPER_GEMINI_STREAM=1`
+for native streamed decisions. It does not emit `--stream-text-jsonl` previews.
+Leave the variable unset to keep the ordinary non-streaming route; configured
+Gemini profiles are always non-streaming. Incomplete streams do not yield an
+action or trigger a retry through the non-streaming route.
+
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]

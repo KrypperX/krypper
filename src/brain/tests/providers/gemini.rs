@@ -3,6 +3,7 @@
 use super::super::*;
 use crate::agent_loop::{
     run_goal_turn_with_budget, BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction,
+    WorkspaceObservation,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -360,6 +361,70 @@ fn gemini_invalid_call_responses_fail_without_executing_workspace_actions() {
         assert!(!workspace.path().join("must-not-exist.txt").exists());
         assert_eq!(requests.len(), 1, "unexpected repeated Gemini request");
     }
+}
+
+struct StreamingGeminiTestSource(GeminiDecisionSource);
+
+impl BoundedDecisionSource for StreamingGeminiTestSource {
+    fn choose_action(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+    ) -> WorkspaceAction {
+        self.choose_action_with_root_project_guidance(goal, observations, None)
+    }
+
+    fn needs_root_project_guidance(&self) -> bool {
+        true
+    }
+
+    fn choose_action_with_root_project_guidance(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+    ) -> WorkspaceAction {
+        self.0
+            .choose_action_streaming_for_test(goal, observations, guidance, None)
+    }
+}
+
+#[test]
+fn gemini_stream_does_not_execute_a_call_before_terminal_validation() {
+    let response = format!(
+        "data: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{
+            "functionCall":{"name":"create_file","args":{
+                "path":"must-not-exist.txt","contents":"blocked"
+            }}
+        }]}}]})
+    );
+    let (address, server) = mock_server(vec![ok(response)]);
+    let workspace = TempDir::new();
+    let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
+        let (mut session, task_id, turn_id) = running_turn();
+        let source = GeminiDecisionSource::with_stream_endpoint_for_test(
+            format!("http://{address}/v1beta/models/test-model:generateContent"),
+            format!("http://{address}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+        );
+        let mut source = StreamingGeminiTestSource(source);
+        let result = run_goal_turn_with_budget(
+            &mut session,
+            task_id,
+            turn_id,
+            "Do not execute a streamed action before terminal validation",
+            2,
+            &mut source,
+        );
+        (result, session, task_id, turn_id)
+    });
+    let requests = server.join().expect("join Gemini stream server");
+    let result = result.expect("incomplete stream failure is recorded in the turn");
+
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
+    assert_failed_turn(&result, &session, task_id, turn_id);
+    assert!(!workspace.path().join("must-not-exist.txt").exists());
+    assert_eq!(requests.len(), 1, "unexpected repeated Gemini request");
 }
 
 #[test]
