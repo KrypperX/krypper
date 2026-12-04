@@ -10,6 +10,7 @@ pub(super) struct PreparedTaskSession {
     pub(super) task_id: uuid::Uuid,
     pub(super) turn_id: uuid::Uuid,
     pub(super) goal: String,
+    pub(super) history_start: Option<crate::streaming::TaskHistoryCursor>,
 }
 
 pub(super) enum TaskSessionSetupError {
@@ -27,6 +28,7 @@ pub(super) fn prepare_task_session(
     goal: Option<String>,
     workspace: Option<&Path>,
     resume: Option<&Path>,
+    task_history_after: Option<&str>,
 ) -> Result<PreparedTaskSession, TaskSessionSetupError> {
     if let Some(path) = resume {
         let checkpoint = match read_task_checkpoint(path) {
@@ -51,7 +53,19 @@ pub(super) fn prepare_task_session(
             }
             Err(ResumeError::SessionSetup(cause)) => return Err(TaskSessionSetupError::Io(cause)),
         };
+        let history_start = task_history_after
+            .map(|value| {
+                super::super::task_history::live_cursor_from_saved_prefix(
+                    value,
+                    &prepared.session,
+                    prepared.task_id,
+                    prepared.saved_history_positions,
+                )
+            })
+            .transpose()
+            .map_err(|cause| TaskSessionSetupError::Usage(Cow::Borrowed(cause)))?;
         Ok(PreparedTaskSession {
+            history_start,
             session: prepared.session,
             task_id: prepared.task_id,
             turn_id: prepared.turn_id,
@@ -88,6 +102,7 @@ pub(super) fn prepare_task_session(
             turn_id
         };
         Ok(PreparedTaskSession {
+            history_start: None,
             session,
             task_id,
             turn_id,

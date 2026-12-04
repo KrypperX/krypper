@@ -33,7 +33,7 @@ pub use projection::{
 };
 pub(crate) use projection::{project_task_activity_event, project_task_lifecycle_event};
 pub use provider::emit_provider_text_delta;
-pub(crate) use replay::read_checkpoint_history_page;
+pub(crate) use replay::{history_cursor_at_validated_positions, read_checkpoint_history_page};
 pub use replay::{
     prepare_live_task_history_page, read_task_history_page, LiveTaskHistoryDeliveryError,
     LiveTaskHistoryPage, LiveTaskHistoryProgress, TaskHistoryCursor, TaskHistoryPage,

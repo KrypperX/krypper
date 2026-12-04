@@ -23,6 +23,7 @@ pub(super) struct TaskArguments {
     pub(super) json: bool,
     pub(super) task_outcome_events: bool,
     pub(super) task_history_events: bool,
+    pub(super) task_history_after: Option<String>,
     pub(super) model_usage_jsonl: bool,
     pub(super) repository_context_json: Option<PathBuf>,
     pub(super) observation_context_budget_bytes: Option<usize>,
@@ -48,6 +49,7 @@ pub(super) fn parse_task_arguments(
     let mut json = false;
     let mut task_outcome_events = false;
     let mut task_history_events = false;
+    let mut task_history_after = None;
     let mut model_usage_jsonl = false;
     let mut repository_context_json = None;
     let mut observation_context_budget_bytes = None;
@@ -221,6 +223,18 @@ pub(super) fn parse_task_arguments(
                 }
                 task_history_events = true;
             }
+            "--task-history-after" => {
+                if task_history_after.is_some() {
+                    return Err(Cow::Borrowed(
+                        "--task-history-after may be provided only once",
+                    ));
+                }
+                let Some(value) = arguments.get(position).and_then(|arg| arg.to_str()) else {
+                    return Err(Cow::Borrowed("--task-history-after requires a cursor"));
+                };
+                task_history_after = Some(value.to_owned());
+                position += 1;
+            }
             "--activity-jsonl" => {
                 if activity_jsonl {
                     return Err(Cow::Borrowed("--activity-jsonl may be provided only once"));
@@ -327,6 +341,11 @@ pub(super) fn parse_task_arguments(
     if task_history_events && !json {
         return Err(Cow::Borrowed("--task-history-events requires --json"));
     }
+    if task_history_after.is_some() && (!task_history_events || resume.is_none()) {
+        return Err(Cow::Borrowed(
+            "--task-history-after requires --task-history-events and --resume",
+        ));
+    }
     Ok(TaskArguments {
         goal,
         max_actions,
@@ -343,6 +362,7 @@ pub(super) fn parse_task_arguments(
         json,
         task_outcome_events,
         task_history_events,
+        task_history_after,
         model_usage_jsonl,
         repository_context_json,
         observation_context_budget_bytes,
