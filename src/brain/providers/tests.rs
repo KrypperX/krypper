@@ -1198,6 +1198,95 @@ fn groq_stream_cancellation_after_a_complete_looking_call_returns_cancel() {
 }
 
 #[test]
+fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
+    use super::compatible::{
+        build_deepseek_flash_stream_fixture_request, parse_compatible_chat_response_with_metadata,
+    };
+    use crate::agent_loop::WorkspaceAction;
+    use crate::brain::AdvertisedToolNames;
+    use serde_json::{json, Value};
+
+    let provider = super::ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::DeepSeek);
+    assert_eq!(
+        OpenAiCompatibleProvider::DeepSeek.endpoint(None).unwrap(),
+        "https://api.deepseek.com/chat/completions"
+    );
+    let request = build_deepseek_flash_stream_fixture_request("complete a synthetic task").unwrap();
+    let tools = AdvertisedToolNames::from_request(&request).unwrap();
+    let tool_delta = json!({
+        "choices": [{
+            "index": 0, "finish_reason": null,
+            "delta": {"role": "assistant", "tool_calls": [{
+                "index": 0, "id": "call_flash_fixture", "type": "function",
+                "function": {"name": "complete_task", "arguments": "{\"result\":\"done\"}"}
+            }]}
+        }]
+    });
+    let usage = json!({"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7});
+    let terminal = json!({"choices": [{"index":0,"delta":{},"finish_reason":"tool_calls"}],
+        "usage": usage});
+    let frames = [
+        format!("data: {tool_delta}\n\n"),
+        format!("data: {terminal}\n\n"),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    for completed in [true, false] {
+        let chunks: Vec<&str> = frames[..if completed { 3 } else { 2 }]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let (endpoint, server) = serve_local_sse_chunks(&chunks, true);
+        let mut assembler = super::streaming::CompatibleStream::deepseek_fixture();
+        super::post_hosted_sse_with_headers_cancellation(
+            &super::hosted_model_agent(),
+            provider,
+            &format!("{endpoint}/chat/completions"),
+            "local-fixture-key",
+            &[],
+            &request,
+            None,
+            |frame| assembler.push(frame),
+        )
+        .expect("read local SSE to clean EOF");
+        let captured = server.join().unwrap();
+        assert!(captured.starts_with(b"POST /chat/completions "));
+        let end = captured
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap();
+        let body: Value = serde_json::from_slice(&captured[end + 4..]).unwrap();
+        assert_eq!(body["model"], "deepseek-flash");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}));
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["n"], 1);
+        assert_eq!(body["parallel_tool_calls"], false);
+        assert!(body.get("stream_options").is_none());
+
+        if completed {
+            let response = assembler.finish().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap()["usage"],
+                usage
+            );
+            let selection =
+                parse_compatible_chat_response_with_metadata(&response, provider, &tools).unwrap();
+            assert_eq!(
+                selection.action,
+                WorkspaceAction::Complete {
+                    result: "done".to_owned()
+                }
+            );
+            assert_eq!(
+                selection.tool_call_id.unwrap().as_str(),
+                "call_flash_fixture"
+            );
+        } else {
+            assert!(assembler.finish().is_err());
+        }
+    }
+}
+
+#[test]
 fn groq_stream_flag_is_opt_in_and_does_not_enable_other_compatible_providers() {
     use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};

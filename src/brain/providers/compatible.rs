@@ -385,6 +385,31 @@ fn build_compatible_chat_request_with_retrieval_context_for_streaming(
     encode_model_request(&request)
 }
 
+// The candidate mode is deliberately not used by the production request path.
+#[cfg(test)]
+pub(super) fn build_deepseek_flash_stream_fixture_request(
+    goal: &str,
+) -> Result<Vec<u8>, ModelError> {
+    let provider = ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::DeepSeek);
+    let base = build_compatible_chat_request_with_retrieval_context_for_streaming(
+        "deepseek-flash",
+        Some(OpenAiCompatibleProvider::DeepSeek),
+        goal,
+        &[],
+        1,
+        CompatibleRequestContext {
+            project_guidance: None,
+            extension_declarations: &[],
+            repository_context: None,
+        },
+        true,
+    )?;
+    let mut request: Value =
+        serde_json::from_slice(&base).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
+    request["thinking"] = json!({"type": "disabled"});
+    encode_model_request(&request)
+}
+
 #[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_compatible_chat_response(
     response: &[u8],

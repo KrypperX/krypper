@@ -54,6 +54,14 @@ pub(in crate::brain::providers) struct CompatibleStream {
 }
 
 impl CompatibleStream {
+    #[cfg(test)]
+    pub(in crate::brain::providers) fn deepseek_fixture() -> Self {
+        Self {
+            framing: Framing::DeepSeek,
+            ..Self::default()
+        }
+    }
+
     pub(in crate::brain::providers) fn push(&mut self, frame: SseFrame) -> Result<(), ModelError> {
         let framing = self.framing;
         if frame.event.is_some() {
@@ -721,20 +729,13 @@ mod tests {
         terminal
     }
 
-    fn deepseek_stream() -> CompatibleStream {
-        CompatibleStream {
-            framing: Framing::DeepSeek,
-            ..CompatibleStream::default()
-        }
-    }
-
     #[test]
     fn offline_deepseek_framing_preserves_terminal_usage_and_validates_the_call() {
         use crate::agent_loop::WorkspaceAction;
         use crate::brain::parse_compatible_chat_response_with_metadata;
         use crate::brain::AdvertisedToolNames;
 
-        let mut stream = deepseek_stream();
+        let mut stream = CompatibleStream::deepseek_fixture();
         stream
             .push(frame(call_delta(
                 Some("call_example"),
@@ -795,7 +796,7 @@ mod tests {
             json!({"choices": [], "usage": {"total_tokens": 5}}),
             interrupted,
         ] {
-            let mut stream = deepseek_stream();
+            let mut stream = CompatibleStream::deepseek_fixture();
             stream.push(frame(call_delta(None, json!("{}")))).unwrap();
             let err = stream
                 .push(frame(invalid))
@@ -809,7 +810,7 @@ mod tests {
             assert!(stream.finish().is_err());
         }
 
-        let mut truncated = deepseek_stream();
+        let mut truncated = CompatibleStream::deepseek_fixture();
         truncated
             .push(frame(call_delta(None, json!("{}"))))
             .unwrap();

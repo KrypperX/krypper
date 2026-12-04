@@ -149,8 +149,11 @@ usage on a choice chunk, so it cannot be reused unchanged. A DeepSeek-specific
 path must preserve terminal usage and indexed call identity, validate the
 reconstructed JSON, and require a successful finish, `[DONE]`, and clean
 EOF before accepting an action. Do not expose or log `reasoning_content`.
-Verify the exact model and thinking mode separately before enabling streaming;
-this fixture does not establish live compatibility.
+The next candidate is the built-in Chat Completions route with the documented
+`deepseek-flash` model and explicit `thinking.type: "disabled"`. A local SSE
+fixture checks this request, terminal usage, and rejection without `[DONE]`.
+Do not treat legacy aliases or the thinking mode as verified by this fixture.
+The local fixture does not establish live compatibility or enable streaming.
 
 **Sources:** [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/),
 [tool calls](https://api-docs.deepseek.com/guides/tool_calls/).
