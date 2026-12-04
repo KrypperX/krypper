@@ -4423,3 +4423,132 @@ fn task_history_rejects_invalid_input_and_non_regular_checkpoints() {
     assert!(non_regular.stdout.is_empty());
     assert!(stderr(&non_regular).contains("checkpoint must be a regular file"));
 }
+
+#[test]
+fn task_json_history_events_advance_through_a_live_invocations_turns() {
+    let workspace = TempDir::new();
+    let mut child = KillOnDrop(
+        command(
+            Some(workspace.path()),
+            &[
+                "task",
+                "--json",
+                "--task-history-events",
+                "--task-outcome-events",
+                "--no-config",
+                "--goal",
+                "private-history-goal",
+                "--max-actions",
+                "4",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start live Krypper task"),
+    );
+    let mut input = child.0.stdin.take().expect("piped task input");
+    let (receiver, readers) = spawn_task_cli_output_readers(&mut child.0);
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+    input
+        .write_all(b"create first.txt private-history-content\ncontinue\n")
+        .unwrap();
+    read_task_cli_until_stdout_contains(
+        &receiver,
+        &mut output,
+        &mut error,
+        "task_activity_recorded",
+    );
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "first page must be live"
+    );
+    input.write_all(b"read first.txt\ncomplete done\n").unwrap();
+    drop(input);
+    read_task_cli_until_stdout_contains(&receiver, &mut output, &mut error, "task_outcome");
+    let status = child.0.wait().expect("reap completed Krypper task");
+    for message in receiver {
+        match message {
+            TaskCliOutput::Stdout(bytes) => output.extend(bytes),
+            TaskCliOutput::Stderr(bytes) => error.extend(bytes),
+        }
+    }
+    for reader in readers {
+        reader.join().expect("join CLI output reader");
+    }
+    assert!(status.success(), "{}", String::from_utf8_lossy(&error));
+    let raw = String::from_utf8(output).unwrap();
+    assert!(!raw.contains("private-history"));
+    assert!(!raw.contains("first.txt"));
+    let events: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("only JSON on stdout"))
+        .collect();
+    assert!(events.iter().enumerate().all(|(index, event)| {
+        event["version"].as_u64() == Some(1) && event["sequence"].as_u64() == Some(index as u64 + 1)
+    }));
+    let positions = |kind: &str, field: &str| {
+        events
+            .iter()
+            .filter(move |event| event["type"] == kind)
+            .map(|event| {
+                event[field]
+                    .as_u64()
+                    .expect("authoritative history position")
+            })
+            .collect::<Vec<_>>()
+    };
+    for log in [
+        positions("task_lifecycle_changed", "history_position"),
+        positions("task_activity_recorded", "activity_position"),
+    ] {
+        assert!(log.len() >= 2);
+        assert_eq!(log, (1..=log.len() as u64).collect::<Vec<_>>());
+    }
+    let snapshots: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["type"] == "activity_position_updated")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(snapshots.len(), 2);
+    assert!(events[snapshots[0] + 1..snapshots[1]]
+        .iter()
+        .any(|event| event["type"] == "task_activity_recorded"));
+    assert_eq!(events.last().unwrap()["type"], "task_outcome");
+    assert_eq!(events.last().unwrap()["outcome"], "succeeded");
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("first.txt")).unwrap(),
+        "private-history-content"
+    );
+}
+
+#[test]
+fn task_history_event_flag_requires_json_and_rejects_duplicates() {
+    let workspace = TempDir::new();
+    let args = [
+        "task",
+        "--no-config",
+        "--goal",
+        "goal",
+        "--max-actions",
+        "1",
+    ];
+    for (flags, expected) in [
+        (
+            &["--task-history-events"][..],
+            "--task-history-events requires --json",
+        ),
+        (
+            &["--json", "--task-history-events", "--task-history-events"][..],
+            "--task-history-events may be provided only once",
+        ),
+    ] {
+        let output = run_with_input(workspace.path(), &[args.as_slice(), flags].concat(), b"");
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
+        assert!(stdout(&output).is_empty());
+    }
+}

@@ -246,6 +246,19 @@ persistence, or output delivery fails, do not assume an outcome from a missing
 record; check the exit status and diagnostic output. Plain `--json` and the
 legacy stderr stream continue to emit only their existing event types.
 
+Add `--task-history-events` to `--json` to also emit
+`task_lifecycle_changed` and `task_activity_recorded` at completed turn
+boundaries from the in-process TaskSession histories. The flags for outcome
+events and history events can be used together. These metadata-only records
+keep independent lifecycle and activity positions; envelope sequence is still
+local to one invocation. Later turns in the same invocation emit only new
+history records. A resumed invocation can include previously saved metadata;
+use task ID, record kind and history position to ignore the acknowledged prefix
+when reading a known continuation. Positions alone do not identify distinct
+branches restored from the same checkpoint. The stream does not re-execute
+saved work or attach to an existing process. It cannot guarantee delivery to a
+disconnected consumer or recover output that was never recorded.
+
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]
