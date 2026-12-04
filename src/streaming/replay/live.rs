@@ -80,9 +80,17 @@ impl LiveTaskHistoryPage {
         self,
         emitter: &mut StreamEmitter<S>,
     ) -> Result<LiveTaskHistoryProgress, LiveTaskHistoryDeliveryError<S::Error>> {
+        self.deliver_with(|event| emitter.emit(event).map(|_| ()))
+    }
+
+    // Let a frontend multiplex these records through its existing emitter.
+    pub(crate) fn deliver_with<E>(
+        self,
+        mut emit: impl FnMut(StreamEvent) -> Result<(), EmitError<E>>,
+    ) -> Result<LiveTaskHistoryProgress, LiveTaskHistoryDeliveryError<E>> {
         let mut acknowledged = self.after;
         for (event, position) in self.events {
-            if let Err(cause) = emitter.emit(event) {
+            if let Err(cause) = emit(event) {
                 return Err(LiveTaskHistoryDeliveryError {
                     acknowledged,
                     cause,

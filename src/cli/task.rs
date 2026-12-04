@@ -165,6 +165,7 @@ where
                 stream_events_jsonl,
                 json,
                 task_outcome_events,
+                task_history_events,
                 model_usage_jsonl,
                 observation_context_budget_bytes,
                 verified,
@@ -404,6 +405,7 @@ where
             activity_jsonl,
             stream_events_jsonl: stream_events_jsonl || json,
             task_outcome_events,
+            task_history_events,
             model_usage_jsonl,
         },
         TaskTurnSources {

@@ -22,6 +22,7 @@ pub(super) struct TaskArguments {
     pub(super) stream_events_jsonl: bool,
     pub(super) json: bool,
     pub(super) task_outcome_events: bool,
+    pub(super) task_history_events: bool,
     pub(super) model_usage_jsonl: bool,
     pub(super) repository_context_json: Option<PathBuf>,
     pub(super) observation_context_budget_bytes: Option<usize>,
@@ -46,6 +47,7 @@ pub(super) fn parse_task_arguments(
     let mut stream_events_jsonl = false;
     let mut json = false;
     let mut task_outcome_events = false;
+    let mut task_history_events = false;
     let mut model_usage_jsonl = false;
     let mut repository_context_json = None;
     let mut observation_context_budget_bytes = None;
@@ -211,6 +213,14 @@ pub(super) fn parse_task_arguments(
                 }
                 task_outcome_events = true;
             }
+            "--task-history-events" => {
+                if task_history_events {
+                    return Err(Cow::Borrowed(
+                        "--task-history-events may be provided only once",
+                    ));
+                }
+                task_history_events = true;
+            }
             "--activity-jsonl" => {
                 if activity_jsonl {
                     return Err(Cow::Borrowed("--activity-jsonl may be provided only once"));
@@ -314,6 +324,9 @@ pub(super) fn parse_task_arguments(
     if task_outcome_events && !json {
         return Err(Cow::Borrowed("--task-outcome-events requires --json"));
     }
+    if task_history_events && !json {
+        return Err(Cow::Borrowed("--task-history-events requires --json"));
+    }
     Ok(TaskArguments {
         goal,
         max_actions,
@@ -329,6 +342,7 @@ pub(super) fn parse_task_arguments(
         stream_events_jsonl,
         json,
         task_outcome_events,
+        task_history_events,
         model_usage_jsonl,
         repository_context_json,
         observation_context_budget_bytes,

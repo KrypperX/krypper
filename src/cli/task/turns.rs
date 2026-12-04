@@ -15,7 +15,10 @@ use crate::harness::execution::{
 };
 use crate::harness::recovery::prepare_checkpoint_for_pause;
 use crate::harness::verification::reconcile_task_state;
-use crate::streaming::{project_task_outcome, EventSink, JsonlSink, StreamEnvelope, StreamEvent};
+use crate::streaming::{
+    prepare_live_task_history_page, project_task_outcome, EmitError, EventSink, JsonlSink,
+    StreamEnvelope, StreamEvent, TaskHistoryCursor, MAX_HISTORY_PAGE_PER_LOG,
+};
 use crate::task_lifecycle::{TaskSession, TurnState};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -68,6 +71,7 @@ pub(super) struct TaskTurnOptions<'a> {
     pub(super) activity_jsonl: bool,
     pub(super) stream_events_jsonl: bool,
     pub(super) task_outcome_events: bool,
+    pub(super) task_history_events: bool,
     pub(super) model_usage_jsonl: bool,
 }
 
@@ -105,6 +109,7 @@ pub(super) fn run_task_turns(
         activity_jsonl,
         stream_events_jsonl,
         task_outcome_events,
+        task_history_events,
         model_usage_jsonl,
     } = options;
     let TaskTurnSources {
@@ -126,6 +131,7 @@ pub(super) fn run_task_turns(
     // The emitter's sequence is scoped to this CLI invocation, not TaskSession history.
     let mut stream_event_sequence = 1_u64;
     let mut last_stream_positions = Vec::new();
+    let mut live_history_cursor = None;
     loop {
         let mut displayed_observations = 0;
         let mut preceding_turns = Vec::new();
@@ -429,6 +435,18 @@ pub(super) fn run_task_turns(
             last_stream_positions = positions;
         }
 
+        if task_history_events && output_error.is_none() {
+            if let Err(cause) = write_live_history(
+                session,
+                task_id,
+                &mut live_history_cursor,
+                writers,
+                &mut stream_event_sequence,
+            ) {
+                record_output_error(&mut output_error, cause);
+            }
+        }
+
         let pause_progress = match pause_progress {
             Some(Ok(progress)) => Some(progress),
             Some(Err(checkpoint_error)) => {
@@ -481,6 +499,37 @@ pub(super) fn run_task_turns(
         paused_checkpoint,
         actions_taken,
     })
+}
+
+fn write_live_history(
+    session: &TaskSession,
+    task_id: uuid::Uuid,
+    cursor: &mut Option<TaskHistoryCursor>,
+    writers: &mut TaskOutput<'_>,
+    sequence: &mut u64,
+) -> io::Result<()> {
+    loop {
+        let page =
+            prepare_live_task_history_page(session, task_id, *cursor, MAX_HISTORY_PAGE_PER_LOG)
+                .map_err(io::Error::other)?;
+        let progress = page
+            .deliver_with(|event| {
+                write_stream_event(writers, sequence, event).map_err(EmitError::Sink)
+            })
+            .map_err(|failure| {
+                *cursor = Some(failure.acknowledged);
+                match failure.cause {
+                    EmitError::Sink(error) => error,
+                    EmitError::SequenceExhausted => {
+                        io::Error::other("stream event sequence exhausted")
+                    }
+                }
+            })?;
+        *cursor = Some(progress.acknowledged);
+        if !progress.has_more {
+            return Ok(());
+        }
+    }
 }
 
 fn write_stream_event(
