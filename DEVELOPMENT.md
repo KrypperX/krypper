@@ -450,20 +450,20 @@ Google's [GenerateContent reference](https://aistudio.google.com/api-reference/g
 defines a separate streamed response that needs Gemini-specific candidate,
 part and termination handling. The [Chat Completions streaming reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 defines indexed deltas and finish reasons, not the completed
-`message.tool_calls` shape that Krypper reads today. That reference is a
-protocol baseline, not proof that every compatible endpoint implements it
-identically. The Groq adapter is the provider-specific exception: it opts in
-only for the built-in route with `openai/gpt-oss-120b`, assembles one call at
-index zero, and runs the completed response through the existing compatible action validator after
+`message.tool_calls` shape that the non-streaming adapters read. That reference
+is a protocol baseline, not proof that every compatible endpoint implements it
+identically. The Groq adapter has a provider-specific opt-in
+only for the built-in route with `openai/gpt-oss-120b`. It assembles one call at
+index zero and runs it through the existing compatible action validator after
 `finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It ignores content
 deltas, requires any supplied delta role to be `assistant`, rejects later
 choice chunks and partial streams, and does not retry or fall back after
 streaming starts. It rejects non-null `x_groq.error` metadata, treats null
 optional tool-call metadata and usage as absent, and captures `x_groq.usage`
-even when attached to a choice chunk. Other compatible selectors remain
-non-streaming. Local Groq
-fixtures establish the request and parser contract, not live compatibility for
-each Groq model.
+even when attached to a choice chunk. DeepSeek's separate opt-in handles
+terminal-choice usage on its fixed non-thinking route; the other compatible
+selectors stay non-streaming. Offline fixtures establish parser behavior, not
+live compatibility.
 The Gemini opt-in uses `streamGenerateContent?alt=sse` with the existing
 request/validation path. It accepts one complete structured function call only
 after a normal candidate finish; it does not stream argument fragments or CLI
@@ -492,9 +492,9 @@ assume that a failed write is atomic. The presentation-stream foundation does
 not provide replay, resumption, transport reconnection, or automatic
 cancellation.
 
-Separately, task cancellation is passed to the opt-in native Responses,
-Anthropic, and Groq decision-stream paths. For requests with a task
-cancellation signal,
+Separately, task cancellation is passed to the native hosted SSE decision
+paths for Responses, Anthropic, Gemini, Groq and DeepSeek. For requests with a
+task cancellation signal,
 hosted SSE transport uses `ureq`'s one-second per-read timeout and retries only
 that timeout while the task remains active. This lets the reader recheck
 cancellation during an idle response body without turning an ordinary idle
