@@ -209,6 +209,9 @@ cargo test --locked --offline --lib --features bounded-workspace-host-fixture \
   real_bounded_workspace -- --ignored --nocapture --test-threads=1
 ```
 
+Record the printed commit SHA with the host run and confirm the log checks out that same SHA
+before using the fixture result as evidence for a revision.
+
 The fixture checks nested cwd, temporary writes and next-run freshness, unchanged source files,
 denied reads/listing at the lower mount, scratch-only writes outside the snapshot, memory and
 swap controls, clean teardown, and denial before payload on copy quota or cwd validation errors.
