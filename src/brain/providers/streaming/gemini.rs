@@ -1,6 +1,7 @@
 //! Bounded assembly of Gemini Developer API GenerateContent SSE candidates.
 
 use crate::brain::limits::MAX_STREAMED_TOOL_ARGUMENT_BYTES;
+use crate::brain::parse_gemini::gemini_response_object;
 use crate::brain::{ModelError, ModelProvider};
 use crate::contracts::sse::SseFrame;
 use serde_json::{json, Value};
@@ -22,15 +23,7 @@ impl GeminiStream {
         }
         let response: Value = serde_json::from_str(&frame.data)
             .map_err(|_| ModelError::ProviderInvalidJson(ModelProvider::Gemini))?;
-        let object = response
-            .as_object()
-            .ok_or_else(|| invalid("invalid streamed response"))?;
-        if object.contains_key("error") {
-            return Err(invalid("provider reported a stream error"));
-        }
-        if response.pointer("/promptFeedback/blockReason").is_some() {
-            return Err(invalid("provider blocked the streamed prompt"));
-        }
+        let object = gemini_response_object(&response)?;
         let candidates = match object.get("candidates") {
             None if object.get("usageMetadata").is_some_and(Value::is_object) => return Ok(()),
             Some(value) => value
