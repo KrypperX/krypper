@@ -21,6 +21,7 @@ Choose approach 1. It reuses the existing adapter and event protocol and does no
 - When enabled, emit recognized provider text deltas as version 1 `TextDelta` JSONL records on stdout. Their `item_id` identifies the decision within this invocation; stream sequence remains invocation-local.
 - Use only the same Responses or Anthropic Messages SSE request that produces the candidate action. Keep final tool-call assembly, schema validation, and action selection unchanged.
 - Forward only recognized output-text/text-delta events. Do not forward function arguments, Anthropic thinking or signature deltas, prompts, tool results, credentials, or raw provider frames.
+- Match each Responses event label to its payload `type`; accept an Anthropic `text_delta` only for an open content block that started as `text`.
 - Reject unsupported provider adapters, verified mode, and automatic fallback before a provider request. A single resolved automatic route is allowed only when its adapter supports text deltas.
 - Without the new flag, keep the current `--json`, `--stream-events-jsonl`, and default human output behavior unchanged.
 - Text deltas are previews of provider output. They are not action authorization, a completion claim, a replay cursor, or persisted task history. A partial text stream may precede a provider or task failure.
@@ -34,7 +35,7 @@ Choose approach 1. It reuses the existing adapter and event protocol and does no
 ## Acceptance
 
 - CLI parsing accepts the new flag only with `--json` and rejects duplicate or incompatible use.
-- Responses and Anthropic adapter tests show recognized text deltas arrive in order while tool arguments and Anthropic thinking/signature deltas are absent.
+- Responses and Anthropic adapter tests show recognized text deltas arrive in order while mismatched Responses payloads, tool arguments, and Anthropic thinking/signature deltas are absent.
 - A CLI turn test observes versioned `TextDelta` records on stdout, increasing envelope sequence, and the same validated action as the non-text path.
 - Tests verify default JSONL contains no text deltas and unsupported/fallback selections make no provider request.
 - CLI reference and help describe the flag and its provider, data, and recovery limits.

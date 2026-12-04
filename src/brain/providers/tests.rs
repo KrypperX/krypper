@@ -727,6 +727,7 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
             (
                 "response.output_text.delta",
                 serde_json::json!({
+                    "type": "response.output_text.delta",
                     "output_index": 0,
                     "item_id": "message_a",
                     "content_index": 0,
@@ -848,6 +849,38 @@ fn anthropic_text_delta_excludes_tool_argument_chunks() {
 #[test]
 fn openai_responses_stream_validates_completed_action() {
     assert_responses_stream_validates_action(super::ResponsesProvider::OpenAi);
+}
+
+#[test]
+fn responses_stream_rejects_text_event_with_a_tool_delta_payload() {
+    use super::{ResponsesDecisionSource, ResponsesProvider};
+    use crate::brain::{ModelError, ModelProvider};
+
+    let body = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"private argument\"}\n\n",
+    );
+    let (endpoint, server) = serve_local_sse(body);
+    let mut source = ResponsesDecisionSource::with_endpoint(
+        "test-model",
+        ResponsesProvider::OpenAi,
+        "local-test-key",
+        1,
+        endpoint,
+    );
+    let mut text_chunks = Vec::new();
+
+    let result = source.stream_validated_action("goal", &[], None, None, |text| {
+        text_chunks.push(text);
+        Ok(())
+    });
+
+    assert!(matches!(
+        result,
+        Err(ModelError::ProviderInvalidJson(ModelProvider::OpenAi))
+    ));
+    assert!(text_chunks.is_empty());
+    server.join().expect("server completed");
 }
 
 fn serve_local_sse(body: &'static str) -> (String, std::thread::JoinHandle<()>) {
@@ -1191,7 +1224,7 @@ fn responses_stream_stops_processing_frames_after_task_cancellation() {
 
     let body = concat!(
         "event: response.output_text.delta\n",
-        "data: {\"delta\":\"first\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\n\n",
         "event: response.output_text.delta\n",
         "data: malformed-json\n\n",
     );
@@ -1226,6 +1259,8 @@ fn anthropic_stream_stops_processing_frames_after_task_cancellation() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let body = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
         "event: content_block_delta\n",
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n",
         "event: content_block_delta\n",

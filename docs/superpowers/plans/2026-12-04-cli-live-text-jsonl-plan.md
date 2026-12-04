@@ -59,6 +59,7 @@
 
 - [x] Add failing tests that capture text chunks and prove the same final action is returned.
 - [x] Add tests that function arguments, Anthropic thinking, and signature chunks never reach the callback.
+- [x] Reject a Responses text event whose payload type is a tool-argument event, and bind Anthropic text deltas to an open block started as text.
 - [x] Run the focused provider tests and confirm the new forwarding behavior is absent.
 - [x] Implement the narrow trait seam and the two adapter implementations; keep unsupported adapters on the existing metadata-only path.
 - [x] Run focused provider tests and confirm action validation and text filtering pass.
@@ -79,6 +80,7 @@
 - [x] Add a failing CLI turn test that uses a fake text-capable source and asserts stdout JSONL contains ordered text deltas plus the unchanged validated action result.
 - [x] Add a default-mode assertion that the same fake source emits no text events when the flag is absent.
 - [x] Add preflight tests proving unsupported providers and automatic fallback are rejected before the fake provider is called.
+- [x] Add a CLI-level automatic-route fixture that confirms the fallback preflight sends no provider request.
 - [x] Run the focused CLI turn tests and confirm they fail for the missing option flow.
 - [x] Thread the option through the task runner, reject unsupported configurations before requests, and write callback events through the existing JSONL sink.
 - [x] Run the focused CLI turn and option tests; verify output failures are retained and action selection remains unchanged.

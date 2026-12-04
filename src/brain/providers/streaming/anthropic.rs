@@ -17,6 +17,9 @@ pub(crate) enum AnthropicAssemblyError {
 /// tool. The caller remains responsible for validating the final action.
 pub(crate) struct AnthropicFinalActions {
     blocks: BTreeMap<usize, (Option<ToolCallId>, String, String)>,
+    text_blocks: BTreeSet<usize>,
+    seen_blocks: BTreeSet<usize>,
+    closed_blocks: BTreeSet<usize>,
     completed_blocks: BTreeSet<usize>,
     max_bytes_per_call: usize,
     completed: bool,
@@ -28,6 +31,9 @@ impl AnthropicFinalActions {
     pub(crate) fn new(max_bytes_per_call: usize) -> Self {
         Self {
             blocks: BTreeMap::new(),
+            text_blocks: BTreeSet::new(),
+            seen_blocks: BTreeSet::new(),
+            closed_blocks: BTreeSet::new(),
             completed_blocks: BTreeSet::new(),
             max_bytes_per_call,
             completed: false,
@@ -108,7 +114,11 @@ impl AnthropicFinalActions {
                 )
                 .map_err(|_| Self::invalid_tool_call())?;
                 let block = &event["content_block"];
-                if block["type"] == "tool_use" {
+                let block_type = block["type"].as_str().ok_or_else(Self::invalid_tool_call)?;
+                if !self.seen_blocks.insert(index) {
+                    return Err(Self::invalid_tool_call());
+                }
+                if block_type == "tool_use" {
                     let name = block["name"].as_str().ok_or_else(Self::invalid_tool_call)?;
                     let tool_call_id = match block.get("id") {
                         None => None,
@@ -117,14 +127,30 @@ impl AnthropicFinalActions {
                         }
                         Some(_) => return Err(Self::invalid_tool_call()),
                     };
-                    if !self.blocks.is_empty() || self.completed_blocks.contains(&index) {
+                    if !self.blocks.is_empty() {
                         return Err(Self::invalid_tool_call());
                     }
                     self.blocks
                         .insert(index, (tool_call_id, name.to_owned(), String::new()));
+                } else if block_type == "text" {
+                    self.text_blocks.insert(index);
                 }
             }
             Some("content_block_delta") => {
+                let delta_type = event["delta"]["type"]
+                    .as_str()
+                    .ok_or_else(Self::invalid_tool_call)?;
+                if delta_type == "text_delta" {
+                    let index = usize::try_from(
+                        event["index"]
+                            .as_u64()
+                            .ok_or_else(Self::invalid_tool_call)?,
+                    )
+                    .map_err(|_| Self::invalid_tool_call())?;
+                    if !self.text_blocks.contains(&index) || self.closed_blocks.contains(&index) {
+                        return Err(Self::invalid_tool_call());
+                    }
+                }
                 if event["delta"]["type"] == "input_json_delta" {
                     let index = usize::try_from(
                         event["index"]
@@ -140,6 +166,7 @@ impl AnthropicFinalActions {
                         .get_mut(&index)
                         .ok_or_else(Self::invalid_tool_call)?;
                     if self.completed_blocks.contains(&index)
+                        || self.closed_blocks.contains(&index)
                         || arguments.len().saturating_add(chunk.len()) > self.max_bytes_per_call
                     {
                         return Err(Self::invalid_tool_call());
@@ -154,8 +181,11 @@ impl AnthropicFinalActions {
                         .ok_or_else(Self::invalid_tool_call)?,
                 )
                 .map_err(|_| Self::invalid_tool_call())?;
-                if self.blocks.contains_key(&index) && !self.completed_blocks.insert(index) {
+                if !self.seen_blocks.contains(&index) || !self.closed_blocks.insert(index) {
                     return Err(Self::invalid_tool_call());
+                }
+                if self.blocks.contains_key(&index) {
+                    self.completed_blocks.insert(index);
                 }
             }
             Some("message_delta") => {
@@ -163,6 +193,10 @@ impl AnthropicFinalActions {
                     || event["delta"]["stop_reason"] != "tool_use"
                     || self.blocks.len() != 1
                     || self.completed_blocks.len() != 1
+                    || self
+                        .text_blocks
+                        .iter()
+                        .any(|index| !self.closed_blocks.contains(index))
                 {
                     return Err(Self::invalid_tool_call());
                 }
@@ -219,6 +253,13 @@ mod tests {
         frame(
             "content_block_delta",
             json!({"index":index,"delta":{"type":"input_json_delta","partial_json":partial_json}}),
+        )
+    }
+
+    fn text_start(index: u64) -> SseFrame {
+        frame(
+            "content_block_start",
+            json!({"index":index,"content_block":{"type":"text","text":""}}),
         )
     }
 
@@ -317,6 +358,7 @@ mod tests {
     #[test]
     fn returns_text_deltas_but_never_tool_arguments() {
         let mut actions = AnthropicFinalActions::new(32);
+        actions.push(&text_start(0)).expect("text block start");
         let text = frame(
             "content_block_delta",
             json!({"index":0,"delta":{"type":"text_delta","text":"hello"}}),
@@ -325,13 +367,37 @@ mod tests {
             actions.push(&text).expect("text delta").as_deref(),
             Some("hello")
         );
-        actions.push(&tool_start(0)).expect("tool start");
+        actions
+            .push(&frame("content_block_stop", json!({"index":0})))
+            .expect("text block stop");
+        actions.push(&tool_start(1)).expect("tool start");
         assert_eq!(
             actions
-                .push(&argument_delta(0, "secret"))
+                .push(&argument_delta(1, "secret"))
                 .expect("tool argument"),
             None
         );
+    }
+
+    #[test]
+    fn rejects_text_delta_from_a_thinking_block_without_exposing_it() {
+        let mut actions = AnthropicFinalActions::new(32);
+        actions
+            .push(&frame(
+                "content_block_start",
+                json!({
+                    "index": 0,
+                    "content_block": {"type": "thinking", "thinking": "", "signature": ""}
+                }),
+            ))
+            .expect("thinking block start");
+
+        let mismatched_delta = frame(
+            "content_block_delta",
+            json!({"index":0,"delta":{"type":"text_delta","text":"private reasoning"}}),
+        );
+
+        assert!(actions.push(&mismatched_delta).is_err());
     }
 
     #[test]
