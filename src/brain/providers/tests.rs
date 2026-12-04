@@ -141,6 +141,7 @@ fn decision_source_registry_builds_and_forwards_a_fake_adapter() {
         source.choose_action("ignored", &[]),
         WorkspaceAction::Cancel
     );
+    assert!(!source.supports_text_deltas());
     assert!(source.supports_token_usage());
     assert_eq!(
         source.take_token_usage(),
@@ -149,6 +150,150 @@ fn decision_source_registry_builds_and_forwards_a_fake_adapter() {
             completion_tokens: Some(2),
             total_tokens: Some(5),
         })
+    );
+}
+
+#[test]
+fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
+    use super::{AdapterId, ModelDecisionSource, ProviderDecisionSource};
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction, WorkspaceObservation};
+    use crate::brain::ModelError;
+    use crate::{DecisionSelection, ToolCallId};
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    let received_observation = Rc::new(RefCell::new(None));
+    struct TextDecisionSource {
+        received_observation: Rc<RefCell<Option<String>>>,
+    }
+    impl BoundedDecisionSource for TextDecisionSource {
+        fn choose_action(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+        ) -> WorkspaceAction {
+            WorkspaceAction::Cancel
+        }
+    }
+    impl ProviderDecisionSource for TextDecisionSource {
+        fn supports_text_deltas(&self) -> bool {
+            true
+        }
+
+        fn choose_action_with_text_deltas(
+            &mut self,
+            _goal: &str,
+            observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+            _cancellation: Option<&std::sync::atomic::AtomicBool>,
+            on_text: &mut dyn FnMut(String),
+        ) -> Result<DecisionSelection, ModelError> {
+            let WorkspaceObservation::FileRead { contents, .. } = &observations[0] else {
+                panic!("the provider receives the bounded observation view");
+            };
+            *self.received_observation.borrow_mut() = Some(contents.clone());
+            on_text("first".to_owned());
+            on_text(" second".to_owned());
+            Ok(DecisionSelection {
+                action: WorkspaceAction::Complete {
+                    result: "validated result".to_owned(),
+                },
+                tool_call_id: Some(ToolCallId::parse("call_live_text").unwrap()),
+            })
+        }
+    }
+
+    let mut source = ModelDecisionSource::from_source_for_test(
+        AdapterId::new("text-test"),
+        TextDecisionSource {
+            received_observation: Rc::clone(&received_observation),
+        },
+    );
+    source
+        .set_observation_context_budget(1_024)
+        .expect("configure bounded context");
+    let observations = [WorkspaceObservation::FileRead {
+        path: PathBuf::from("src/evidence.rs"),
+        contents: format!("beginning\n{}\nending", "older detail\n".repeat(3_000)),
+    }];
+    let original = observations.clone();
+    let mut chunks = Vec::new();
+
+    assert!(source.supports_text_deltas());
+    let selection = source.choose_action_with_text_deltas(
+        "keep the task goal",
+        &observations,
+        Some("retain project guidance"),
+        None,
+        &mut |text| chunks.push(text),
+    );
+
+    assert_eq!(chunks, ["first", " second"]);
+    assert_eq!(
+        selection.action,
+        WorkspaceAction::Complete {
+            result: "validated result".to_owned()
+        }
+    );
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(ToolCallId::as_str),
+        Some("call_live_text")
+    );
+    assert!(received_observation
+        .borrow()
+        .as_ref()
+        .expect("provider receives observations")
+        .contains("Krypper context note: text compacted"));
+    assert_eq!(observations, original);
+    assert!(source.take_observation_compaction().is_some());
+}
+
+#[test]
+fn model_decision_source_maps_text_stream_provider_errors_to_typed_failures() {
+    use super::{AdapterId, ModelDecisionSource, ProviderDecisionSource};
+    use crate::agent_loop::{
+        BoundedDecisionSource, DecisionFailureCode, WorkspaceAction, WorkspaceObservation,
+    };
+    use crate::brain::{ModelError, ModelProvider};
+    use crate::DecisionSelection;
+
+    struct FailingTextDecisionSource;
+    impl BoundedDecisionSource for FailingTextDecisionSource {
+        fn choose_action(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+        ) -> WorkspaceAction {
+            WorkspaceAction::Cancel
+        }
+    }
+    impl ProviderDecisionSource for FailingTextDecisionSource {
+        fn supports_text_deltas(&self) -> bool {
+            true
+        }
+
+        fn choose_action_with_text_deltas(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+            _cancellation: Option<&std::sync::atomic::AtomicBool>,
+            _on_text: &mut dyn FnMut(String),
+        ) -> Result<DecisionSelection, ModelError> {
+            Err(ModelError::ProviderTransport(ModelProvider::OpenAi))
+        }
+    }
+
+    let mut source = ModelDecisionSource::from_source_for_test(
+        AdapterId::new("failing-text"),
+        FailingTextDecisionSource,
+    );
+    let selection = source.choose_action_with_text_deltas("goal", &[], None, None, &mut |_| {});
+
+    assert_eq!(
+        selection.action.decision_failure_code(),
+        Some(DecisionFailureCode::ProviderUnavailable)
     );
 }
 
@@ -305,6 +450,14 @@ fn decision_source_registry_builds_each_builtin_protocol_adapter() {
             ))
             .expect("built-in factory creates its source");
         assert_eq!(source.adapter_id(), expected_adapter);
+        assert_eq!(
+            source.supports_text_deltas(),
+            matches!(
+                provider,
+                ModelProvider::OpenAi | ModelProvider::Xai | ModelProvider::Anthropic
+            ),
+            "native text previews follow the built-in endpoint contract: {provider:?}"
+        );
     }
 }
 
@@ -367,6 +520,10 @@ fn decision_source_registry_builds_profiles_for_every_existing_protocol_family()
             ))
             .expect("profile uses registered protocol adapter");
         assert_eq!(source.adapter_id(), expected_adapter);
+        assert!(
+            !source.supports_text_deltas(),
+            "configured profile endpoints keep the non-streaming path: {protocol:?}"
+        );
     }
 }
 
@@ -573,6 +730,16 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
         assert!(received.contains("POST "));
         let frames = [
             (
+                "response.output_text.delta",
+                serde_json::json!({
+                    "type": "response.output_text.delta",
+                    "output_index": 0,
+                    "item_id": "message_a",
+                    "content_index": 0,
+                    "delta": "preview"
+                }),
+            ),
+            (
                 "response.output_item.added",
                 serde_json::json!({
                     "output_index": 0,
@@ -618,16 +785,22 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
         socket.write_all(response.as_bytes()).expect("send SSE");
     });
 
-    let mut source = ResponsesDecisionSource::with_endpoint(
+    let adapter = ResponsesDecisionSource::with_endpoint(
         "test-model",
         provider,
         "local-test-key",
         2,
         endpoint,
     );
-    let selection = source
-        .stream_validated_action("read README", &[], None, None, |_| Ok(()))
-        .expect("completed stream produces validated action");
+    let mut source =
+        super::ModelDecisionSource::from_source_for_test(super::AdapterId::RESPONSES, adapter);
+    let mut text_chunks = Vec::new();
+    assert!(source.supports_text_deltas());
+    let selection =
+        source.choose_action_with_text_deltas("read README", &[], None, None, &mut |text| {
+            text_chunks.push(text)
+        });
+    assert_eq!(text_chunks, ["preview"]);
     assert!(matches!(selection.action, WorkspaceAction::ReadFile { .. }));
     assert_eq!(
         selection.tool_call_id.as_ref().map(|id| id.as_str()),
@@ -681,6 +854,38 @@ fn anthropic_text_delta_excludes_tool_argument_chunks() {
 #[test]
 fn openai_responses_stream_validates_completed_action() {
     assert_responses_stream_validates_action(super::ResponsesProvider::OpenAi);
+}
+
+#[test]
+fn responses_stream_rejects_text_event_with_a_tool_delta_payload() {
+    use super::{ResponsesDecisionSource, ResponsesProvider};
+    use crate::brain::{ModelError, ModelProvider};
+
+    let body = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"private argument\"}\n\n",
+    );
+    let (endpoint, server) = serve_local_sse(body);
+    let mut source = ResponsesDecisionSource::with_endpoint(
+        "test-model",
+        ResponsesProvider::OpenAi,
+        "local-test-key",
+        1,
+        endpoint,
+    );
+    let mut text_chunks = Vec::new();
+
+    let result = source.stream_validated_action("goal", &[], None, None, |text| {
+        text_chunks.push(text);
+        Ok(())
+    });
+
+    assert!(matches!(
+        result,
+        Err(ModelError::ProviderInvalidJson(ModelProvider::OpenAi))
+    ));
+    assert!(text_chunks.is_empty());
+    server.join().expect("server completed");
 }
 
 fn serve_local_sse(body: &'static str) -> (String, std::thread::JoinHandle<()>) {
@@ -1024,7 +1229,7 @@ fn responses_stream_stops_processing_frames_after_task_cancellation() {
 
     let body = concat!(
         "event: response.output_text.delta\n",
-        "data: {\"delta\":\"first\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\n\n",
         "event: response.output_text.delta\n",
         "data: malformed-json\n\n",
     );
@@ -1059,6 +1264,8 @@ fn anthropic_stream_stops_processing_frames_after_task_cancellation() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let body = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
         "event: content_block_delta\n",
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n",
         "event: content_block_delta\n",
@@ -1090,24 +1297,43 @@ fn anthropic_stream_selection_preserves_the_provider_call_id() {
 
     let body = concat!(
         "event: content_block_start\n",
-        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"anthropic-stream-call\",\"name\":\"complete_task\",\"input\":{}}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
         "event: content_block_delta\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"result\\\":\\\"done\\\"}\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"preview\"}}\n\n",
         "event: content_block_stop\n",
         "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"private reasoning\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"private signature\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"anthropic-stream-call\",\"name\":\"complete_task\",\"input\":{}}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"result\\\":\\\"done\\\"}\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
         "event: message_delta\n",
         "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
         "event: message_stop\n",
         "data: {\"type\":\"message_stop\"}\n\n",
     );
     let (endpoint, server) = serve_local_sse(body);
-    let mut source =
+    let adapter =
         AnthropicDecisionSource::with_endpoint("test-model", "local-test-key", 1, endpoint);
+    let mut source =
+        super::ModelDecisionSource::from_source_for_test(super::AdapterId::ANTHROPIC, adapter);
+    let mut text_chunks = Vec::new();
 
-    let selection = source
-        .stream_validated_action("goal", &[], None, None)
-        .expect("complete stream returns a validated selection");
+    assert!(source.supports_text_deltas());
+    let selection = source.choose_action_with_text_deltas("goal", &[], None, None, &mut |text| {
+        text_chunks.push(text)
+    });
 
+    assert_eq!(text_chunks, ["preview"]);
     assert_eq!(
         selection.action,
         WorkspaceAction::Complete {

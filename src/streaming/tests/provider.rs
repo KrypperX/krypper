@@ -4,12 +4,13 @@ use super::*;
 fn provider_text_delta_accepts_only_known_text_events() {
     let openai = SseFrame {
         event: Some("response.output_text.delta".into()),
-        data: r#"{"delta":"hello"}"#.into(),
+        data: r#"{"type":"response.output_text.delta","delta":"hello"}"#.into(),
     };
     assert_eq!(provider_text_delta(&openai).as_deref(), Some("hello"));
     let anthropic = SseFrame {
         event: Some("content_block_delta".into()),
-        data: r#"{"delta":{"type":"text_delta","text":"world"}}"#.into(),
+        data: r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"world"}}"#
+            .into(),
     };
     assert_eq!(provider_text_delta(&anthropic).as_deref(), Some("world"));
     let tool_args = SseFrame {
@@ -32,7 +33,7 @@ fn provider_delta_bridge_emits_only_text_and_preserves_sequence() {
     );
     let text = SseFrame {
         event: Some("response.output_text.delta".into()),
-        data: r#"{"delta":"hello"}"#.into(),
+        data: r#"{"type":"response.output_text.delta","delta":"hello"}"#.into(),
     };
     assert_eq!(
         emit_provider_text_delta(&mut emitter, "answer", &text),
@@ -87,7 +88,8 @@ fn anthropic_text_delta_bridge_ignores_non_text_chunks() {
     );
     let text_chunk = SseFrame {
         event: Some("content_block_delta".into()),
-        data: r#"{"delta":{"type":"text_delta","text":"hello"}}"#.into(),
+        data: r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}"#
+            .into(),
     };
     assert_eq!(
         emit_provider_text_delta(&mut emitter, "message", &text_chunk),
@@ -109,11 +111,11 @@ fn anthropic_text_delta_bridge_ignores_non_text_chunks() {
 fn fragmented_provider_frames_keep_text_order_and_exclude_tool_arguments() {
     let payload = concat!(
         "event: response.output_text.delta\n",
-        "data: {\"delta\":\"hel\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hel\"}\n\n",
         "event: response.function_call_arguments.delta\n",
         "data: {\"delta\":\"private args\"}\n\n",
         "event: response.output_text.delta\n",
-        "data: {\"delta\":\"lo\"}\n\n"
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n"
     );
     let mut decoder = SseDecoder::new(1024);
     let mut emitter = StreamEmitter::new(RecordingSink::default());

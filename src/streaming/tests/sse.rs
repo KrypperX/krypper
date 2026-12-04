@@ -194,7 +194,7 @@ fn sse_sink_backpressure_propagates_without_consuming_more_input() {
             if self.reads > 1 {
                 panic!("SSE reader was polled after sink failure");
             }
-            let bytes = b"event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\n";
+            let bytes = b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
             buffer[..bytes.len()].copy_from_slice(bytes);
             Ok(bytes.len())
         }
@@ -248,9 +248,9 @@ fn slow_sse_sink_blocks_the_next_input_read_until_delivery_returns() {
             }
             let bytes = concat!(
                 "event: response.output_text.delta\n",
-                "data: {\"delta\":\"hello\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
                 "event: response.output_text.delta\n",
-                "data: {\"delta\":\"world\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"world\"}\n\n",
             )
             .as_bytes();
             buffer[..bytes.len()].copy_from_slice(bytes);

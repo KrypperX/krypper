@@ -4,7 +4,8 @@ use super::model_selection::{prepare_model_source_for_selection, ProviderSelecti
 use super::settings::UserSettingsPaths;
 use super::task_routing_state::{TaskRoutingLease, TaskRoutingStateError, TaskRoutingStateStore};
 use crate::agent_loop::{
-    BoundedDecisionSource, DecisionFailureCode, WorkspaceAction, WorkspaceObservation,
+    BoundedDecisionSource, DecisionFailureCode, DecisionSelection, WorkspaceAction,
+    WorkspaceObservation,
 };
 use crate::brain::{AdapterId, ModelDecisionSource, ModelProvider};
 use crate::contracts::goal_turn::task_cancellation_requested;
@@ -335,6 +336,31 @@ impl fmt::Display for FallbackReconciliationError {
 impl Error for FallbackReconciliationError {}
 
 impl TaskDecisionSource {
+    pub(super) fn choose_action_with_text_deltas(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+        on_text: &mut dyn FnMut(String),
+    ) -> DecisionSelection {
+        match self {
+            Self::Single { source, .. } => source.choose_action_with_text_deltas(
+                goal,
+                observations,
+                guidance,
+                cancellation,
+                on_text,
+            ),
+            Self::Fallback(_) => DecisionSelection {
+                action: WorkspaceAction::Unsupported {
+                    action: "automatic fallback cannot stream provider text".to_owned(),
+                },
+                tool_call_id: None,
+            },
+        }
+    }
+
     pub(super) fn take_token_usage(&mut self) -> Option<crate::brain::ModelTokenUsage> {
         match self {
             Self::Single { source, .. } => source.take_token_usage(),

@@ -35,6 +35,7 @@ impl TryFrom<&str> for AnthropicWorkspaceId {
 pub struct AnthropicDecisionSource {
     pub(super) core: HostedSourceCore,
     workspace_id: Option<AnthropicWorkspaceId>,
+    text_deltas_supported: bool,
 }
 
 fn map_anthropic_assembly_error(error: super::streaming::AnthropicAssemblyError) -> ModelError {
@@ -54,7 +55,14 @@ impl AnthropicDecisionSource {
             ProviderEndpoint::Fixed(url) => url,
             _ => unreachable!("Anthropic provider descriptor uses a fixed endpoint"),
         };
-        Self::with_url(model, api_key, action_budget, endpoint.to_owned(), &[])
+        Self::with_url(
+            model,
+            api_key,
+            action_budget,
+            endpoint.to_owned(),
+            &[],
+            true,
+        )
     }
 
     pub(crate) fn with_profile_endpoint(
@@ -63,7 +71,7 @@ impl AnthropicDecisionSource {
         action_budget: usize,
         endpoint: String,
     ) -> Self {
-        Self::with_url(model, api_key, action_budget, endpoint, &[])
+        Self::with_url(model, api_key, action_budget, endpoint, &[], false)
     }
 
     #[cfg(test)]
@@ -73,7 +81,7 @@ impl AnthropicDecisionSource {
         action_budget: usize,
         endpoint: String,
     ) -> Self {
-        Self::with_url(model, api_key, action_budget, endpoint, &[])
+        Self::with_url(model, api_key, action_budget, endpoint, &[], true)
     }
 
     /// Create a source that advertises host-authorized extension declarations.
@@ -90,6 +98,7 @@ impl AnthropicDecisionSource {
             action_budget,
             endpoint,
             extension_declarations,
+            true,
         )
     }
 
@@ -99,6 +108,7 @@ impl AnthropicDecisionSource {
         action_budget: usize,
         endpoint: String,
         extension_declarations: &[Value],
+        text_deltas_supported: bool,
     ) -> Self {
         Self {
             core: HostedSourceCore::new(
@@ -109,7 +119,12 @@ impl AnthropicDecisionSource {
                 extension_declarations,
             ),
             workspace_id: None,
+            text_deltas_supported,
         }
+    }
+
+    pub(super) fn supports_cli_text_deltas(&self) -> bool {
+        self.text_deltas_supported
     }
 
     /// Send the `anthropic-workspace-id` header with every request.

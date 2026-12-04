@@ -70,6 +70,7 @@ pub(super) struct TaskTurnOptions<'a> {
     pub(super) checkpoint_out: Option<&'a Path>,
     pub(super) activity_jsonl: bool,
     pub(super) stream_events_jsonl: bool,
+    pub(super) stream_text_jsonl: bool,
     pub(super) task_outcome_events: bool,
     pub(super) task_history_events: bool,
     pub(super) model_usage_jsonl: bool,
@@ -108,6 +109,7 @@ pub(super) fn run_task_turns(
         checkpoint_out,
         activity_jsonl,
         stream_events_jsonl,
+        stream_text_jsonl,
         task_outcome_events,
         task_history_events,
         model_usage_jsonl,
@@ -228,12 +230,38 @@ pub(super) fn run_task_turns(
                                 });
                             }
                             let model_started = Instant::now();
-                            let selection = decision_source.choose_action_with_metadata(
-                                decision_goal,
-                                observations,
-                                project_guidance,
-                                cancellation,
-                            );
+                            let selection = if stream_text_jsonl {
+                                let item_id = format!("decision-{decisions}");
+                                let mut emit_text = |text| {
+                                    if output_error.is_none() {
+                                        let event = StreamEvent::TextDelta {
+                                            item_id: item_id.clone(),
+                                            text,
+                                        };
+                                        if let Err(cause) = write_stream_event(
+                                            writers,
+                                            &mut stream_event_sequence,
+                                            event,
+                                        ) {
+                                            record_output_error(&mut output_error, cause);
+                                        }
+                                    }
+                                };
+                                decision_source.choose_action_with_text_deltas(
+                                    decision_goal,
+                                    observations,
+                                    project_guidance,
+                                    cancellation,
+                                    &mut emit_text,
+                                )
+                            } else {
+                                decision_source.choose_action_with_metadata(
+                                    decision_goal,
+                                    observations,
+                                    project_guidance,
+                                    cancellation,
+                                )
+                            };
                             if task_cancellation_requested(cancellation) {
                                 return selection_without_id(WorkspaceAction::Cancel);
                             }
@@ -846,5 +874,312 @@ mod cancellation_tests {
                 .map(crate::contracts::tool_call_id::ToolCallId::as_str),
             Some("cli-source-call")
         );
+    }
+}
+
+#[cfg(test)]
+mod text_stream_tests {
+    use super::*;
+    use crate::brain::{AdapterId, ModelDecisionSource, ModelError, ProviderDecisionSource};
+    use crate::task_lifecycle::{TaskState, TurnOutcome};
+    use crate::tools::permission_policy::PermissionMode;
+    use serde_json::Value;
+    use std::cell::RefCell;
+    use std::io::Cursor;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct TextDecisionCalls {
+        metadata: usize,
+        streaming: usize,
+    }
+
+    struct TextDecisionProbe {
+        calls: Rc<RefCell<TextDecisionCalls>>,
+        continue_after_text: bool,
+    }
+
+    fn text_decision(continue_after_text: bool) -> crate::contracts::goal_turn::DecisionSelection {
+        crate::contracts::goal_turn::DecisionSelection {
+            action: if continue_after_text {
+                WorkspaceAction::Continue
+            } else {
+                WorkspaceAction::Complete {
+                    result: "validated final action".to_owned(),
+                }
+            },
+            tool_call_id: (!continue_after_text).then(|| {
+                crate::contracts::tool_call_id::ToolCallId::parse("call_text_turn")
+                    .expect("valid fixture call ID")
+            }),
+        }
+    }
+
+    impl BoundedDecisionSource for TextDecisionProbe {
+        fn choose_action(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+        ) -> WorkspaceAction {
+            text_decision(self.continue_after_text).action
+        }
+
+        fn choose_action_with_metadata(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+            _cancellation: Option<&AtomicBool>,
+        ) -> crate::contracts::goal_turn::DecisionSelection {
+            self.calls.borrow_mut().metadata += 1;
+            text_decision(self.continue_after_text)
+        }
+    }
+
+    impl ProviderDecisionSource for TextDecisionProbe {
+        fn supports_text_deltas(&self) -> bool {
+            true
+        }
+
+        fn choose_action_with_text_deltas(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+            _guidance: Option<&str>,
+            _cancellation: Option<&AtomicBool>,
+            on_text: &mut dyn FnMut(String),
+        ) -> Result<crate::contracts::goal_turn::DecisionSelection, ModelError> {
+            self.calls.borrow_mut().streaming += 1;
+            on_text("preview ".to_owned());
+            on_text("text".to_owned());
+            Ok(text_decision(self.continue_after_text))
+        }
+    }
+
+    fn run_text_decision_turn_to_sink(
+        stream_text_jsonl: bool,
+        checkpoint_out: Option<&Path>,
+        continue_after_text: bool,
+        stdout: &mut dyn Write,
+    ) -> (
+        io::Result<TaskTurnRun>,
+        TaskSession,
+        uuid::Uuid,
+        Rc<RefCell<TextDecisionCalls>>,
+        crate::test_support::TempDir,
+    ) {
+        let workspace = crate::test_support::TempDir::with_prefix("krypper-cli-text-stream-");
+        let mut session = TaskSession::new_in_workspace(workspace.path()).expect("bind workspace");
+        let (task_id, turn_id) = {
+            let task = session.create_task("render the provider preview");
+            task.transition(TaskState::Running).expect("start task");
+            let task_id = task.id();
+            let turn_id = task.create_turn().expect("create turn");
+            task.transition_turn(turn_id, TurnState::Running)
+                .expect("start turn");
+            (task_id, turn_id)
+        };
+        let calls = Rc::new(RefCell::new(TextDecisionCalls::default()));
+        let model_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("cli-text-stream-test"),
+            TextDecisionProbe {
+                calls: Rc::clone(&calls),
+                continue_after_text,
+            },
+        );
+        assert!(model_source.supports_text_deltas());
+        let run = {
+            let mut model_source_for_turn = None;
+            let mut task_decision_source = Some(TaskDecisionSource::Single {
+                source: model_source,
+                selection: None,
+            });
+            let mut input = Cursor::new(Vec::<u8>::new());
+            let mut stderr = Vec::new();
+            let mut writers = TaskOutput::new(stdout, &mut stderr, true);
+            let mut permission_gate = ActionPermissionGate::new(PermissionMode::Ask, false, None);
+
+            run_task_turns(
+                &mut session,
+                BufReader::new(&mut input),
+                &mut writers,
+                &mut permission_gate,
+                TaskTurnOptions {
+                    task_id,
+                    goal: "render the provider preview",
+                    // A Continue at the end of the action budget is a failed
+                    // turn; leave room for the accepted pause path exercised
+                    // by the checkpoint regression below.
+                    max_actions: if continue_after_text { 2 } else { 1 },
+                    verified: false,
+                    verify_files: &[],
+                    checkpoint_out,
+                    activity_jsonl: false,
+                    stream_events_jsonl: true,
+                    task_history_events: false,
+                    stream_text_jsonl,
+                    task_outcome_events: false,
+                    model_usage_jsonl: false,
+                },
+                TaskTurnSources {
+                    turn_id,
+                    model_source: &mut model_source_for_turn,
+                    task_decision_source: &mut task_decision_source,
+                    task_cancellation: None,
+                    initial_selection: None,
+                },
+            )
+        };
+
+        (run, session, task_id, calls, workspace)
+    }
+
+    fn run_text_decision_turn(
+        stream_text_jsonl: bool,
+    ) -> (
+        Vec<u8>,
+        crate::harness::execution::GoalTurnResult,
+        Rc<RefCell<TextDecisionCalls>>,
+    ) {
+        let mut stdout = Vec::new();
+        let (run, _session, _task_id, calls, _workspace) =
+            run_text_decision_turn_to_sink(stream_text_jsonl, None, false, &mut stdout);
+        let run = run.expect("turn completes");
+        let turn = run.turn_results.into_iter().next().unwrap();
+        (stdout, turn, calls)
+    }
+
+    #[test]
+    fn cli_text_stream_emits_ordered_jsonl_and_keeps_the_validated_action() {
+        let (stdout, turn, calls) = run_text_decision_turn(true);
+        let events: Vec<Value> = String::from_utf8(stdout)
+            .expect("UTF-8 JSONL")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSONL envelope"))
+            .collect();
+
+        assert_eq!(events[0]["version"], 1);
+        assert_eq!(events[0]["sequence"], 1);
+        assert_eq!(events[0]["type"], "text_delta");
+        assert_eq!(events[0]["item_id"], "decision-1");
+        assert_eq!(events[0]["text"], "preview ");
+        assert_eq!(events[1]["sequence"], 2);
+        assert_eq!(events[1]["type"], "text_delta");
+        assert_eq!(events[1]["item_id"], "decision-1");
+        assert_eq!(events[1]["text"], "text");
+        assert!(events.iter().any(|event| {
+            event["type"] == "activity_position_updated" && event["sequence"] == 3
+        }));
+        assert!(events
+            .windows(2)
+            .all(|pair| { pair[0]["sequence"].as_u64() < pair[1]["sequence"].as_u64() }));
+        assert_eq!(
+            turn.outcome(),
+            Some(&TurnOutcome::Success {
+                result: "validated final action".to_owned()
+            })
+        );
+        assert_eq!(
+            calls.borrow().streaming,
+            1,
+            "one provider decision produces all text chunks and the action"
+        );
+        assert_eq!(calls.borrow().metadata, 0);
+    }
+
+    #[test]
+    fn cli_json_without_text_stream_keeps_provider_deltas_out_of_the_output() {
+        let (stdout, turn, calls) = run_text_decision_turn(false);
+        let events: Vec<Value> = String::from_utf8(stdout)
+            .expect("UTF-8 JSONL")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSONL envelope"))
+            .collect();
+
+        assert!(events.iter().all(|event| event["type"] != "text_delta"));
+        assert_eq!(
+            turn.outcome(),
+            Some(&TurnOutcome::Success {
+                result: "validated final action".to_owned()
+            })
+        );
+        assert_eq!(calls.borrow().metadata, 1);
+        assert_eq!(calls.borrow().streaming, 0);
+    }
+
+    struct BrokenJsonlWriter {
+        writes: usize,
+    }
+    impl Write for BrokenJsonlWriter {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "JSONL consumer disconnected",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cli_text_stream_records_writer_failure_suppresses_later_deltas_and_keeps_action() {
+        let mut stdout = BrokenJsonlWriter { writes: 0 };
+        let (run, session, task_id, calls, _workspace) =
+            run_text_decision_turn_to_sink(true, None, false, &mut stdout);
+        let error = match run {
+            Err(error) => error,
+            Ok(_) => panic!("a broken JSONL writer must be returned to the caller"),
+        };
+
+        assert!(error.to_string().contains("JSONL consumer disconnected"));
+        assert_eq!(
+            stdout.writes, 2,
+            "one text event, then one metadata attempt"
+        );
+        assert_eq!(calls.borrow().streaming, 1);
+        assert_eq!(
+            session
+                .get_task(task_id)
+                .expect("task remains recorded")
+                .state(),
+            TaskState::Succeeded,
+            "the final validated action still completed the turn"
+        );
+    }
+
+    #[test]
+    fn cli_text_stream_saves_pause_checkpoint_before_returning_writer_failure() {
+        let checkpoint_dir =
+            crate::test_support::TempDir::with_prefix("krypper-cli-text-checkpoint-");
+        let checkpoint_path = checkpoint_dir.path().join("paused-task.json");
+        let mut stdout = BrokenJsonlWriter { writes: 0 };
+        let (run, session, task_id, calls, workspace) =
+            run_text_decision_turn_to_sink(true, Some(&checkpoint_path), true, &mut stdout);
+        let error = match run {
+            Err(error) => error,
+            Ok(_) => panic!("a broken JSONL writer must be returned to the caller"),
+        };
+
+        assert!(
+            error.to_string().contains("JSONL consumer disconnected"),
+            "{error}"
+        );
+        assert_eq!(calls.borrow().streaming, 1);
+        assert_eq!(
+            session
+                .get_task(task_id)
+                .expect("task remains recorded")
+                .state(),
+            TaskState::Running,
+            "Continue should leave the task ready to resume"
+        );
+        let checkpoint = std::fs::read(&checkpoint_path)
+            .expect("accepted pause checkpoint is written before the output error returns");
+        let restored = TaskSession::restore_checkpoint_in_workspace(&checkpoint, workspace.path())
+            .expect("saved pause checkpoint remains valid and restorable");
+        assert!(restored.get_task(task_id).is_some());
     }
 }
