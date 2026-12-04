@@ -1426,7 +1426,9 @@ fn task_help_documents_stream_text_jsonl_limits() {
     assert_eq!(code, 0, "{error}");
     assert!(output.contains("--stream-text-jsonl"));
     assert!(output.contains("requires --json"));
-    assert!(output.contains("Responses or Anthropic Messages"));
+    assert!(output.contains("built-in Responses or"));
+    assert!(output.contains("Anthropic Messages only; profiles/other providers reject early"));
+    assert!(output.contains("excludes tool arguments, thinking/signatures, prompts and results"));
     assert!(output.contains("partial preview only; not saved or replayable"));
 }
 
