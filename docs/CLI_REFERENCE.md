@@ -728,7 +728,10 @@ See [extension bridge safety](extension-bridge-safety.md) for the threat-model
 and backward-compatibility notes.
 The registered `offline_cargo_test` and `offline_read_only_exec` profiles are
 denied by default. The CLI grants access only after explicit task opt-in and
-the existing one-shot authorization path.
+the existing one-shot authorization path. The draft bounded-workspace profile
+is not in the registry or available in default CLI runs. Passing its
+compatible-host fixture is required before any later enablement; it does not
+enable the profile by itself.
 See [the opt-in Linux profile](offline-cargo-profile.md). See Ollama's
 [tool-calling API example](https://github.com/ollama/ollama/blob/main/docs/capabilities/tool-calling.mdx)
 for its local chat tool-call format.

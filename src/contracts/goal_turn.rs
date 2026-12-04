@@ -142,6 +142,10 @@ pub enum WorkspaceAction {
     OfflineReadOnlyExec {
         request: krypper_sandbox::OfflineReadOnlyExecRequest,
     },
+    /// Host-selected offline direct argv in a bounded, disposable copy of the workspace.
+    OfflineBoundedWorkspaceExec {
+        request: krypper_sandbox::OfflineBoundedWorkspaceExecRequest,
+    },
     /// Run one exact direct-argv host process for a task confirmed for Full Access.
     FullAccessHostProcess {
         request: crate::tools::process::HostProcessRequest,
@@ -211,6 +215,7 @@ pub(crate) fn workspace_action_name(action: &WorkspaceAction) -> &'static str {
             "managed_connect_read_only_exec"
         }
         WorkspaceAction::OfflineReadOnlyExec { .. } => "offline_read_only_exec",
+        WorkspaceAction::OfflineBoundedWorkspaceExec { .. } => "offline_bounded_workspace_exec",
         WorkspaceAction::FullAccessHostProcess { .. } => "full_access_host_process",
         WorkspaceAction::ReadFile { .. } => "read_file",
         WorkspaceAction::ReadRange { .. } => "read_range",
@@ -504,6 +509,8 @@ pub enum GoalTurnError {
     Process(crate::contracts::process_execution::ProcessOutcome),
     /// The bounded offline/read-only direct-argv profile did not produce verified success.
     ReadOnlyProcess(crate::contracts::process_execution::ProcessOutcome),
+    /// The disposable workspace action did not produce verified success.
+    BoundedWorkspaceProcess(crate::contracts::process_execution::ProcessOutcome),
     /// The host denied this action under the selected permission mode.
     PermissionDenied { action: &'static str },
     /// This action requires a host capability the current runner does not provide.
@@ -548,6 +555,12 @@ impl fmt::Display for GoalTurnError {
             Self::Process(outcome) => write!(formatter, "offline Cargo profile: {outcome:?}"),
             Self::ReadOnlyProcess(outcome) => {
                 write!(formatter, "offline read-only process: {outcome:?}")
+            }
+            Self::BoundedWorkspaceProcess(outcome) => {
+                write!(
+                    formatter,
+                    "offline temporary-workspace process: {outcome:?}"
+                )
             }
             Self::PermissionDenied { action } => {
                 write!(formatter, "permission denied for action '{action}'")
@@ -597,6 +610,7 @@ impl std::error::Error for GoalTurnError {
         match self {
             Self::Process(_)
             | Self::ReadOnlyProcess(_)
+            | Self::BoundedWorkspaceProcess(_)
             | Self::PermissionDenied { .. }
             | Self::PermissionUnavailable { .. }
             | Self::PermissionPromptUnavailable { .. }
@@ -710,6 +724,9 @@ pub(crate) fn summarize_observation(observation: &WorkspaceObservation) -> TurnA
                 WorkspaceAction::OfflineCargoTest { .. } => TurnActivityAction::OfflineCargoTest,
                 WorkspaceAction::OfflineReadOnlyExec { .. } => {
                     TurnActivityAction::OfflineReadOnlyExec
+                }
+                WorkspaceAction::OfflineBoundedWorkspaceExec { .. } => {
+                    TurnActivityAction::OfflineBoundedWorkspaceExec
                 }
                 WorkspaceAction::FullAccessHostProcess { .. } => {
                     TurnActivityAction::FullAccessHostProcess

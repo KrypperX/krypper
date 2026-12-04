@@ -53,6 +53,8 @@ pub enum ProcessExecutionProfile {
     IsolatedLoopbackReadOnlyExecV1,
     /// Direct argv with one exact host-and-port TCP CONNECT route through the managed broker.
     RestrictedEgressReadOnlyExecV1,
+    /// Offline direct argv with writes confined to a disposable workspace copy.
+    OfflineBoundedWorkspaceExecV1,
     /// Direct host process execution after task-level Full Access confirmation.
     FullAccessHostProcessV1,
 }
@@ -148,14 +150,18 @@ impl ProcessResult {
 
     #[cfg(test)]
     pub(crate) fn denied_read_only_exec() -> Self {
-        Self::denied_read_only_exec_for_network(krypper_sandbox::NetworkRequirement::DenyAll)
+        Self::empty_for_profile(
+            ProcessOutcome::Denied,
+            ProcessExecutionProfile::OfflineReadOnlyExecV1,
+        )
     }
 
-    pub(crate) fn denied_read_only_exec_for_network(
-        network: krypper_sandbox::NetworkRequirement,
+    pub(crate) fn empty_for_profile(
+        outcome: ProcessOutcome,
+        profile: ProcessExecutionProfile,
     ) -> Self {
-        let mut result = Self::empty(ProcessOutcome::Denied);
-        result.profile = read_only_profile_for_network(network);
+        let mut result = Self::empty(outcome);
+        result.profile = profile;
         result
     }
 
@@ -186,15 +192,6 @@ impl ProcessResult {
         result
     }
 
-    pub(crate) fn empty_read_only_exec_for_network(
-        outcome: ProcessOutcome,
-        network: krypper_sandbox::NetworkRequirement,
-    ) -> Self {
-        let mut result = Self::empty(outcome);
-        result.profile = read_only_profile_for_network(network);
-        result
-    }
-
     /// Reports whether the direct process completed successfully and profile-specific cleanup
     /// was verified. Full Access cannot establish that a process did not escape its process group.
     pub fn succeeded(&self) -> bool {
@@ -216,5 +213,15 @@ pub(crate) fn read_only_profile_for_network(
             ProcessExecutionProfile::RestrictedEgressReadOnlyExecV1
         }
         _ => ProcessExecutionProfile::OfflineReadOnlyExecV1,
+    }
+}
+
+pub(crate) fn direct_exec_profile(
+    requirements: &krypper_sandbox::ValidatedExecutionRequirements,
+) -> ProcessExecutionProfile {
+    if requirements.workspace() == krypper_sandbox::WorkspaceRequirement::BoundedCopyV1 {
+        ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1
+    } else {
+        read_only_profile_for_network(requirements.network())
     }
 }

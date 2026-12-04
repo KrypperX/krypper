@@ -68,6 +68,28 @@ pub(super) fn confirm_full_access_for_task() -> io::Result<bool> {
     confirm_full_access_with_terminal(Some(&mut terminal))
 }
 
+fn write_direct_argv_intent(
+    terminal: &mut dyn ReadWrite,
+    executable: &str,
+    arguments: &[String],
+    working_directory: &str,
+) -> io::Result<()> {
+    writeln!(terminal, "Executable: {executable}")?;
+    writeln!(terminal, "Arguments (passed directly, one item per line):")?;
+    for (index, argument) in arguments.iter().enumerate() {
+        writeln!(
+            terminal,
+            "  [{index}] \"{}\"",
+            escape_terminal_argument(argument)
+        )?;
+    }
+    writeln!(
+        terminal,
+        "Workspace-relative working directory: \"{}\"",
+        escape_terminal_argument(working_directory)
+    )
+}
+
 fn confirm_offline_profile_action_with_terminal(
     terminal: Option<&mut dyn ReadWrite>,
     action: &WorkspaceAction,
@@ -108,19 +130,29 @@ fn confirm_offline_profile_action_with_terminal(
             } else {
                 writeln!(terminal, "Approve one sandboxed offline process action?")?;
             }
-            writeln!(terminal, "Executable: {executable}")?;
-            writeln!(terminal, "Arguments (passed directly, one item per line):")?;
-            for (index, argument) in request.arguments().iter().enumerate() {
-                writeln!(
-                    terminal,
-                    "  [{index}] \"{}\"",
-                    escape_terminal_argument(argument)
-                )?;
-            }
+            write_direct_argv_intent(
+                terminal,
+                executable,
+                request.arguments(),
+                request.working_directory(),
+            )?;
+        }
+        WorkspaceAction::OfflineBoundedWorkspaceExec { request } => {
+            let requirements = request.requirements();
+            let executable = match requirements.executable() {
+                crate::SandboxExecutable::Cargo => "cargo",
+                crate::SandboxExecutable::Rustc => "rustc",
+            };
             writeln!(
                 terminal,
-                "Workspace-relative working directory: \"{}\"",
-                escape_terminal_argument(request.working_directory())
+                "Approve one offline process in a temporary workspace copy?"
+            )?;
+            writeln!(terminal, "The action can write to the temporary copy, not the original workspace. The copy is discarded; there is no network access.")?;
+            write_direct_argv_intent(
+                terminal,
+                executable,
+                requirements.arguments(),
+                requirements.working_directory(),
             )?;
         }
         WorkspaceAction::OfflineCargoTest { test_filter } => {
@@ -267,6 +299,35 @@ mod offline_profile_prompt_tests {
         assert!(prompt.contains(r#"line\"quote\\slash"#));
         assert!(prompt.contains("Workspace-relative working directory: \"crates/example\""));
         assert!(!prompt.contains(r#"line"quote\slash"#));
+    }
+
+    #[test]
+    fn bounded_workspace_prompt_distinguishes_copy_writes_and_exact_arguments() {
+        let action = WorkspaceAction::OfflineBoundedWorkspaceExec {
+            request: crate::OfflineBoundedWorkspaceExecRequest::new(
+                SandboxExecutable::Cargo,
+                vec!["check".into()],
+                "nested/project",
+            )
+            .unwrap(),
+        };
+        let mut terminal = ScriptedTerminal {
+            input: Cursor::new(b"yes\n".to_vec()),
+            output: Vec::new(),
+        };
+        assert!(
+            confirm_offline_profile_action_with_terminal(Some(&mut terminal), &action).unwrap()
+        );
+        let prompt = String::from_utf8(terminal.output).unwrap();
+        for detail in [
+            "temporary copy, not the original",
+            "discarded",
+            "no network",
+            "nested/project",
+            "check",
+        ] {
+            assert!(prompt.contains(detail), "missing {detail}");
+        }
     }
 
     #[test]

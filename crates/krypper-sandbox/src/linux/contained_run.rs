@@ -56,6 +56,8 @@ impl PreparedRun {
             limits,
             cancelled,
             spawn_gate,
+            #[cfg(feature = "bounded-workspace-host-fixture")]
+                bounded_workspace_host_fixture: _,
         } = request;
         let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
         evidence.request(crate::SandboxControl::LandlockFilesystemWrites);

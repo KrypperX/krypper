@@ -293,6 +293,35 @@ pipe EOF; a child that calls `setsid` or otherwise escapes the group can survive
 undetected, so the flag is not a tree-wide cleanup guarantee. Mode snapshots and
 confirmation are task-local and absent after checkpoint restore.
 
+## Disposable bounded-workspace update
+
+The draft `offline_bounded_workspace_exec` contract has a distinct request,
+Harness action, profile digest and exact one-shot TaskSession grant. It accepts
+the same closed Cargo/Rustc direct argv and workspace-relative cwd shape as the
+read-only operation. A read-only grant cannot authorize it. The action is not
+advertised in the provider tool registry, and the bounded runner path is
+disabled in default builds. Passing the compatible-host fixture is required
+before a separate change could enable or advertise it.
+
+Before runner acknowledgement or payload launch, the pinned runner copies the
+captured read-only workspace into a fresh 256 MiB tmpfs. The copy is limited to
+32 MiB per file, 128 MiB total, 8,192 entries and depth 32. It rejects special
+files, preserves symlinks without following them, and checks pinned source
+identity and metadata during capture. After validating the requested cwd inside
+the completed copy, the runner requires Landlock to deny the lower source while
+allowing writes only in the copy and fixed scratch roots. All workspace writes
+are discarded with the per-run mount namespace; transactional promotion is not
+part of this operation.
+
+Generic CI checks the typed action, exact grant binding and replay denial,
+command construction, and fail-closed setup. The feature-gated ignored
+`real_bounded_workspace_writes_are_disposable_and_setup_fails_closed` fixture
+requires both `KRYPPER_REAL_SANDBOX=1` and
+`KRYPPER_REAL_BOUNDED_WORKSPACE=1`. It checks copied-workspace writes,
+lower-source and out-of-scope denial, host-tree immutability, quota failure and
+cleanup on a compatible Linux host. Until that fixture passes on provisioned
+infrastructure, generic CI and source review do not establish host confinement.
+
 ## Primary platform references
 
 These references describe candidate OS mechanisms, not product guarantees:

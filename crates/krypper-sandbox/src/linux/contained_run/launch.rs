@@ -252,11 +252,18 @@ fn confirm_runner_status(active: &mut ActiveRun, payload: &mut SpawnedPayload) -
     };
     handshake.close_child_ends();
     let status = handshake.receive_status(cancelled, RUNNER_HANDSHAKE_TIMEOUT);
+    let bounded_copy = requirements.workspace() == crate::WorkspaceRequirement::BoundedCopyV1;
     match status {
-        Ok(RunnerStatus::Applied { .. }) if !requirements.uses_managed_connect() => {
+        Ok(RunnerStatus::Applied { .. })
+            if !bounded_copy && !requirements.uses_managed_connect() =>
+        {
             evidence.landlock_applied();
             // The isolated runner checks network state before reporting Landlock success.
             evidence.loopback_applied();
+        }
+        Ok(RunnerStatus::BoundedWorkspaceApplied { .. }) if bounded_copy => {
+            evidence.landlock_applied();
+            evidence.bounded_workspace_applied();
         }
         Ok(RunnerStatus::ManagedConnectApplied { .. }) if requirements.uses_managed_connect() => {
             evidence.landlock_applied();

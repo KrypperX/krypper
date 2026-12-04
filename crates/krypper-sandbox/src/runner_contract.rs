@@ -2,6 +2,8 @@
 
 pub const FIXED_CARGO_ARGUMENTS: &[&str] = &["test", "--offline", "--locked", "--all-targets"];
 pub const READ_ONLY_EXEC_PROFILE_ID: &str = "offline_read_only_exec_v1";
+/// Distinct offline profile; reserved until the bounded-copy backend enforces it.
+pub const BOUNDED_COPY_EXEC_PROFILE_ID: &str = "offline_bounded_copy_exec_v1";
 pub const ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID: &str = "isolated_loopback_read_only_exec_v1";
 pub const RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID: &str = "restricted_egress_read_only_exec_v1";
 pub const MAX_READ_ONLY_EXEC_ARGUMENTS: usize = 32;
@@ -13,6 +15,11 @@ pub const RUNNER_MOUNT_FD: i32 = 206;
 pub const MANAGED_CONNECT_BROKER_EXEC_FD: i32 = 210;
 pub const RUNNER_MOUNT_PATH: &str = "/run/krypper-sandbox-runner";
 pub const WORKSPACE_MOUNT: (i32, &str) = (200, "/workspace");
+/// Total tmpfs capacity, including copy overhead and post-copy write headroom.
+pub const WORKSPACE_TMPFS_BYTES: u64 = 256 * 1024 * 1024;
+/// Same host-owned descriptor as the legacy workspace, mounted at a distinct read-only path.
+pub const BOUNDED_COPY_SOURCE_MOUNT: (i32, &str) =
+    (WORKSPACE_MOUNT.0, "/run/krypper-workspace-source");
 pub const TOOLCHAIN_MOUNT: (i32, &str) = (201, "/toolchain");
 pub const REGISTRY_MOUNT: (i32, &str) = (202, "/cargo/registry");
 /// Descriptor used to bind a separately pinned workspace working directory for direct argv.

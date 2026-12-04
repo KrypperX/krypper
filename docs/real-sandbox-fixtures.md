@@ -104,6 +104,7 @@ invocations would contend for the same host resource.
 | `real_sandbox_limits_and_cancellation_stay_bounded` | Zero matches, nonzero exit, wall timeout, output ceiling, CPU/memory/process ceilings and cancellation all return their typed outcome with confirmed cleanup. |
 | `real_offline_read_only_exec_preserves_nested_cwd_and_confinement` | Exercises the exact permission prompt, one-shot grant and Harness dispatch. Direct Cargo requests launch with cwd `crates/member` and `.` (workspace root), covering both the nested-cwd FD 207 mount and the root route; the payload verifies workspace visibility, workspace-relative parents, FD hygiene, no-new-privileges, empty effective capabilities, PID namespace state, hidden host paths, offline network, read-only workspace, and seccomp denial in an exec descendant. |
 | `real_offline_read_only_exec_limits_cancellation_and_cleanup` | Runs a permitted direct Cargo argv that exceeds the output ceiling, then authorizes one exact request and cancels its held policy during execution; checks the typed outcomes, confirmed cleanup and no recovery hold. |
+| `real_bounded_workspace_writes_are_disposable_and_setup_fails_closed` | Exercises the distinct exact one-shot approval and Harness dispatch. A Cargo test reads the copied source, proves the lower source mount is unreadable, writes and reads a private copy file, and confirms an out-of-scope `/tmp` write is denied. The host workspace stays unchanged, applied evidence includes the snapshot and Landlock controls, and an over-quota snapshot fails before payload execution with confirmed cleanup and no recovery hold. |
 | `real_isolated_loopback_is_namespace_local_and_has_no_external_route` | Uses the exact isolated-loopback one-shot grant and direct Cargo argv. Compares observed payload UID/GID against an offline-profile run and the invoking non-root host user. An exec descendant repeats confinement assertions. Namespace-creation probes fork single-thread children so libtest threading cannot produce a misleading `EINVAL`; user-namespace denial accepts `EPERM` or the `ENOSPC` from Bubblewrap's namespace-local limit. The payload proves its network namespace differs from the host; IPv4/IPv6 TCP and UDP work on namespace-local loopback; IPv4/IPv6 host TCP and UDP canaries are unreachable inside but reachable before and after outside; a workspace pathname Unix socket is reachable on the host but denied in the payload; datagram and raw AF_UNIX socket pairs are denied, and a host pathname datagram canary that is reachable by `sendto` and by a redirected pair end receives nothing from the payload, including through an allowed seqpacket pair; no AF_UNIX socket descriptor reaches the payload; only `lo` is present; usable IPv4/IPv6 default routes are absent; NNP is set; CapEff, CapPrm and CapInh are zero; and further user, network, mount, PID, IPC, UTS or cgroup namespace creation plus joining the current network namespace are denied. This is evidence for only the host and kernel where it runs. |
 | `real_managed_connect_routes_one_public_destination_and_blocks_bypass` | Requires working host IPv4 and IPv6 routes to `example.com:443`. Uses the exact one-shot destination grant, confirms a distinct network namespace, verifies one HTTP CONNECT reaches the public endpoint, rejects a different hostname and port, clears proxy variables, and checks direct IPv4/IPv6 TCP plus DNS/UDP bypass attempts fail. Separately checks applied payload Landlock, broker seccomp, broker no-filesystem-access Landlock, proxy setup evidence and confirmed cgroup cleanup after Cargo and its test descendant exit. It sends no TLS or application request bytes and establishes evidence only for the tested host and kernel. |
 
@@ -145,7 +146,6 @@ KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --lib real_managed_connect -- --ignored --nocapture --test-threads=1
 ```
 
-
 These results describe the one provisioned host, kernel and Bubblewrap build where they ran.
 Ordinary CI checks the typed request, authorization, generated command and failure handling; it
 does not run payload-controlled code or prove host namespace, seccomp, descriptor or filesystem
@@ -182,3 +182,38 @@ and cannot create new Unix sockets. These filters do not replace filesystem conf
 arbitrary syscalls safe.
 Ordinary CI evaluates the generated BPF policy and Bubblewrap command construction, but cannot establish
 that the host Bubblewrap version accepts the descriptor or that the kernel enforces the filter.
+
+### Draft-only disposable workspace profile
+
+The disposable profile is not enabled for ordinary Product calls. On a compatible Linux host,
+the fixture-only feature plus both exact environment opt-ins stage the same typed approval,
+TaskSession gate, Bubblewrap command, trusted runner and cgroup supervisor for the behavioral
+test. The host also needs a working Landlock ABI supported by the runner (currently 3 through 12)
+and Bubblewrap support for pinned FD binds and sized tmpfs mounts. It must permit rootless user
+and network namespaces and Bubblewrap's loopback setup; the generic prerequisite probe does not
+check those capabilities. The kernel must report mount identity for pinned descriptors; the copy
+rejects entries outside the captured lower mount. The generated payload links through
+`/usr/bin/gcc` because the sandbox omits host `/etc/alternatives`; provision GCC at that path.
+No deployment is implied by building the test fixture.
+
+```bash
+git rev-parse HEAD
+cargo build --bins --locked
+# Populate the local registry and compile the gated harness before offline execution.
+cargo test --locked --no-run --lib --features bounded-workspace-host-fixture
+KRYPPER_REAL_SANDBOX=1 \
+KRYPPER_REAL_BOUNDED_WORKSPACE=1 \
+KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
+KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+cargo test --locked --offline --lib --features bounded-workspace-host-fixture \
+  real_bounded_workspace -- --ignored --nocapture --test-threads=1
+```
+
+Record the printed commit SHA with the host run and confirm the log checks out that same SHA
+before using the fixture result as evidence for a revision.
+
+The fixture checks nested cwd, temporary writes and next-run freshness, unchanged source files,
+denied reads/listing at the lower mount, scratch-only writes outside the snapshot, memory and
+swap controls, clean teardown, and denial before payload on copy quota or cwd validation errors.
+A `SKIP`, a failed host prerequisite, or ordinary CI is not evidence that these controls work on a
+real host.

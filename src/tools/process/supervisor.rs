@@ -7,9 +7,9 @@ use crate::tools::WorkspaceRoot;
 use crate::ProcessExecutionProfile;
 use krypper_sandbox::run_process_with_output_observer;
 use krypper_sandbox::{
-    DirectoryDescriptors, LandlockRequirement, OfflineReadOnlyExecRequest, ProcessOutputObserver,
-    RunLimits, SandboxOutcome, SandboxResource, SandboxRunRequest, SandboxRunResult,
-    SpawnAuthorizationGate,
+    DirectoryDescriptors, LandlockRequirement, ProcessOutputObserver, RunLimits, SandboxOutcome,
+    SandboxResource, SandboxRunRequest, SandboxRunResult, SpawnAuthorizationGate,
+    ValidatedExecutionRequirements,
 };
 #[cfg(target_os = "linux")]
 use std::path::Path;
@@ -60,71 +60,66 @@ pub(crate) fn run_observed(
 }
 
 /// Run one typed direct-argv request through the same supervisor and grant gate as fixed Cargo.
-pub(crate) fn run_read_only_exec(
+pub(crate) fn run_sandbox_direct_exec(
     root: &WorkspaceRoot,
     policy: &OfflineCargoPolicy,
-    request: &OfflineReadOnlyExecRequest,
+    requirements: ValidatedExecutionRequirements,
     spawn_gate: SpawnAuthorizationGate,
 ) -> ProcessResult {
-    run_read_only_exec_observed(
+    run_sandbox_direct_exec_observed(
         root,
         policy,
-        request,
+        requirements,
         spawn_gate,
         &mut super::discard_process_output,
     )
 }
 
-pub(crate) fn run_read_only_exec_observed(
+pub(crate) fn run_sandbox_direct_exec_observed(
     root: &WorkspaceRoot,
     policy: &OfflineCargoPolicy,
-    request: &OfflineReadOnlyExecRequest,
+    requirements: ValidatedExecutionRequirements,
     spawn_gate: SpawnAuthorizationGate,
     observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
+    let profile = crate::contracts::process_execution::direct_exec_profile(&requirements);
+    let result = |outcome| ProcessResult::empty_for_profile(outcome, profile);
     #[cfg(target_os = "linux")]
     {
         if super::effective_uid() == 0 {
-            return ProcessResult::empty_read_only_exec_for_network(
-                ProcessOutcome::SandboxUnavailable,
-                request.network(),
-            );
+            return result(ProcessOutcome::SandboxUnavailable);
         }
         if policy.cancellation().load(Ordering::SeqCst) {
-            return ProcessResult::empty_read_only_exec_for_network(
-                ProcessOutcome::Cancelled,
-                request.network(),
-            );
+            return result(ProcessOutcome::Cancelled);
         }
         if [&policy.toolchain, &policy.registry]
             .iter()
             .any(|runtime| paths_overlap(root.path(), runtime.path()))
         {
-            return ProcessResult::denied_read_only_exec_for_network(request.network());
+            return result(ProcessOutcome::Denied);
         }
-        let directories = match directory_descriptors_for_read_only_exec(
-            root,
-            policy,
-            request.working_directory(),
-        ) {
+        // The disposable profile pins its cwd in the completed copy, not the original tree.
+        let host_cwd =
+            if requirements.workspace() == krypper_sandbox::WorkspaceRequirement::ReadOnly {
+                requirements.working_directory()
+            } else {
+                "."
+            };
+        let directories = match directory_descriptors_for_direct_exec(root, policy, host_cwd) {
             Ok(directories) => directories,
             Err(error) => {
-                let mut result = ProcessResult::empty_read_only_exec_for_network(
-                    ProcessOutcome::SandboxSetupFailed,
-                    request.network(),
-                );
+                let mut result = result(ProcessOutcome::SandboxSetupFailed);
                 result.diagnostic = Some(error.to_string());
                 return result;
             }
         };
-        let requirements = request.requirements();
         let limits = match requirements.profile_limits().to_run_limits() {
             Ok(limits) => limits,
-            Err(_) => return ProcessResult::denied_read_only_exec_for_network(request.network()),
+            Err(_) => return result(ProcessOutcome::Denied),
         };
-        execute_read_only_exec(
+        execute_direct_exec(
             policy,
-            request,
+            profile,
             requirements,
             limits,
             directories,
@@ -134,11 +129,8 @@ pub(crate) fn run_read_only_exec_observed(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (root, policy, request, spawn_gate, observer);
-        ProcessResult::empty_read_only_exec_for_network(
-            ProcessOutcome::SandboxUnavailable,
-            request.network(),
-        )
+        let _ = (root, policy, requirements, spawn_gate, observer);
+        result(ProcessOutcome::SandboxUnavailable)
     }
 }
 
@@ -356,7 +348,7 @@ fn directory_descriptors(
 }
 
 #[cfg(target_os = "linux")]
-fn directory_descriptors_for_read_only_exec(
+fn directory_descriptors_for_direct_exec(
     root: &WorkspaceRoot,
     policy: &OfflineCargoPolicy,
     cwd: &str,
@@ -407,17 +399,15 @@ fn execute(
 }
 
 #[cfg(target_os = "linux")]
-fn execute_read_only_exec(
+fn execute_direct_exec(
     policy: &OfflineCargoPolicy,
-    request: &OfflineReadOnlyExecRequest,
+    process_profile: ProcessExecutionProfile,
     requirements: krypper_sandbox::ValidatedExecutionRequirements,
     limits: RunLimits,
     directories: DirectoryDescriptors,
     spawn_gate: SpawnAuthorizationGate,
     observer: &mut dyn ProcessOutputObserver,
 ) -> ProcessResult {
-    let process_profile =
-        crate::contracts::process_execution::read_only_profile_for_network(request.network());
     let request = SandboxRunRequest::new_with_requirements(
         Uuid::new_v4(),
         Some(directories),
@@ -428,6 +418,12 @@ fn execute_read_only_exec(
     )
     .with_landlock_requirement(LandlockRequirement::Required)
     .with_spawn_gate(spawn_gate);
+    #[cfg(all(test, feature = "bounded-workspace-host-fixture"))]
+    let request = if process_profile == ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1 {
+        request.with_bounded_workspace_host_fixture()
+    } else {
+        request
+    };
     from_runner(
         krypper_sandbox::run_process_with_output_observer(request, observer),
         None,
@@ -643,7 +639,7 @@ mod isolation_evidence_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod directory_descriptor_error_tests {
-    use super::directory_descriptors_for_read_only_exec;
+    use super::directory_descriptors_for_direct_exec;
     use crate::test_support::TempDir;
     use crate::tools::capture_workspace_root_at;
     use crate::tools::process::OfflineCargoPolicy;
@@ -661,7 +657,7 @@ mod directory_descriptor_error_tests {
         let policy = OfflineCargoPolicy::new(runtime.path(), runtime.path()).unwrap();
         let root = capture_workspace_root_at(workspace.path()).unwrap();
 
-        let error = directory_descriptors_for_read_only_exec(&root, &policy, "missing")
+        let error = directory_descriptors_for_direct_exec(&root, &policy, "missing")
             .expect_err("missing workspace directory must fail before process launch");
 
         assert_eq!(error.kind(), ErrorKind::InvalidInput);

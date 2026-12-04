@@ -14,6 +14,32 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use uuid::Uuid;
 
+// This primitive does not enable a sandbox profile. Only the trusted runner
+// will call it, with already-established lower and disposable mounts.
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+mod bounded_workspace;
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+#[doc(hidden)]
+pub use bounded_workspace::copy_bounded_workspace;
+#[doc(hidden)]
+pub use runner_contract::WORKSPACE_TMPFS_BYTES;
+
 pub use crate::managed_connect::{ManagedConnectPolicy, ManagedConnectPolicyError};
 
 #[cfg(target_os = "linux")]
@@ -49,6 +75,13 @@ pub fn apply_landlock_write_policy() -> io::Result<LandlockSetupStatus> {
     {
         Ok(LandlockSetupStatus::Unavailable { abi: None })
     }
+}
+
+/// Apply the fixed bounded-copy workspace filesystem allowlist from the trusted runner.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn apply_bounded_workspace_landlock_policy() -> io::Result<LandlockSetupStatus> {
+    landlock::apply_bounded_workspace_policy()
 }
 
 /// Entry point for the fixed, pinned Linux managed CONNECT helper executable.
@@ -374,6 +407,15 @@ pub enum ProcessTreeRequirement {
     EphemeralTree,
 }
 
+/// Host-selected workspace access. Neither variant permits writing to the host workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceRequirement {
+    /// Payload sees the pinned source mounted read-only.
+    ReadOnly,
+    /// Payload may write only to a bounded, disposable copy; source stays read-only.
+    BoundedCopyV1,
+}
+
 /// Validation errors for a bounded host-owned execution requirements contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionRequirementsError {
@@ -403,6 +445,7 @@ pub struct ValidatedExecutionRequirements {
     profile_limits: ProfileLimits,
     network: NetworkRequirement,
     managed_connect: Option<ManagedConnectPolicy>,
+    workspace: WorkspaceRequirement,
     syscall: SyscallRequirement,
     process_tree: ProcessTreeRequirement,
 }
@@ -435,6 +478,7 @@ impl ValidatedExecutionRequirements {
             profile_limits,
             network,
             managed_connect: None,
+            workspace: WorkspaceRequirement::ReadOnly,
             syscall,
             process_tree,
         };
@@ -492,6 +536,22 @@ impl ValidatedExecutionRequirements {
             SyscallRequirement::OfflineReadOnlyExecV1,
             ProcessTreeRequirement::EphemeralTree,
         )
+    }
+
+    /// Construct the exact host-owned offline temporary-workspace contract. This describes
+    /// required isolation; it does not authorize or enable a launch.
+    pub fn offline_bounded_copy_exec_v1(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        // Reuse the offline direct-argv validation, ceilings, environment and pinned roles.
+        // Filesystem access is distinct from the syscall/network presets.
+        let mut requirements =
+            Self::offline_read_only_exec_v1(executable, arguments, working_directory)?;
+        requirements.profile_id = runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID.to_owned();
+        requirements.workspace = WorkspaceRequirement::BoundedCopyV1;
+        Ok(requirements)
     }
 
     /// Build direct argv for the pinned Cargo or rustc executable with isolated loopback only.
@@ -660,6 +720,11 @@ impl ValidatedExecutionRequirements {
         self.managed_connect.as_ref()
     }
 
+    /// Workspace access required by the host-owned profile.
+    pub fn workspace(&self) -> WorkspaceRequirement {
+        self.workspace
+    }
+
     /// Requested host syscall policy.
     pub fn syscall(&self) -> SyscallRequirement {
         self.syscall
@@ -722,6 +787,10 @@ impl ValidatedExecutionRequirements {
     }
 
     fn has_supported_shape(&self) -> bool {
+        // The temporary workspace contract remains inert until the exact backend is wired.
+        if self.workspace != WorkspaceRequirement::ReadOnly {
+            return false;
+        }
         if self.is_fixed_offline_cargo_test() {
             return true;
         }
@@ -851,6 +920,33 @@ impl OfflineReadOnlyExecRequest {
     /// Build the immutable requirements contract checked by the sandbox boundary.
     pub fn requirements(&self) -> ValidatedExecutionRequirements {
         self.requirements.clone()
+    }
+}
+
+/// An exact, offline argv request for the disposable workspace profile. Unlike the read-only
+/// request type, this requires a separately selected mode and a matching one-shot approval.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfflineBoundedWorkspaceExecRequest(ValidatedExecutionRequirements);
+
+impl OfflineBoundedWorkspaceExecRequest {
+    /// Specify the closed executable, bounded argv and workspace-relative working directory.
+    /// No caller-supplied mount, network, resource limits or filesystem settings are accepted.
+    pub fn new(
+        executable: SandboxExecutable,
+        arguments: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Result<Self, ExecutionRequirementsError> {
+        ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            executable,
+            arguments,
+            working_directory,
+        )
+        .map(Self)
+    }
+
+    /// Immutable, host-defined requirements for this exact request.
+    pub fn requirements(&self) -> &ValidatedExecutionRequirements {
+        &self.0
     }
 }
 
@@ -1067,6 +1163,8 @@ pub struct SandboxRunRequest {
     pub(crate) limits: RunLimits,
     pub(crate) cancelled: Arc<AtomicBool>,
     pub(crate) spawn_gate: Option<SpawnAuthorizationGate>,
+    #[cfg(feature = "bounded-workspace-host-fixture")]
+    pub(crate) bounded_workspace_host_fixture: bool,
 }
 
 /// The action supplied by Sandbox to start its already-constructed payload command.
@@ -1120,6 +1218,8 @@ impl SandboxRunRequest {
             limits,
             cancelled,
             spawn_gate: None,
+            #[cfg(feature = "bounded-workspace-host-fixture")]
+            bounded_workspace_host_fixture: false,
         }
     }
 
@@ -1138,8 +1238,45 @@ impl SandboxRunRequest {
         self
     }
 
+    /// Allow only the opt-in host fixture to exercise the exact staged profile.
+    #[cfg(feature = "bounded-workspace-host-fixture")]
+    #[doc(hidden)]
+    pub fn with_bounded_workspace_host_fixture(mut self) -> Self {
+        self.bounded_workspace_host_fixture = true;
+        self
+    }
+
+    #[cfg(feature = "bounded-workspace-host-fixture")]
+    fn allows_bounded_workspace_host_fixture(&self) -> bool {
+        self.bounded_workspace_host_fixture
+            && std::env::var_os("KRYPPER_REAL_SANDBOX").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            && std::env::var_os("KRYPPER_REAL_BOUNDED_WORKSPACE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            && self.requirements.workspace == WorkspaceRequirement::BoundedCopyV1
+            && ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+                self.requirements.executable,
+                self.requirements.arguments.clone(),
+                &self.requirements.working_directory,
+            )
+            .as_ref()
+                == Ok(&self.requirements)
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
-        if !self.requirements.has_supported_shape() {
+        let mut supported = self.requirements.has_supported_shape();
+        if self.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+            // No released Product path opts in. The fixture separately binds the exact shape.
+            #[cfg(feature = "bounded-workspace-host-fixture")]
+            {
+                supported = self.allows_bounded_workspace_host_fixture();
+            }
+            #[cfg(not(feature = "bounded-workspace-host-fixture"))]
+            {
+                supported = false;
+            }
+        }
+        if !supported {
             return Err("execution requirements do not match a supported profile");
         }
         if self.requirements.is_fixed_offline_cargo_test() {
@@ -1147,7 +1284,13 @@ impl SandboxRunRequest {
         } else if self.test_filter.is_some()
             || self.landlock_requirement != LandlockRequirement::Required
         {
-            return Err("read-only exec requires direct argv and mandatory Landlock");
+            return Err(
+                if self.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+                    "bounded workspace exec requires direct argv and mandatory Landlock"
+                } else {
+                    "read-only exec requires direct argv and mandatory Landlock"
+                },
+            );
         }
         self.limits
             .validate_against(self.requirements.profile_limits())?;
@@ -1269,6 +1412,7 @@ pub enum SandboxControl {
     CapabilityDrop,
     ReadOnlySystemMounts,
     ReadOnlyWorkspace,
+    BoundedWorkspaceSnapshot,
     ReadOnlyToolchain,
     ReadOnlyRegistry,
     TemporaryFilesystems,
@@ -1419,6 +1563,7 @@ impl SandboxIsolationEvidence {
                 && !matches!(
                     record.control,
                     SandboxControl::LandlockFilesystemWrites
+                        | SandboxControl::BoundedWorkspaceSnapshot
                         | SandboxControl::IsolatedLoopbackNetwork
                         | SandboxControl::ManagedConnectProxy
                         | SandboxControl::ManagedBrokerSeccompFilter
@@ -1439,6 +1584,14 @@ impl SandboxIsolationEvidence {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn bounded_workspace_applied(&mut self) {
+        self.set_status(
+            SandboxControl::BoundedWorkspaceSnapshot,
+            SandboxEvidenceStatus::Applied,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn landlock_unavailable(&mut self) {
         self.set_status(
             SandboxControl::LandlockFilesystemWrites,
@@ -1454,6 +1607,7 @@ impl SandboxIsolationEvidence {
             if matches!(
                 record.control,
                 SandboxControl::LandlockFilesystemWrites
+                    | SandboxControl::BoundedWorkspaceSnapshot
                     | SandboxControl::IsolatedLoopbackNetwork
                     | SandboxControl::ManagedConnectProxy
                     | SandboxControl::ManagedBrokerSeccompFilter
@@ -1671,6 +1825,10 @@ fn run_offline_cargo_with_backend_and_output_observer(
     let mut required_controls = OFFLINE_CARGO_REQUIRED_CONTROLS.to_vec();
     if request.requirements.is_read_only_exec_v1() {
         required_controls.push(SandboxControl::LandlockFilesystemWrites);
+    }
+    if request.requirements.workspace() == WorkspaceRequirement::BoundedCopyV1 {
+        required_controls.push(SandboxControl::LandlockFilesystemWrites);
+        required_controls.push(SandboxControl::BoundedWorkspaceSnapshot);
     }
     if request.requirements.uses_isolated_loopback() {
         required_controls.push(SandboxControl::IsolatedLoopbackNetwork);
@@ -2343,6 +2501,57 @@ mod execution_contract_tests {
                 Err(ExecutionRequirementsError::InvalidWorkingDirectory)
             );
         }
+    }
+
+    #[test]
+    fn bounded_copy_requirements_are_distinct_and_cannot_launch_on_read_only_backend() {
+        let requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Rustc,
+            vec!["--version".into()],
+            "nested/dir",
+        )
+        .unwrap();
+        assert_eq!(
+            requirements.profile_id(),
+            runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID
+        );
+        assert_eq!(
+            requirements.workspace(),
+            WorkspaceRequirement::BoundedCopyV1
+        );
+        assert_eq!(requirements.network(), NetworkRequirement::DenyAll);
+        assert_eq!(requirements.resources(), fixed_resource_requirements());
+        assert!(!requirements.has_supported_shape());
+        assert_eq!(
+            ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+                SandboxExecutable::Rustc,
+                vec!["--version".into()],
+                "../outside",
+            ),
+            Err(ExecutionRequirementsError::InvalidWorkingDirectory)
+        );
+    }
+
+    #[test]
+    fn bounded_workspace_default_request_never_reaches_the_spawn_gate() {
+        let requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Cargo,
+            vec!["check".into()],
+            ".",
+        )
+        .unwrap();
+        let limits = requirements.profile_limits().to_run_limits().unwrap();
+        let request = request_with(requirements, limits)
+            .with_landlock_requirement(LandlockRequirement::Required)
+            .with_spawn_gate(Box::new(|_, _| {
+                panic!("staged profile must remain disabled by default")
+            }));
+        let result = run_process(request);
+        assert_eq!(result.outcome, SandboxOutcome::Denied);
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("execution requirements do not match a supported profile")
+        );
     }
 
     #[test]

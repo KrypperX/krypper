@@ -369,6 +369,26 @@ mod offline_read_only_exec_action_tests {
     }
 
     #[test]
+    fn model_cannot_select_or_smuggle_a_disposable_workspace_mode() {
+        let arguments = json!({
+            "executable": "cargo",
+            "argv": ["check"],
+            "working_directory": ".",
+        });
+        assert!(matches!(
+            action_from_call(
+                "offline_bounded_workspace_exec",
+                &arguments,
+                &AdvertisedToolNames::all_builtins()
+            ),
+            Err(ModelError::InvalidToolCall("tool was not advertised"))
+        ));
+        let mut smuggled = arguments;
+        smuggled["workspace_mode"] = json!("bounded_copy");
+        assert!(parse(smuggled).is_err());
+    }
+
+    #[test]
     fn accepts_only_pinned_executable_direct_argv_and_workspace_cwd() {
         let action = parse(json!({
             "executable":"cargo",

@@ -22,6 +22,9 @@ pub enum RunnerStatus {
     Applied {
         abi: i32,
     },
+    BoundedWorkspaceApplied {
+        abi: i32,
+    },
     ManagedConnectApplied {
         payload_landlock_abi: i32,
         broker_landlock_abi: i32,
@@ -92,6 +95,7 @@ pub fn decode_broker_ready(frame: &[u8]) -> io::Result<BrokerReady> {
 pub fn encode_status(status: RunnerStatus) -> [u8; STATUS_FRAME_LEN] {
     let (kind, abi, data, broker_abi, broker_flags) = match status {
         RunnerStatus::Applied { abi } => (1, abi as u32, 0, 0, 0),
+        RunnerStatus::BoundedWorkspaceApplied { abi } => (5, abi as u32, 0, 0, 0),
         RunnerStatus::ManagedConnectApplied {
             payload_landlock_abi,
             broker_landlock_abi,
@@ -138,13 +142,17 @@ pub fn decode_status(frame: &[u8]) -> io::Result<RunnerStatus> {
         u32::from_be_bytes(frame[20..24].try_into().expect("fixed broker ABI field"));
     let broker_flags = frame[24];
     match frame[10] {
-        1 if (MIN_LANDLOCK_ABI as u32..=MAX_LANDLOCK_ABI as u32).contains(&abi_raw)
-            && data == 0
-            && broker_abi_raw == 0
-            && broker_flags == 0 =>
+        1 | 5
+            if (MIN_LANDLOCK_ABI as u32..=MAX_LANDLOCK_ABI as u32).contains(&abi_raw)
+                && data == 0
+                && broker_abi_raw == 0
+                && broker_flags == 0 =>
         {
-            Ok(RunnerStatus::Applied {
-                abi: abi_raw as i32,
+            let abi = abi_raw as i32;
+            Ok(if frame[10] == 5 {
+                RunnerStatus::BoundedWorkspaceApplied { abi }
+            } else {
+                RunnerStatus::Applied { abi }
             })
         }
         4 if (MIN_LANDLOCK_ABI as u32..=MAX_LANDLOCK_ABI as u32).contains(&abi_raw)
@@ -226,6 +234,19 @@ mod tests {
 
     #[test]
     fn status_codec_accepts_only_known_versioned_states() {
+        assert_eq!(
+            decode_status(&encode_status(RunnerStatus::BoundedWorkspaceApplied {
+                abi: 12
+            }))
+            .unwrap(),
+            RunnerStatus::BoundedWorkspaceApplied { abi: 12 }
+        );
+        assert!(
+            decode_status(&encode_status(RunnerStatus::BoundedWorkspaceApplied {
+                abi: 2
+            }))
+            .is_err()
+        );
         assert_eq!(
             decode_status(&encode_status(RunnerStatus::Applied { abi: 12 })).unwrap(),
             RunnerStatus::Applied { abi: 12 }

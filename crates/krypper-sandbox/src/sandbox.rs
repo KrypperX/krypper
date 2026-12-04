@@ -1,14 +1,14 @@
 //! The Linux sandbox command: host executable lookup and the contained child command.
 
 use crate::runner_contract::{
-    REGISTRY_MOUNT, RESOURCE_FD_MOUNTS, RUNNER_MOUNT, RUNNER_MOUNT_FD, TOOLCHAIN_MOUNT,
-    WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
+    BOUNDED_COPY_SOURCE_MOUNT, REGISTRY_MOUNT, RESOURCE_FD_MOUNTS, RUNNER_MOUNT, RUNNER_MOUNT_FD,
+    TOOLCHAIN_MOUNT, WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
 };
 use crate::runner_handshake::RunnerHandshakePipes;
 use crate::runner_protocol::{ACK_FD, STATUS_FD};
 use crate::{
     DirectoryDescriptors, PinnedResourceAccess, SandboxControl, SandboxIsolationEvidence,
-    SandboxRunnerPin, ValidatedExecutionRequirements,
+    SandboxRunnerPin, ValidatedExecutionRequirements, WorkspaceRequirement,
 };
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -50,6 +50,14 @@ pub(super) fn sandbox(
         handshake,
         network_handoff,
     } = launch;
+    let bounded_copy = requirements.workspace() == WorkspaceRequirement::BoundedCopyV1;
+    // The setup probe shares this builder and intentionally has no runner handshake.
+    if bounded_copy && (runner.is_none() || network_handoff.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bounded workspace requires the pinned offline runner and no network handoff",
+        ));
+    }
     if handshake.is_some() && runner.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -222,12 +230,33 @@ pub(super) fn sandbox(
             "/lib64",
         ],
     );
-    push_read_only_fd_mount(
-        &mut command,
-        evidence,
-        SandboxControl::ReadOnlyWorkspace,
-        WORKSPACE_MOUNT,
-    );
+    if bounded_copy {
+        evidence.request(SandboxControl::BoundedWorkspaceSnapshot);
+        push_read_only_fd_mount(
+            &mut command,
+            evidence,
+            SandboxControl::ReadOnlyWorkspace,
+            BOUNDED_COPY_SOURCE_MOUNT,
+        );
+        push_control_args(
+            &mut command,
+            evidence,
+            SandboxControl::TemporaryFilesystems,
+            &[
+                "--size",
+                &crate::WORKSPACE_TMPFS_BYTES.to_string(),
+                "--tmpfs",
+                WORKSPACE_MOUNT.1,
+            ],
+        );
+    } else {
+        push_read_only_fd_mount(
+            &mut command,
+            evidence,
+            SandboxControl::ReadOnlyWorkspace,
+            WORKSPACE_MOUNT,
+        );
+    }
     push_read_only_fd_mount(
         &mut command,
         evidence,
@@ -288,30 +317,36 @@ pub(super) fn sandbox(
         "--dir",
         crate::runner_contract::OFFLINE_CARGO_TMPDIR,
     ]);
-    let working_directory =
-        if crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id()) {
-            crate::runner_contract::workspace_cwd_path(requirements.working_directory())
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid workspace working directory",
-                    )
-                })?
-        } else if requirements.working_directory() == "." {
-            WORKSPACE_MOUNT.1.to_owned()
-        } else {
-            format!(
-                "{}/{}/",
-                WORKSPACE_MOUNT.1,
-                requirements.working_directory()
-            )
-        };
+    let working_directory = if bounded_copy
+        || crate::runner_contract::is_read_only_exec_profile_id(requirements.profile_id())
+    {
+        crate::runner_contract::workspace_cwd_path(requirements.working_directory()).ok_or_else(
+            || {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid workspace working directory",
+                )
+            },
+        )?
+    } else if requirements.working_directory() == "." {
+        WORKSPACE_MOUNT.1.to_owned()
+    } else {
+        format!(
+            "{}/{}/",
+            WORKSPACE_MOUNT.1,
+            requirements.working_directory()
+        )
+    };
     command.args([
         "--symlink",
         REGISTRY_MOUNT.1,
         crate::runner_contract::OFFLINE_CARGO_REGISTRY,
         "--chdir",
-        working_directory.trim_end_matches('/'),
+        if bounded_copy {
+            WORKSPACE_MOUNT.1
+        } else {
+            working_directory.trim_end_matches('/')
+        },
     ]);
     if pinned_runner.is_some() {
         push_read_only_fd_mount(
@@ -327,7 +362,13 @@ pub(super) fn sandbox(
             environment_args.extend(["--setenv", name, value]);
         }
     }
-    let pwd = working_directory.trim_end_matches('/');
+    // Bubblewrap enters the empty tmpfs. Only the trusted runner enters the nested copy and
+    // sets the payload PWD after it can pin that directory.
+    let pwd = if bounded_copy {
+        WORKSPACE_MOUNT.1
+    } else {
+        working_directory.trim_end_matches('/')
+    };
     environment_args.extend(["--setenv", "PWD", pwd]);
     push_control_args(
         &mut command,
@@ -720,6 +761,118 @@ mod tests {
             .iter()
             .any(|record| record.status == SandboxEvidenceStatus::Observed));
         assert_eq!(evidence.controls().len(), 19);
+        drop(command);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bounded_copy_mounts_pinned_lower_and_capped_tmpfs_before_runner() {
+        let root = std::env::temp_dir().join(format!("krypper-bounded-command-{}", Uuid::new_v4()));
+        for dir in ["workspace", "toolchain", "registry", "cgroup"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let group = root.join("cgroup");
+        fs::write(group.join("cgroup.procs"), b"").unwrap();
+        let directories = DirectoryDescriptors::new(
+            File::open(root.join("workspace")).unwrap(),
+            File::open(root.join("toolchain")).unwrap(),
+            File::open(root.join("registry")).unwrap(),
+        );
+        let runner =
+            SandboxRunnerPin::from_open_file(File::open(std::env::current_exe().unwrap()).unwrap())
+                .unwrap();
+        let handshake = crate::runner_handshake::RunnerHandshakePipes::new().unwrap();
+        let requirements = ValidatedExecutionRequirements::offline_bounded_copy_exec_v1(
+            SandboxExecutable::Cargo,
+            vec!["check".into()],
+            "nested/project",
+        )
+        .unwrap();
+        let launch = |runner, handshake| SandboxLaunch {
+            group: &group,
+            cpu_budget_usec: requirements.profile_limits().cpu_ms * 1_000,
+            filter: &[0x06, 0, 0, 0, 0, 0, 0, 0],
+            runner,
+            handshake,
+            network_handoff: None,
+        };
+        let mut evidence = SandboxIsolationEvidence::new(Some(SandboxBackend::Bubblewrap));
+        assert!(sandbox(
+            &directories,
+            &requirements,
+            launch(None, None),
+            &mut evidence
+        )
+        .is_err());
+        let probe = sandbox(
+            &directories,
+            &requirements,
+            launch(Some(&runner), None),
+            &mut evidence,
+        )
+        .expect("the setup probe uses the pinned runner without launching it");
+        assert_eq!(probe.get_program(), "/usr/bin/bwrap");
+        drop(probe);
+        let mut command = sandbox(
+            &directories,
+            &requirements,
+            launch(Some(&runner), Some(&handshake)),
+            &mut evidence,
+        )
+        .unwrap();
+        command.args(
+            crate::linux::landlock_runner_command_args(
+                crate::LandlockRequirement::Required,
+                &requirements,
+                None,
+            )
+            .unwrap(),
+        );
+        let args = command
+            .get_args()
+            .map(|v| v.to_str().unwrap())
+            .collect::<Vec<_>>();
+        let find = |sequence: &[&str]| {
+            args.windows(sequence.len())
+                .position(|part| part == sequence)
+                .unwrap()
+        };
+        let lower = find(&[
+            "--ro-bind-fd",
+            "200",
+            crate::runner_contract::BOUNDED_COPY_SOURCE_MOUNT.1,
+        ]);
+        let tmpfs = find(&["--size", "268435456", "--tmpfs", "/workspace"]);
+        let chdir = find(&["--chdir", "/workspace"]);
+        let pwd = find(&["--setenv", "PWD", "/workspace"]);
+        let runner_pos = find(&[
+            "--",
+            crate::runner_contract::RUNNER_MOUNT_PATH,
+            "--krypper-landlock-runner-v1",
+        ]);
+        let profile = find(&[
+            "--required",
+            "--profile",
+            crate::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID,
+            "--cwd",
+            "nested/project",
+            "--",
+            "/toolchain/bin/cargo",
+            "check",
+        ]);
+        assert!(
+            lower < tmpfs
+                && tmpfs < chdir
+                && chdir < pwd
+                && pwd < runner_pos
+                && runner_pos < profile
+        );
+        assert!(!args.contains(&"--overlay-src"));
+        assert!(!args.contains(&"--bind"));
+        assert!(!args.contains(&"--bind-fd"));
+        assert!(!args
+            .windows(3)
+            .any(|part| part[0] == "--ro-bind-fd" && part[2].starts_with("/workspace")));
         drop(command);
         fs::remove_dir_all(root).unwrap();
     }

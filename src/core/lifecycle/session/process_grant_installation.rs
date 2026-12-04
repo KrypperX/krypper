@@ -12,7 +12,7 @@ impl TaskSession {
             scope,
             exact_filter,
             expiry,
-            read_only_exec,
+            direct_exec,
             source_grant_id,
         } = spec;
         let task = self.get_task(task_id).ok_or("task not found")?;
@@ -31,10 +31,8 @@ impl TaskSession {
         let scoped = matches!(scope, GrantScope::ExactFilter | GrantScope::ExactIntent);
         if expiry.is_some() != scoped
             || (scope == GrantScope::ExactIntent
-                && (mode != GrantMode::OneShot
-                    || exact_filter.is_some()
-                    || read_only_exec.is_none()))
-            || (scope != GrantScope::ExactIntent && read_only_exec.is_some())
+                && (mode != GrantMode::OneShot || exact_filter.is_some() || direct_exec.is_none()))
+            || (scope != GrantScope::ExactIntent && direct_exec.is_some())
         {
             return Err("grant scope and expiry are inconsistent");
         }
@@ -84,7 +82,7 @@ impl TaskSession {
             exact_filter,
             expiry,
             policy,
-            read_only_exec,
+            direct_exec,
             consumed: false,
             approved_digest: None,
         };

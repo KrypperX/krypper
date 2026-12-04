@@ -134,6 +134,33 @@ impl<'a> ActionPermissionGate<'a> {
                     .map_err(|_| GoalTurnError::PermissionUnavailable { action: operation })?;
                 self.register_interrupt_for_grant(session, task_id, operation)
             }
+            WorkspaceAction::OfflineBoundedWorkspaceExec { request } => {
+                let operation = workspace_action_name(action);
+                let host_approved = self.authorize_decision(task_id, turn_id, action)?;
+                if !host_approved {
+                    return Err(GoalTurnError::PermissionUnavailable { action: operation });
+                }
+                let authorization = if let Some(policy) = self.offline_policy {
+                    let policy = policy
+                        .fork_for_new_grant()
+                        .map_err(|_| GoalTurnError::PermissionUnavailable { action: operation })?;
+                    session.authorize_offline_bounded_workspace_exec_once(
+                        task_id,
+                        policy,
+                        request.clone(),
+                        OFFLINE_PROCESS_APPROVAL_LIFETIME,
+                    )
+                } else {
+                    session.authorize_offline_bounded_workspace_exec_once_from_current_policy(
+                        task_id,
+                        request.clone(),
+                        OFFLINE_PROCESS_APPROVAL_LIFETIME,
+                    )
+                };
+                authorization
+                    .map_err(|_| GoalTurnError::PermissionUnavailable { action: operation })?;
+                self.register_interrupt_for_grant(session, task_id, operation)
+            }
             WorkspaceAction::OfflineCargoTest { test_filter } => {
                 self.authorize_decision(task_id, turn_id, action)?;
                 if let Some(policy) = self.offline_policy {
@@ -217,7 +244,11 @@ impl<'a> ActionPermissionGate<'a> {
         };
 
         if (effect == EffectClass::FixedOfflineProcess
-            || matches!(action, WorkspaceAction::OfflineReadOnlyExec { .. }))
+            || matches!(
+                action,
+                WorkspaceAction::OfflineReadOnlyExec { .. }
+                    | WorkspaceAction::OfflineBoundedWorkspaceExec { .. }
+            ))
             && !self.offline_process_available
         {
             return Err(GoalTurnError::PermissionUnavailable {

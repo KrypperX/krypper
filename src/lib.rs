@@ -26,7 +26,8 @@ pub use contracts::process_execution::{
 pub use contracts::tool_call_id::{ToolCallId, ToolCallIdError};
 pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub use tools::process::{
-    OfflineCargoPolicy, OfflineCargoPolicyError, OfflineReadOnlyExecRequest, SandboxExecutable,
+    OfflineBoundedWorkspaceExecRequest, OfflineCargoPolicy, OfflineCargoPolicyError,
+    OfflineReadOnlyExecRequest, SandboxExecutable,
 };
 
 pub use brain::{

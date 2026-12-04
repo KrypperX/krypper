@@ -8,9 +8,10 @@ mod loopback_verify;
 mod linux {
     use krypper_sandbox::runner_contract::{
         is_valid_read_only_exec_arguments, is_valid_test_filter, is_valid_workspace_relative_path,
-        workspace_cwd_path, FIXED_CARGO_ARGUMENTS, ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID,
-        READ_ONLY_EXEC_PROFILE_ID, RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH,
-        WORKSPACE_CWD_MOUNT_FD, WORKSPACE_MOUNT,
+        workspace_cwd_path, BOUNDED_COPY_EXEC_PROFILE_ID, FIXED_CARGO_ARGUMENTS,
+        ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID, READ_ONLY_EXEC_PROFILE_ID,
+        RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID, RUNNER_MOUNT_PATH, WORKSPACE_CWD_MOUNT_FD,
+        WORKSPACE_MOUNT,
     };
     use krypper_sandbox::runner_protocol::{
         encode_status, RunnerStatus, ACK_FD, ACK_FRAME, NETWORK_HANDOFF_FD, STATUS_FD,
@@ -49,7 +50,10 @@ mod linux {
             eprintln!("sandbox runner invocation validation failed before payload");
             return report_failure(libc::EINVAL);
         };
-        if !valid_execution_context(&invocation) {
+        let Some((setup_cwd, payload_cwd)) = expected_working_directories(&invocation) else {
+            return report_failure(libc::EINVAL);
+        };
+        if !valid_execution_context(&setup_cwd) {
             return report_failure(libc::EPERM);
         }
         if let Some(parent) = invocation.parent_netns {
@@ -67,13 +71,57 @@ mod linux {
             return report_failure(error.raw_os_error().unwrap_or(libc::EIO));
         }
 
-        let mut status = match apply_landlock_write_policy() {
-            Ok(LandlockSetupStatus::Applied { abi }) => RunnerStatus::Applied { abi },
-            Ok(LandlockSetupStatus::Unavailable { abi }) => RunnerStatus::Unavailable { abi },
-            Err(error) => RunnerStatus::Failed {
-                errno: error.raw_os_error().unwrap_or(libc::EIO),
-            },
-        };
+        let bounded_copy = invocation.profile_id == BOUNDED_COPY_EXEC_PROFILE_ID;
+        if bounded_copy {
+            let working_directory = invocation.working_directory.clone();
+            // This descriptor originally supplied the Bubblewrap read-only bind. A pathname
+            // open below pins the actual lower mount, not the original host-side descriptor.
+            return run_after_bounded_workspace_copy(
+                || {
+                    close_if_open(WORKSPACE_MOUNT.0)
+                        .and_then(|()| prepare_bounded_workspace(&working_directory))
+                },
+                |error| {
+                    eprintln!("bounded workspace preparation failed before payload: {error}");
+                    report_failure(error.raw_os_error().unwrap_or(libc::EIO))
+                },
+                || {
+                    finish_after_setup(
+                        invocation,
+                        payload_cwd,
+                        true,
+                        krypper_sandbox::apply_bounded_workspace_landlock_policy(),
+                    )
+                },
+            );
+        }
+
+        finish_after_setup(
+            invocation,
+            payload_cwd,
+            false,
+            apply_landlock_write_policy(),
+        )
+    }
+
+    fn run_after_bounded_workspace_copy<T>(
+        prepare: impl FnOnce() -> std::io::Result<()>,
+        on_failure: impl FnOnce(std::io::Error) -> T,
+        on_success: impl FnOnce() -> T,
+    ) -> T {
+        match prepare() {
+            Ok(()) => on_success(),
+            Err(error) => on_failure(error),
+        }
+    }
+
+    fn finish_after_setup(
+        invocation: Invocation,
+        payload_cwd: String,
+        bounded_copy: bool,
+        policy_result: std::io::Result<LandlockSetupStatus>,
+    ) -> i32 {
+        let mut status = runner_status_after_landlock_setup(policy_result, bounded_copy);
         if invocation.managed_connect {
             if let RunnerStatus::Applied { abi } = status {
                 let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
@@ -96,8 +144,8 @@ mod linux {
                 };
             }
         }
-        if matches!(status, RunnerStatus::Unavailable { .. })
-            && invocation.requirement == Requirement::Required
+        if !runner_setup_allows_payload(status, invocation.requirement)
+            && matches!(status, RunnerStatus::Unavailable { .. })
         {
             return report_status(status);
         }
@@ -105,46 +153,102 @@ mod linux {
         let Some(mut status_pipe) = take_fd(STATUS_FD) else {
             return 126;
         };
-        let Some(mut acknowledgement) = take_fd(ACK_FD) else {
+        let Some(acknowledgement) = take_fd(ACK_FD) else {
             let _ = write_status(
                 &mut status_pipe,
                 RunnerStatus::Failed { errno: libc::EBADF },
             );
             return 125;
         };
-        if matches!(status, RunnerStatus::Failed { .. }) {
-            let _ = write_status(&mut status_pipe, status);
-            return 125;
-        }
-        if write_status(&mut status_pipe, status).is_err() {
-            return 125;
-        }
-        let mut ack = [0u8; ACK_FRAME.len()];
-        if acknowledgement.read_exact(&mut ack).is_err() || &ack != ACK_FRAME {
-            return 125;
-        }
-        drop(status_pipe);
-        drop(acknowledgement);
-
-        let mut payload = Command::new(invocation.executable);
-        payload.args(&invocation.payload_arguments);
-        if let RunnerStatus::ManagedConnectApplied { proxy_port, .. } = status {
-            let proxy = format!("http://127.0.0.1:{proxy_port}");
-            for name in [
-                "HTTP_PROXY",
-                "http_proxy",
-                "HTTPS_PROXY",
-                "https_proxy",
-                "ALL_PROXY",
-                "all_proxy",
-            ] {
-                payload.env(name, &proxy);
+        let mut status_pipe = Some(status_pipe);
+        let mut acknowledgement = Some(acknowledgement);
+        match run_after_runner_setup(status, invocation.requirement, || {
+            let Some(mut status_pipe) = status_pipe.take() else {
+                return 125;
+            };
+            let Some(mut acknowledgement) = acknowledgement.take() else {
+                return 125;
+            };
+            if write_status(&mut status_pipe, status).is_err() {
+                return 125;
             }
-            payload.env("NO_PROXY", "").env("no_proxy", "");
+            let mut ack = [0u8; ACK_FRAME.len()];
+            if acknowledgement.read_exact(&mut ack).is_err() || &ack != ACK_FRAME {
+                return 125;
+            }
+            drop(status_pipe);
+            drop(acknowledgement);
+
+            let mut payload = Command::new(invocation.executable);
+            payload.args(&invocation.payload_arguments);
+            if bounded_copy {
+                payload.env("PWD", payload_cwd);
+            }
+            if let RunnerStatus::ManagedConnectApplied { proxy_port, .. } = status {
+                let proxy = format!("http://127.0.0.1:{proxy_port}");
+                for name in [
+                    "HTTP_PROXY",
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "https_proxy",
+                    "ALL_PROXY",
+                    "all_proxy",
+                ] {
+                    payload.env(name, &proxy);
+                }
+                payload.env("NO_PROXY", "").env("no_proxy", "");
+            }
+            let error = payload.exec();
+            eprintln!("offline process exec failed: {error}");
+            126
+        }) {
+            Ok(result) => result,
+            Err(status) => {
+                let Some(mut status_pipe) = status_pipe else {
+                    return 126;
+                };
+                let _ = write_status(&mut status_pipe, status);
+                125
+            }
         }
-        let error = payload.exec();
-        eprintln!("offline process exec failed: {error}");
-        126
+    }
+
+    fn runner_status_after_landlock_setup(
+        policy_result: std::io::Result<LandlockSetupStatus>,
+        bounded_copy: bool,
+    ) -> RunnerStatus {
+        match policy_result {
+            Ok(LandlockSetupStatus::Applied { abi }) if bounded_copy => {
+                RunnerStatus::BoundedWorkspaceApplied { abi }
+            }
+            Ok(LandlockSetupStatus::Applied { abi }) => RunnerStatus::Applied { abi },
+            Ok(LandlockSetupStatus::Unavailable { abi }) => RunnerStatus::Unavailable { abi },
+            Err(error) => RunnerStatus::Failed {
+                errno: error.raw_os_error().unwrap_or(libc::EIO),
+            },
+        }
+    }
+
+    fn runner_setup_allows_payload(status: RunnerStatus, requirement: Requirement) -> bool {
+        match status {
+            RunnerStatus::Failed { .. } => false,
+            RunnerStatus::Unavailable { .. } => requirement == Requirement::Optional,
+            RunnerStatus::Applied { .. }
+            | RunnerStatus::BoundedWorkspaceApplied { .. }
+            | RunnerStatus::ManagedConnectApplied { .. } => true,
+        }
+    }
+
+    fn run_after_runner_setup<T>(
+        status: RunnerStatus,
+        requirement: Requirement,
+        payload: impl FnOnce() -> T,
+    ) -> Result<T, RunnerStatus> {
+        if runner_setup_allows_payload(status, requirement) {
+            Ok(payload())
+        } else {
+            Err(status)
+        }
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +279,7 @@ mod linux {
         {
             let profile_id = match arguments[8].as_str() {
                 READ_ONLY_EXEC_PROFILE_ID => READ_ONLY_EXEC_PROFILE_ID,
+                BOUNDED_COPY_EXEC_PROFILE_ID => BOUNDED_COPY_EXEC_PROFILE_ID,
                 ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID => {
                     ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                 }
@@ -261,19 +366,20 @@ mod linux {
         }
     }
 
-    fn valid_execution_context(invocation: &Invocation) -> bool {
-        let expected_cwd = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
-            invocation.profile_id,
-        ) {
-            workspace_cwd_path(&invocation.working_directory).unwrap_or_default()
-        } else if invocation.working_directory == "." {
+    fn expected_working_directories(invocation: &Invocation) -> Option<(String, String)> {
+        let payload_cwd = workspace_cwd_path(&invocation.working_directory)?;
+        let setup_cwd = if invocation.profile_id == BOUNDED_COPY_EXEC_PROFILE_ID {
+            // Nested directories do not exist in the tmpfs at Bubblewrap setup time.
             WORKSPACE_MOUNT.1.to_owned()
         } else {
-            format!("{}/{}/", WORKSPACE_MOUNT.1, invocation.working_directory)
+            payload_cwd.clone()
         };
+        Some((setup_cwd, payload_cwd))
+    }
+
+    fn valid_execution_context(setup_cwd: &str) -> bool {
         if std::env::current_exe().ok().as_deref() != Some(Path::new(RUNNER_MOUNT_PATH))
-            || std::env::current_dir().ok().as_deref()
-                != Some(Path::new(expected_cwd.trim_end_matches('/')))
+            || std::env::current_dir().ok().as_deref() != Some(Path::new(setup_cwd))
         {
             return false;
         }
@@ -283,14 +389,13 @@ mod linux {
         let Some(actual) = actual else {
             return false;
         };
-        let expected_pwd = expected_cwd.trim_end_matches('/');
         let expected = krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
             .iter()
             .map(|(name, value)| {
                 (
                     (*name).to_owned(),
                     if *name == "PWD" {
-                        expected_pwd.to_owned()
+                        setup_cwd.to_owned()
                     } else {
                         (*value).to_owned()
                     },
@@ -298,6 +403,51 @@ mod linux {
             })
             .collect::<BTreeMap<_, _>>();
         actual == expected
+    }
+
+    #[cfg(all(
+        target_endian = "little",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))]
+    fn prepare_bounded_workspace(relative_cwd: &str) -> std::io::Result<()> {
+        use krypper_sandbox::runner_contract::BOUNDED_COPY_SOURCE_MOUNT;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let open_mount = |path: &str| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+                .open(path)
+        };
+        let lower = open_mount(BOUNDED_COPY_SOURCE_MOUNT.1)?;
+        let workspace = open_mount(WORKSPACE_MOUNT.1)?;
+        let cwd = krypper_sandbox::copy_bounded_workspace(&lower, &workspace, relative_cwd)?;
+        // Before Landlock and the status/ACK exchange, release both mount handles and enter the
+        // directory pinned in the completed snapshot. Its descriptor is closed on return.
+        drop(lower);
+        drop(workspace);
+        // SAFETY: the successful copy returned an owned descriptor for a validated directory.
+        if unsafe { libc::fchdir(cwd.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(all(
+        target_endian = "little",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )))]
+    fn prepare_bounded_workspace(_relative_cwd: &str) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
     }
 
     fn take_fd(fd: i32) -> Option<File> {
@@ -358,8 +508,111 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
-        use super::{parse_invocation, Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD};
+        use super::{
+            parse_invocation, run_after_runner_setup, runner_status_after_landlock_setup,
+            Requirement, ACK_FD, CARGO_EXECUTABLE, STATUS_FD,
+        };
         use krypper_sandbox::runner_contract::RUNNER_MOUNT_PATH;
+        use krypper_sandbox::runner_protocol::RunnerStatus;
+        use krypper_sandbox::LandlockSetupStatus;
+        use std::cell::Cell;
+
+        #[test]
+        fn bounded_workspace_copy_failure_stops_before_payload_path() {
+            let failure_reported = Cell::new(false);
+            let payload_started = Cell::new(false);
+
+            let exit_code = super::run_after_bounded_workspace_copy(
+                || Err(std::io::Error::other("snapshot copy failed")),
+                |error| {
+                    assert_eq!(error.to_string(), "snapshot copy failed");
+                    failure_reported.set(true);
+                    125
+                },
+                || {
+                    // The success continuation owns the status/ACK exchange and payload exec.
+                    payload_started.set(true);
+                    0
+                },
+            );
+
+            assert_eq!(exit_code, 125);
+            assert!(failure_reported.get());
+            assert!(!payload_started.get());
+        }
+
+        #[test]
+        fn bounded_workspace_landlock_failure_stops_before_payload_path() {
+            let payload_started = Cell::new(false);
+            let status = runner_status_after_landlock_setup(
+                Err(std::io::Error::other("Landlock setup failed")),
+                true,
+            );
+
+            assert!(matches!(status, RunnerStatus::Failed { .. }));
+            let outcome = run_after_runner_setup(status, Requirement::Required, || {
+                payload_started.set(true);
+                0
+            });
+
+            assert_eq!(outcome, Err(status));
+            assert!(!payload_started.get());
+        }
+
+        #[test]
+        fn required_landlock_unavailable_stops_before_payload_path() {
+            let status = runner_status_after_landlock_setup(
+                Ok(LandlockSetupStatus::Unavailable { abi: None }),
+                true,
+            );
+
+            assert_eq!(
+                run_after_runner_setup(status, Requirement::Required, || true),
+                Err(status)
+            );
+            assert_eq!(
+                run_after_runner_setup(status, Requirement::Optional, || true),
+                Ok(true)
+            );
+        }
+
+        #[test]
+        fn bounded_copy_runner_requires_landlock_and_starts_at_tmpfs_root() {
+            let args: Vec<String> = [
+                RUNNER_MOUNT_PATH,
+                "--krypper-landlock-runner-v1",
+                "--status-fd",
+                &STATUS_FD.to_string(),
+                "--ack-fd",
+                &ACK_FD.to_string(),
+                "--required",
+                "--profile",
+                krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID,
+                "--cwd",
+                "nested/project",
+                "--",
+                CARGO_EXECUTABLE,
+                "check",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            let invocation = parse_invocation(&args).unwrap();
+            assert_eq!(invocation.requirement, Requirement::Required);
+            assert_eq!(
+                super::expected_working_directories(&invocation),
+                Some(("/workspace".into(), "/workspace/nested/project".into()))
+            );
+            let mut invalid = args.clone();
+            invalid[6] = "--optional".into();
+            assert!(parse_invocation(&invalid).is_none());
+            invalid = args.clone();
+            invalid[10] = "../host".into();
+            assert!(parse_invocation(&invalid).is_none());
+            invalid = args;
+            invalid[8] = "transactional_workspace_exec_v1".into();
+            assert!(parse_invocation(&invalid).is_none());
+        }
 
         fn invocation(requirement: &str, cargo_tail: &[&str]) -> Vec<String> {
             let mut args = vec![
