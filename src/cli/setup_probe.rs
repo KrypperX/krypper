@@ -398,7 +398,9 @@ mod tests {
         for (selector, model, expected) in [
             ("groq", "openai/gpt-oss-120b", "set:true"),
             ("groq", "another-groq-model", "unset:"),
-            ("deepseek", "deepseek-chat", "set:false"),
+            ("deepseek", "deepseek-flash", "set:true"),
+            ("deepseek", "deepseek-chat", "unset:"),
+            ("mistral", "mistral-large-latest", "set:false"),
         ] {
             let provider = provider_descriptors()
                 .iter()

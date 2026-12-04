@@ -408,6 +408,7 @@ The two streaming opt-ins serve different purposes:
 | Built-in local Ollama | NDJSON: `KRYPPER_OLLAMA_STREAM=1` | No |
 | Built-in Gemini GenerateContent | SSE: `KRYPPER_GEMINI_STREAM=1` | No |
 | Built-in Groq Chat Completions (`openai/gpt-oss-120b`) | SSE: `KRYPPER_GROQ_STREAM=1` | No |
+| Built-in DeepSeek Chat Completions (`deepseek-flash`, non-thinking) | SSE: `KRYPPER_DEEPSEEK_STREAM=1` | No |
 | Other built-in OpenAI-compatible chat completions | No | No |
 | Configured profile endpoints | No | No |
 
@@ -431,7 +432,7 @@ request.
 #### Non-streaming paths: Gemini and compatible chat
 
 The table below describes the ordinary non-streaming path for each selection.
-The built-in Gemini and Groq routes have separate opt-ins; configured profiles
+The built-in Gemini, Groq, and DeepSeek routes have separate opt-ins; configured profiles
 remain non-streaming. A flag for a different adapter does not switch a route.
 
 | Selector | Current request and offline evidence |
@@ -441,7 +442,8 @@ remain non-streaming. A flag for a different adapter does not switch a route.
 | `cloudflare-ai-gateway` | Same compatible chat body; fixture checks the separate gateway header. |
 | `groq` | Compatible chat defaults to `stream: false`; `KRYPPER_GROQ_STREAM=1` enables SSE only for the built-in fixed route with `openai/gpt-oss-120b`. Other models remain non-streaming. Fixtures check one complete indexed call, terminal handling, usage propagation, and no workspace effect on incomplete streams. |
 | `openrouter` | Compatible chat with `stream: false`; fixture checks that provider fallback is disabled in the request. |
-| `deepseek`, `zai` | Compatible chat with `stream: false` and automatic tool choice; fixtures check accepted tool argument representations. |
+| `deepseek` | Compatible chat defaults to `stream: false`; `KRYPPER_DEEPSEEK_STREAM=1` opts in only the built-in route with `deepseek-flash` and explicit non-thinking mode. Fixtures verify terminal-choice usage and no action or retry on an incomplete stream; no live compatibility claim. |
+| `zai` | Compatible chat with `stream: false` and automatic tool choice; fixture checks accepted tool argument representations. |
 | `mistral` | Compatible chat with `stream: false` and automatic tool choice; fixture checks one supported action. |
 
 Google's [GenerateContent reference](https://aistudio.google.com/api-reference/generate-content)

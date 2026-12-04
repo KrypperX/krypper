@@ -379,34 +379,12 @@ fn build_compatible_chat_request_with_retrieval_context_for_streaming(
         "n": 1,
         "stream": streaming
     });
+    if streaming && provider == Some(OpenAiCompatibleProvider::DeepSeek) {
+        request["thinking"] = json!({"type": "disabled"});
+    }
     if provider == Some(OpenAiCompatibleProvider::OpenRouter) {
         request["provider"] = json!({"allow_fallbacks":false});
     }
-    encode_model_request(&request)
-}
-
-// The candidate mode is deliberately not used by the production request path.
-#[cfg(test)]
-pub(super) fn build_deepseek_flash_stream_fixture_request(
-    goal: &str,
-) -> Result<Vec<u8>, ModelError> {
-    let provider = ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::DeepSeek);
-    let base = build_compatible_chat_request_with_retrieval_context_for_streaming(
-        "deepseek-flash",
-        Some(OpenAiCompatibleProvider::DeepSeek),
-        goal,
-        &[],
-        1,
-        CompatibleRequestContext {
-            project_guidance: None,
-            extension_declarations: &[],
-            repository_context: None,
-        },
-        true,
-    )?;
-    let mut request: Value =
-        serde_json::from_slice(&base).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
-    request["thinking"] = json!({"type": "disabled"});
     encode_model_request(&request)
 }
 
@@ -586,8 +564,13 @@ impl OpenAiCompatibleDecisionSource {
             api_key,
             extra_headers,
         } = credentials.into_parts()?;
-        let native_streaming_enabled = provider == OpenAiCompatibleProvider::Groq
-            && super::stream_flag_enabled(std::env::var_os("KRYPPER_GROQ_STREAM").as_deref());
+        let stream_flag = match provider {
+            OpenAiCompatibleProvider::Groq => Some("KRYPPER_GROQ_STREAM"),
+            OpenAiCompatibleProvider::DeepSeek => Some("KRYPPER_DEEPSEEK_STREAM"),
+            _ => None,
+        };
+        let native_streaming_enabled = stream_flag
+            .is_some_and(|name| super::stream_flag_enabled(std::env::var_os(name).as_deref()));
         let mut source = Self::with_url_and_headers(
             model,
             provider,
@@ -620,18 +603,12 @@ impl OpenAiCompatibleDecisionSource {
     #[cfg(test)]
     pub(crate) fn with_streaming_endpoint_for_test(
         model: impl Into<String>,
+        provider: OpenAiCompatibleProvider,
         api_key: impl Into<String>,
         action_budget: usize,
         endpoint: String,
     ) -> Self {
-        let mut source = Self::with_url(
-            model,
-            OpenAiCompatibleProvider::Groq,
-            api_key,
-            action_budget,
-            endpoint,
-            &[],
-        );
+        let mut source = Self::with_url(model, provider, api_key, action_budget, endpoint, &[]);
         source.native_streaming_enabled = true;
         source
     }
@@ -747,12 +724,12 @@ impl OpenAiCompatibleDecisionSource {
     ) -> Result<DecisionSelection, ModelError> {
         self.last_token_usage = None;
         let remaining = self.core.consume_decision_budget()?;
-        let streaming = self.native_streaming_enabled
-            && provider_descriptor(ModelProvider::OpenAiCompatible(
-                OpenAiCompatibleProvider::Groq,
-            ))
-            .native_decision_streaming_for_model(&self.core.model)
-                == Some(true);
+        let stream_provider = self.provider.filter(|&provider| {
+            self.native_streaming_enabled
+                && provider_descriptor(ModelProvider::OpenAiCompatible(provider))
+                    .native_decision_streaming_for_model(&self.core.model)
+                    == Some(true)
+        });
         let request_context = CompatibleRequestContext {
             project_guidance,
             extension_declarations: &self.core.extension_declarations,
@@ -766,7 +743,7 @@ impl OpenAiCompatibleDecisionSource {
                 observations,
                 remaining,
                 request_context,
-                streaming,
+                stream_provider.is_some(),
             )?,
             None => build_profile_compatible_chat_request(
                 &self.core.model,
@@ -777,14 +754,19 @@ impl OpenAiCompatibleDecisionSource {
             )?,
         };
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
-        if streaming {
-            let provider = ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Groq);
+        if let Some(stream_provider) = stream_provider {
+            let provider = ModelProvider::OpenAiCompatible(stream_provider);
             let extra_headers = self
                 .extra_headers
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
                 .collect::<Vec<_>>();
-            let mut assembled = super::streaming::CompatibleStream::default();
+            let mut assembled = match stream_provider {
+                OpenAiCompatibleProvider::DeepSeek => {
+                    super::streaming::CompatibleStream::deepseek()
+                }
+                _ => super::streaming::CompatibleStream::default(),
+            };
             super::post_hosted_sse_with_headers_cancellation(
                 &self.core.agent,
                 provider,

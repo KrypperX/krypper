@@ -1199,20 +1199,16 @@ fn groq_stream_cancellation_after_a_complete_looking_call_returns_cancel() {
 
 #[test]
 fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
-    use super::compatible::{
-        build_deepseek_flash_stream_fixture_request, parse_compatible_chat_response_with_metadata,
-    };
-    use crate::agent_loop::WorkspaceAction;
-    use crate::brain::AdvertisedToolNames;
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
     use serde_json::{json, Value};
 
-    let provider = super::ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::DeepSeek);
+    let _lock = lock_environment();
+    let _flag = RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "1");
     assert_eq!(
         OpenAiCompatibleProvider::DeepSeek.endpoint(None).unwrap(),
         "https://api.deepseek.com/chat/completions"
     );
-    let request = build_deepseek_flash_stream_fixture_request("complete a synthetic task").unwrap();
-    let tools = AdvertisedToolNames::from_request(&request).unwrap();
     let tool_delta = json!({
         "choices": [{
             "index": 0, "finish_reason": null,
@@ -1236,18 +1232,17 @@ fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
             .map(String::as_str)
             .collect();
         let (endpoint, server) = serve_local_sse_chunks(&chunks, true);
-        let mut assembler = super::streaming::CompatibleStream::deepseek_fixture();
-        super::post_hosted_sse_with_headers_cancellation(
-            &super::hosted_model_agent(),
-            provider,
-            &format!("{endpoint}/chat/completions"),
-            "local-fixture-key",
-            &[],
-            &request,
-            None,
-            |frame| assembler.push(frame),
+        let mut source = super::OpenAiCompatibleDecisionSource::new(
+            "deepseek-flash",
+            OpenAiCompatibleCredentials::DeepSeek {
+                api_key: "local-fixture-key".to_owned(),
+            },
+            1,
         )
-        .expect("read local SSE to clean EOF");
+        .unwrap();
+        source.core.endpoint = format!("{endpoint}/chat/completions");
+        let selection =
+            source.choose_action_with_metadata("complete a synthetic task", &[], None, None);
         let captured = server.join().unwrap();
         assert!(captured.starts_with(b"POST /chat/completions "));
         let end = captured
@@ -1263,13 +1258,14 @@ fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
         assert!(body.get("stream_options").is_none());
 
         if completed {
-            let response = assembler.finish().unwrap();
             assert_eq!(
-                serde_json::from_slice::<Value>(&response).unwrap()["usage"],
-                usage
+                source.take_token_usage(),
+                Some(super::ModelTokenUsage {
+                    prompt_tokens: Some(4),
+                    completion_tokens: Some(3),
+                    total_tokens: Some(7)
+                })
             );
-            let selection =
-                parse_compatible_chat_response_with_metadata(&response, provider, &tools).unwrap();
             assert_eq!(
                 selection.action,
                 WorkspaceAction::Complete {
@@ -1281,8 +1277,71 @@ fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
                 "call_flash_fixture"
             );
         } else {
-            assert!(assembler.finish().is_err());
+            assert_eq!(
+                selection.action.decision_failure_code(),
+                Some(crate::contracts::goal_turn::DecisionFailureCode::InvalidModelOutput)
+            );
+            assert!(source.take_token_usage().is_none());
         }
+    }
+}
+
+#[test]
+fn deepseek_stream_flag_leaves_defaults_other_models_and_profiles_nonstreaming() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+    use serde_json::{json, Value};
+
+    let _lock = lock_environment();
+    let _flag = RestoreEnvironmentVariable::remove("KRYPPER_DEEPSEEK_STREAM");
+    let _groq = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let response = json!({"choices":[{"finish_reason":"tool_calls","message":{
+    "role":"assistant","tool_calls":[{"type":"function","function":{
+        "name":"complete_task","arguments":"{\"result\":\"done\"}"
+    }}]}}]})
+    .to_string();
+    for (model, enabled, profile) in [
+        ("deepseek-flash", false, false),
+        ("deepseek-v4-pro", true, false),
+        ("deepseek-v4-flash", true, false),
+        ("deepseek-flash", true, true),
+    ] {
+        let _enable =
+            enabled.then(|| RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "true"));
+        let (endpoint, server) = serve_local_sse(&response);
+        let mut source = if profile {
+            super::OpenAiCompatibleDecisionSource::with_profile_endpoint(
+                model,
+                "local-fixture-key".to_owned(),
+                1,
+                endpoint,
+            )
+        } else {
+            let mut source = super::OpenAiCompatibleDecisionSource::new(
+                model,
+                OpenAiCompatibleCredentials::DeepSeek {
+                    api_key: "local-fixture-key".to_owned(),
+                },
+                1,
+            )
+            .unwrap();
+            source.core.endpoint = endpoint;
+            source
+        };
+        assert_eq!(
+            source.choose_action("complete a synthetic task", &[]),
+            WorkspaceAction::Complete {
+                result: "done".to_owned()
+            }
+        );
+        let request = server.join().unwrap();
+        let end = request
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap();
+        let body: Value = serde_json::from_slice(&request[end + 4..]).unwrap();
+        assert_eq!(body["stream"], false, "{model}, profile={profile}");
+        assert!(body.get("thinking").is_none());
     }
 }
 
@@ -2596,7 +2655,7 @@ fn provider_capability_registry_covers_every_cli_provider() {
                     | DecisionProtocol::GeminiGenerateContent
                     | DecisionProtocol::Responses
                     | DecisionProtocol::AnthropicMessages
-            ) || descriptor.selector == "groq",
+            ) || matches!(descriptor.selector, "groq" | "deepseek"),
             "{} protocol feature",
             descriptor.selector
         );

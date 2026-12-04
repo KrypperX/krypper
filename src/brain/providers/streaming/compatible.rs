@@ -10,8 +10,6 @@ use serde_json::{json, Value};
 enum Framing {
     #[default]
     Groq,
-    // Until the exact route and model are verified, only offline fixtures can select this.
-    #[cfg(test)]
     DeepSeek,
 }
 
@@ -19,7 +17,6 @@ impl Framing {
     fn provider(self) -> ModelProvider {
         ModelProvider::OpenAiCompatible(match self {
             Self::Groq => OpenAiCompatibleProvider::Groq,
-            #[cfg(test)]
             Self::DeepSeek => OpenAiCompatibleProvider::DeepSeek,
         })
     }
@@ -54,8 +51,7 @@ pub(in crate::brain::providers) struct CompatibleStream {
 }
 
 impl CompatibleStream {
-    #[cfg(test)]
-    pub(in crate::brain::providers) fn deepseek_fixture() -> Self {
+    pub(in crate::brain::providers) fn deepseek() -> Self {
         Self {
             framing: Framing::DeepSeek,
             ..Self::default()
@@ -735,7 +731,7 @@ mod tests {
         use crate::brain::parse_compatible_chat_response_with_metadata;
         use crate::brain::AdvertisedToolNames;
 
-        let mut stream = CompatibleStream::deepseek_fixture();
+        let mut stream = CompatibleStream::deepseek();
         stream
             .push(frame(call_delta(
                 Some("call_example"),
@@ -796,7 +792,7 @@ mod tests {
             json!({"choices": [], "usage": {"total_tokens": 5}}),
             interrupted,
         ] {
-            let mut stream = CompatibleStream::deepseek_fixture();
+            let mut stream = CompatibleStream::deepseek();
             stream.push(frame(call_delta(None, json!("{}")))).unwrap();
             let err = stream
                 .push(frame(invalid))
@@ -810,7 +806,7 @@ mod tests {
             assert!(stream.finish().is_err());
         }
 
-        let mut truncated = CompatibleStream::deepseek_fixture();
+        let mut truncated = CompatibleStream::deepseek();
         truncated
             .push(frame(call_delta(None, json!("{}"))))
             .unwrap();

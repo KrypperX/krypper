@@ -8,12 +8,13 @@ it does not make live requests or establish account/model interoperability.
 
 Krypper currently declares native decision streaming for OpenAI Responses, xAI
 Responses, Anthropic Messages, Ollama, Gemini, and the built-in Groq route for
-`openai/gpt-oss-120b`.
-The other six built-in OpenAI-compatible chat-completions selectors declare it
-unsupported. Gemini uses the `:generateContent` endpoint; other compatible
-chat adapters default to `stream: false`. Groq streaming is opt-in and limited
-to the fixture-validated model; local streamed-action fixtures do not verify
-hosted interoperability. See
+`openai/gpt-oss-120b`, plus the built-in DeepSeek route for `deepseek-flash`
+with explicit `thinking.type: disabled`.
+The other five built-in OpenAI-compatible chat-completions selectors declare
+it unsupported. Gemini uses the `:generateContent` endpoint; other compatible
+chat adapters default to `stream: false`. Groq and DeepSeek streaming are
+opt-in and limited to their fixture-validated models; local streamed-action
+fixtures do not verify hosted interoperability. See
 [`DEVELOPMENT.md`](../DEVELOPMENT.md#structured-streaming-foundation), the
 [provider descriptors](../src/brain/providers/provider_catalog.rs), and the
 [compatible request builder](../src/brain/providers/compatible.rs). Ollama is
@@ -143,17 +144,15 @@ is emitted. A data-only `[DONE]` marker follows. Documented finish reasons
 include `tool_calls`, `length`, `aborted`, and resource interruption.
 `reasoning_content` may be present in thinking mode.
 
-**Assessment.** Keep the fixed DeepSeek route non-streaming. An offline
-comparison fixture shows that the current Groq assembler rejects top-level
-usage on a choice chunk, so it cannot be reused unchanged. A DeepSeek-specific
-path must preserve terminal usage and indexed call identity, validate the
-reconstructed JSON, and require a successful finish, `[DONE]`, and clean
-EOF before accepting an action. Do not expose or log `reasoning_content`.
-The next candidate is the built-in Chat Completions route with the documented
-`deepseek-flash` model and explicit `thinking.type: "disabled"`. A local SSE
-fixture checks this request, terminal usage, and rejection without `[DONE]`.
-Do not treat legacy aliases or the thinking mode as verified by this fixture.
-The local fixture does not establish live compatibility or enable streaming.
+**Assessment.** The built-in Chat Completions route now has an experimental
+opt-in for `deepseek-flash` with `KRYPPER_DEEPSEEK_STREAM=1` (or `true`).
+The request explicitly sets `thinking.type: "disabled"`. The default, other
+models (including legacy aliases), and configured profiles remain non-streaming.
+The provider-specific framing preserves terminal usage and indexed call identity
+and requires a successful finish, `[DONE]`, clean EOF and existing tool-action
+validation. It does not surface reasoning text or stream CLI previews. Local
+fixtures verify the route, request, response and rejection without `[DONE]`;
+authenticated live compatibility remains unverified.
 
 **Sources:** [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/),
 [tool calls](https://api-docs.deepseek.com/guides/tool_calls/).
