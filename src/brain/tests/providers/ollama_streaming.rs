@@ -178,6 +178,76 @@ fn ollama_streaming_rejects_a_tool_call_without_a_terminal_record() {
 }
 
 #[test]
+fn ollama_stream_cancelled_after_one_effect_discards_the_in_flight_decision() {
+    use crate::task_lifecycle::TaskActivityKind;
+    use crate::tools::permission_policy::PermissionMode;
+    use std::sync::atomic::Ordering;
+
+    fn create_record(path: &str, call_id: &str) -> MockResponse {
+        ok(ndjson(&[json!({
+            "done": true,
+            "done_reason": "stop",
+            "message": {"role": "assistant", "tool_calls": [{
+                "id": call_id,
+                "function": {
+                    "name": "create_file",
+                    "arguments": {"path": path, "contents": "synthetic report"}
+                }
+            }]}
+        })]))
+    }
+
+    let workspace = TempDir::new();
+    let goal = "Write a local report";
+    let (mut session, task_id, turn_id) = running_turn_in_workspace(workspace.path(), goal);
+    session
+        .set_task_permission_mode(task_id, PermissionMode::Ask, false)
+        .expect("install the existing task cancellation flag");
+    let cancellation = session.task_cancellation_flag(task_id).unwrap();
+    let (address, stop, server) = mock_server_recording_script(move |request| {
+        if request == 0 {
+            create_record("accepted.txt", "first_ollama_call")
+        } else {
+            // The server has fully received the next request. Cancel before
+            // returning a valid response; no sleep or timing threshold.
+            cancellation.store(true, Ordering::SeqCst);
+            create_record("late.txt", "late_ollama_call")
+        }
+    });
+    let mut source = OllamaDecisionSource::with_streaming_endpoint("test-model", 3, address);
+    let result = run_goal_turn_with_budget(&mut session, task_id, turn_id, goal, 3, &mut source)
+        .expect("record the cancellation");
+    stop.send(()).expect("stop the request recorder");
+    let requests = server.join().expect("join the local Ollama fixture");
+
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .all(|request| request_json(request)["stream"] == true));
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Cancelled);
+    assert!(result.outcome().is_none());
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("accepted.txt")).unwrap(),
+        "synthetic report"
+    );
+    assert!(!workspace.path().join("late.txt").exists());
+    let task = session.get_task(task_id).unwrap();
+    assert_eq!(
+        task.get_turn(turn_id).unwrap().state(),
+        TurnState::Cancelled
+    );
+    let activity = task.activity_history();
+    assert_eq!(activity.len(), 2);
+    assert_eq!(activity[0].summary().kind(), TaskActivityKind::FileCreated);
+    assert_eq!(
+        activity[0].tool_call_id().unwrap().as_str(),
+        "first_ollama_call"
+    );
+    assert_eq!(activity[1].summary().kind(), TaskActivityKind::Cancelled);
+    assert!(activity[1].tool_call_id().is_none());
+}
+
+#[test]
 fn ollama_streaming_opt_in_keeps_configured_profile_endpoints_non_streaming() {
     let (address, server) = mock_server(vec![ok(complete_task_response("done"))]);
     let endpoint = format!("http://{address}/api/chat");

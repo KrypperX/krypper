@@ -123,6 +123,15 @@ fn mock_server(responses: Vec<MockResponse>) -> (SocketAddr, JoinHandle<Vec<Vec<
 fn mock_server_recording_until_stopped(
     response: MockResponse,
 ) -> (SocketAddr, mpsc::Sender<()>, JoinHandle<Vec<Vec<u8>>>) {
+    mock_server_recording_script(move |_| MockResponse {
+        status: response.status,
+        body: response.body.clone(),
+    })
+}
+
+fn mock_server_recording_script(
+    mut respond: impl FnMut(usize) -> MockResponse + Send + 'static,
+) -> (SocketAddr, mpsc::Sender<()>, JoinHandle<Vec<Vec<u8>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock model server");
     listener
         .set_nonblocking(true)
@@ -138,7 +147,7 @@ fn mock_server_recording_until_stopped(
                         .set_nonblocking(false)
                         .expect("set accepted model stream to blocking mode");
                     let request = read_request(&mut stream);
-                    write_mock_response(&mut stream, &response);
+                    write_mock_response(&mut stream, &respond(requests.len()));
                     requests.push(request);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
