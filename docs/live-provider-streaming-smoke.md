@@ -40,23 +40,40 @@ empty workspace and the bounded Ask permission mode:
   smoke_root=$(mktemp -d)
   trap 'rm -rf -- "$smoke_root"' EXIT
   mkdir "$smoke_root/workspace"
-  krypper task --no-config --permission-mode ask \
-    --provider "$PROVIDER" --model "$MODEL" \
-    --workspace "$smoke_root/workspace" --max-actions 1 \
-    --goal 'Without reading or modifying files, call complete_task with the result smoke-ok.' \
-    --json --task-outcome-events --stream-text-jsonl \
-    </dev/null >"$smoke_root/events.jsonl"
-  outcome=$(grep -F '"type":"task_outcome"' "$smoke_root/events.jsonl" | tail -n 1)
-  case "$outcome" in
-    *'"outcome":"succeeded"'*) printf '%s\n' "decision_smoke=passed" ;;
-    *) printf '%s\n' "decision_smoke=failed" >&2; exit 1 ;;
-  esac
+  if krypper task --no-config --permission-mode ask \
+      --provider "$PROVIDER" --model "$MODEL" \
+      --workspace "$smoke_root/workspace" --max-actions 1 \
+      --goal 'Without reading or modifying files, call complete_task with the result smoke-ok.' \
+      --json --task-outcome-events --stream-text-jsonl \
+      </dev/null >"$smoke_root/events.jsonl"; then
+    task_status=0
+  else
+    task_status=$?
+  fi
+  printf 'task_exit_status=%s\n' "$task_status"
   if grep -Fq '"type":"text_delta"' "$smoke_root/events.jsonl"; then
     printf '%s\n' "text_preview=observed"
   else
     printf '%s\n' "text_preview=not-observed"
   fi
-  printf '%s\n' "$outcome"
+  if outcome_line=$(grep -F '"type":"task_outcome"' "$smoke_root/events.jsonl" | tail -n 1); then
+    case "$outcome_line" in
+      *'"outcome":"succeeded"'*) outcome=succeeded ;;
+      *'"outcome":"failed"'*) outcome=failed ;;
+      *'"outcome":"cancelled"'*) outcome=cancelled ;;
+      *'"outcome":"paused"'*) outcome=paused ;;
+      *) outcome=unknown ;;
+    esac
+  else
+    outcome=missing
+  fi
+  printf 'task_outcome=%s\n' "$outcome"
+  if [ "$task_status" -eq 0 ] && [ "$outcome" = succeeded ]; then
+    printf '%s\n' "decision_smoke=passed"
+  else
+    printf '%s\n' "decision_smoke=failed" >&2
+    exit 1
+  fi
 )
 ```
 
