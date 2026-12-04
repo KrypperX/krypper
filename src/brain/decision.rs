@@ -534,6 +534,7 @@ impl OllamaDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<DecisionSelection, ModelError> {
         if self.remaining_decisions == 0 {
             return Err(ModelError::DecisionBudgetExhausted);
@@ -565,7 +566,7 @@ impl OllamaDecisionSource {
         if streaming {
             let mut tool_calls = Vec::new();
             let mut completed = false;
-            post_chat_stream(&self.agent, self.address, &request, |record| {
+            let accept_record = |record: &[u8]| {
                 if completed {
                     return Err(ModelError::InvalidToolCall(
                         "event received after response completion",
@@ -627,7 +628,20 @@ impl OllamaDecisionSource {
                     completed = true;
                 }
                 Ok(())
-            })?;
+            };
+            post_chat_stream(
+                &self.agent,
+                self.address,
+                &request,
+                cancellation,
+                accept_record,
+            )?;
+            if task_cancellation_requested(cancellation) {
+                return Ok(DecisionSelection {
+                    action: WorkspaceAction::Cancel,
+                    tool_call_id: None,
+                });
+            }
             if !completed {
                 return Err(ModelError::InvalidToolCall(
                     "stream ended before response completion",
@@ -688,7 +702,7 @@ impl BoundedDecisionSource for OllamaDecisionSource {
             };
         }
         let selection = self
-            .choose(goal, observations, guidance)
+            .choose(goal, observations, guidance, cancellation)
             .unwrap_or_else(|error| DecisionSelection {
                 action: action_from_error(error),
                 tool_call_id: None,

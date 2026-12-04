@@ -6,6 +6,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -234,29 +235,47 @@ pub(crate) fn post_chat(
 /// The callback is invoked once for each complete JSON record. The request
 /// and response limits also bound a single unterminated record; errors stop
 /// reading immediately and are never retried after request transmission.
+/// An observed cancellation stops delivery without validating the rest of the
+/// response. It does not interrupt an in-progress record read.
 pub(crate) fn post_chat_stream<F>(
     agent: &Agent,
     address: SocketAddr,
     body: &[u8],
+    cancellation: Option<&AtomicBool>,
+    on_record: F,
+) -> Result<(), ModelError>
+where
+    F: FnMut(&[u8]) -> Result<(), ModelError>,
+{
+    if task_cancellation_requested(cancellation) {
+        return Ok(());
+    }
+    let response = post_ollama_chat_request(agent, address, body, true)?;
+
+    let mut response_body = response.into_body();
+    consume_ollama_chat_records(response_body.as_reader(), cancellation, on_record)
+}
+
+fn consume_ollama_chat_records<F>(
+    reader: impl Read,
+    cancellation: Option<&AtomicBool>,
     mut on_record: F,
 ) -> Result<(), ModelError>
 where
     F: FnMut(&[u8]) -> Result<(), ModelError>,
 {
-    let response = post_ollama_chat_request(agent, address, body, true)?;
-
-    let mut response_body = response.into_body();
-    let bounded_reader = response_body
-        .as_reader()
-        .take(MAX_MODEL_RESPONSE_BYTES.saturating_add(1) as u64);
+    let bounded_reader = reader.take(MAX_MODEL_RESPONSE_BYTES.saturating_add(1) as u64);
     let mut reader = BufReader::new(bounded_reader);
     let mut total_bytes = 0usize;
     let mut record = Vec::new();
 
-    loop {
+    while !task_cancellation_requested(cancellation) {
         record.clear();
-        let bytes_read = reader
-            .read_until(b'\n', &mut record)
+        let result = reader.read_until(b'\n', &mut record);
+        if task_cancellation_requested(cancellation) {
+            break;
+        }
+        let bytes_read = result
             .map_err(|_| ModelError::Transport("local HTTP response read failed".to_owned()))?;
         if bytes_read == 0 {
             break;
@@ -634,6 +653,36 @@ mod transport_configuration_tests {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(self.error.take().expect("only one read is expected"))
         }
+    }
+
+    #[test]
+    fn cancelled_ollama_stream_does_not_deliver_another_buffered_record() {
+        let cancellation = AtomicBool::new(false);
+        let mut records = Vec::new();
+        consume_ollama_chat_records(&b"first\nsecond\n"[..], Some(&cancellation), |record| {
+            records.push(record.to_vec());
+            cancellation.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(records, [b"first".to_vec()]);
+    }
+
+    #[test]
+    fn ollama_record_returned_after_cancellation_is_discarded() {
+        struct CancelOnRead<'a>(&'a AtomicBool);
+        impl Read for CancelOnRead<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                (&b"first\n"[..]).read(buffer)
+            }
+        }
+
+        let cancellation = AtomicBool::new(false);
+        consume_ollama_chat_records(CancelOnRead(&cancellation), Some(&cancellation), |_| {
+            panic!("the record was read after cancellation")
+        })
+        .unwrap();
     }
 
     #[test]
