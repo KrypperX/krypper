@@ -309,6 +309,26 @@ fn build_compatible_chat_request_with_retrieval_context_for(
     remaining_decisions: usize,
     context: CompatibleRequestContext<'_>,
 ) -> Result<Vec<u8>, ModelError> {
+    build_compatible_chat_request_with_retrieval_context_for_streaming(
+        model,
+        provider,
+        goal,
+        observations,
+        remaining_decisions,
+        context,
+        false,
+    )
+}
+
+fn build_compatible_chat_request_with_retrieval_context_for_streaming(
+    model: &str,
+    provider: Option<OpenAiCompatibleProvider>,
+    goal: &str,
+    observations: &[WorkspaceObservation],
+    remaining_decisions: usize,
+    context: CompatibleRequestContext<'_>,
+    streaming: bool,
+) -> Result<Vec<u8>, ModelError> {
     let CompatibleRequestContext {
         project_guidance,
         extension_declarations,
@@ -357,7 +377,7 @@ fn build_compatible_chat_request_with_retrieval_context_for(
         "tool_choice": tool_choice,
         "parallel_tool_calls": false,
         "n": 1,
-        "stream": false
+        "stream": streaming
     });
     if provider == Some(OpenAiCompatibleProvider::OpenRouter) {
         request["provider"] = json!({"allow_fallbacks":false});
@@ -524,6 +544,7 @@ pub struct OpenAiCompatibleDecisionSource {
     pub(super) core: HostedSourceCore,
     provider: Option<OpenAiCompatibleProvider>,
     extra_headers: Vec<(String, String)>,
+    native_streaming_enabled: bool,
     last_token_usage: Option<ModelTokenUsage>,
     repository_context: Option<Value>,
 }
@@ -540,7 +561,9 @@ impl OpenAiCompatibleDecisionSource {
             api_key,
             extra_headers,
         } = credentials.into_parts()?;
-        Ok(Self::with_url_and_headers(
+        let native_streaming_enabled = provider == OpenAiCompatibleProvider::Groq
+            && super::stream_flag_enabled(std::env::var_os("KRYPPER_GROQ_STREAM").as_deref());
+        let mut source = Self::with_url_and_headers(
             model,
             provider,
             api_key,
@@ -548,7 +571,9 @@ impl OpenAiCompatibleDecisionSource {
             endpoint,
             &[],
             &extra_headers,
-        ))
+        );
+        source.native_streaming_enabled = native_streaming_enabled;
+        Ok(source)
     }
 
     pub(crate) fn with_profile_endpoint(
@@ -561,9 +586,29 @@ impl OpenAiCompatibleDecisionSource {
             core: HostedSourceCore::new(model, api_key, action_budget, endpoint, &[]),
             provider: None,
             extra_headers: Vec::new(),
+            native_streaming_enabled: false,
             last_token_usage: None,
             repository_context: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_streaming_endpoint_for_test(
+        model: impl Into<String>,
+        api_key: impl Into<String>,
+        action_budget: usize,
+        endpoint: String,
+    ) -> Self {
+        let mut source = Self::with_url(
+            model,
+            OpenAiCompatibleProvider::Groq,
+            api_key,
+            action_budget,
+            endpoint,
+            &[],
+        );
+        source.native_streaming_enabled = true;
+        source
     }
 
     #[cfg(test)]
@@ -654,6 +699,7 @@ impl OpenAiCompatibleDecisionSource {
             ),
             provider: Some(provider),
             extra_headers: extra_headers.to_vec(),
+            native_streaming_enabled: false,
             last_token_usage: None,
             repository_context: None,
         }
@@ -672,22 +718,30 @@ impl OpenAiCompatibleDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<DecisionSelection, ModelError> {
         self.last_token_usage = None;
         let remaining = self.core.consume_decision_budget()?;
+        let streaming = self.native_streaming_enabled
+            && provider_descriptor(ModelProvider::OpenAiCompatible(
+                OpenAiCompatibleProvider::Groq,
+            ))
+            .native_decision_streaming_for_model(&self.core.model)
+                == Some(true);
         let request_context = CompatibleRequestContext {
             project_guidance,
             extension_declarations: &self.core.extension_declarations,
             repository_context: self.repository_context.as_ref(),
         };
         let request = match self.provider {
-            Some(provider) => build_compatible_chat_request_with_retrieval_context(
+            Some(provider) => build_compatible_chat_request_with_retrieval_context_for_streaming(
                 &self.core.model,
-                provider,
+                Some(provider),
                 goal,
                 observations,
                 remaining,
                 request_context,
+                streaming,
             )?,
             None => build_profile_compatible_chat_request(
                 &self.core.model,
@@ -698,6 +752,38 @@ impl OpenAiCompatibleDecisionSource {
             )?,
         };
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
+        if streaming {
+            let provider = ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Groq);
+            let extra_headers = self
+                .extra_headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect::<Vec<_>>();
+            let mut assembled = super::streaming::CompatibleStream::default();
+            super::post_hosted_sse_with_headers_cancellation(
+                &self.core.agent,
+                provider,
+                &self.core.endpoint,
+                &self.core.api_key,
+                &extra_headers,
+                &request,
+                cancellation,
+                |frame| assembled.push(frame),
+            )?;
+            if task_cancellation_requested(cancellation) {
+                return Ok(DecisionSelection {
+                    action: WorkspaceAction::Cancel,
+                    tool_call_id: None,
+                });
+            }
+            let response = assembled.finish()?;
+            self.last_token_usage = parse_model_token_usage(&response);
+            return parse_compatible_chat_response_with_metadata(
+                &response,
+                provider,
+                &advertised_tools,
+            );
+        }
         let response = match self.provider {
             Some(provider) => {
                 let extra_headers = self
@@ -748,7 +834,7 @@ impl OpenAiCompatibleDecisionSource {
                 tool_call_id: None,
             });
         }
-        self.choose(goal, observations, project_guidance)
+        self.choose(goal, observations, project_guidance, cancellation)
     }
 }
 

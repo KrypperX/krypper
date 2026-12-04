@@ -296,6 +296,16 @@ Leave the variable unset to keep the ordinary non-streaming route; configured
 Gemini profiles are always non-streaming. Incomplete streams do not yield an
 action or trigger a retry through the non-streaming route.
 
+The built-in Groq Chat Completions route separately supports
+`KRYPPER_GROQ_STREAM=1` (or `true`) for `openai/gpt-oss-120b`. Other Groq
+models, configured provider profiles, and custom compatible endpoints remain
+non-streaming. It keeps the fixed Groq endpoint and does not emit
+`--stream-text-jsonl` previews. Groq returns an action only after one
+supported tool call, `finish_reason: "tool_calls"`, `[DONE]`, and clean
+stream completion; a
+partial stream fails without retrying through the ordinary route. Local
+fixtures do not establish compatibility for every Groq model.
+
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]

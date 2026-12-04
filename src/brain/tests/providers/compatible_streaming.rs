@@ -1,0 +1,167 @@
+//! Groq native Chat Completions decision-stream integration.
+
+use super::super::*;
+use crate::agent_loop::{run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceObservation};
+use crate::brain::{OpenAiCompatibleDecisionSource, OpenAiCompatibleProvider};
+use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+
+fn tool_delta(name: &str, arguments: Value, id: Option<&str>) -> String {
+    let mut call = json!({
+        "index": 0,
+        "type": "function",
+        "function": {"name":name,"arguments":arguments.to_string()}
+    });
+    if let Some(id) = id {
+        call["id"] = Value::String(id.to_owned());
+    }
+    format!(
+        "data: {}\n\n",
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":null}]})
+    )
+}
+
+fn terminal_tool_finish() -> &'static str {
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+}
+
+fn complete_stream(name: &str, arguments: Value, id: Option<&str>) -> String {
+    format!(
+        "{}{}data: [DONE]\n\n",
+        tool_delta(name, arguments, id),
+        terminal_tool_finish()
+    )
+}
+
+fn running_workspace_turn(workspace: &TempDir) -> (TaskSession, uuid::Uuid, uuid::Uuid) {
+    let mut session = TaskSession::new_in_workspace(workspace.path()).expect("bind workspace");
+    let task = session.create_task("Create a file only after a complete provider stream");
+    task.transition(TaskState::Running).expect("start task");
+    let task_id = task.id();
+    let turn_id = task.create_turn().expect("create turn");
+    task.transition_turn(turn_id, TurnState::Running)
+        .expect("start turn");
+    (session, task_id, turn_id)
+}
+
+#[test]
+fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() {
+    let name = "must-not-exist.txt";
+    let body = format!(
+        "{}{}",
+        tool_delta(
+            "create_file",
+            json!({"path":name,"contents":"partial stream must not execute"}),
+            Some("call_incomplete"),
+        ),
+        terminal_tool_finish()
+    );
+    let (address, server) = mock_server(vec![ok(body)]);
+    let workspace = TempDir::new();
+    let (result, session, task_id, turn_id) = {
+        let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
+        let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
+            "openai/gpt-oss-120b",
+            "local-groq-test-key",
+            1,
+            format!("http://{address}/v1/chat/completions"),
+        );
+        let result = run_goal_turn_with_budget(
+            &mut session,
+            task_id,
+            turn_id,
+            "Create a marker file",
+            1,
+            &mut source,
+        )
+        .expect("provider failure is recorded in the turn");
+        (result, session, task_id, turn_id)
+    };
+
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
+    assert_failed_turn(&result, &session, task_id, turn_id);
+    assert!(!workspace.path().join(name).exists());
+    let requests = server.join().expect("join one-request Groq fixture");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(request_body(&requests[0])["stream"], true);
+}
+
+#[test]
+fn complete_stream_dispatches_the_same_validated_workspace_action() {
+    let name = "groq-stream-result.txt";
+    let contents = "created only after terminal stream validation";
+    let (address, server) = mock_server(vec![
+        ok(complete_stream(
+            "create_file",
+            json!({"path":name,"contents":contents}),
+            Some("call_create"),
+        )),
+        ok(complete_stream(
+            "complete_task",
+            json!({"result":"created the validated file"}),
+            Some("call_finish"),
+        )),
+    ]);
+    let workspace = TempDir::new();
+    let (result, session, task_id, turn_id) = {
+        let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
+        let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
+            "openai/gpt-oss-120b",
+            "local-groq-test-key",
+            2,
+            format!("http://{address}/v1/chat/completions"),
+        );
+        let result = run_goal_turn_with_budget(
+            &mut session,
+            task_id,
+            turn_id,
+            "Create a marker file",
+            2,
+            &mut source,
+        )
+        .expect("run complete Groq stream through the task harness");
+        (result, session, task_id, turn_id)
+    };
+
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Completed);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join(name)).expect("read created file"),
+        contents
+    );
+    assert!(matches!(
+        result.observations().first(),
+        Some(WorkspaceObservation::FileCreated { path, bytes_written })
+            if path == &PathBuf::from(name) && *bytes_written == contents.len()
+    ));
+    let turn = session
+        .get_task(task_id)
+        .expect("task exists")
+        .get_turn(turn_id)
+        .expect("turn exists");
+    assert_eq!(turn.state(), crate::task_lifecycle::TurnState::Succeeded);
+    let requests = server.join().expect("join successful Groq fixture");
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .all(|request| request_body(request)["stream"] == true));
+}
+
+#[test]
+fn groq_native_streaming_is_advertised_as_a_provider_capability() {
+    let groq = provider_descriptor_by_selector("groq").expect("Groq provider descriptor");
+    assert_eq!(
+        groq.provider,
+        ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Groq)
+    );
+    assert!(groq.native_decision_streaming);
+    assert_eq!(
+        groq.native_decision_streaming_for_model("openai/gpt-oss-120b"),
+        Some(true)
+    );
+    assert_eq!(
+        groq.native_decision_streaming_for_model("another-groq-model"),
+        None
+    );
+}

@@ -29,7 +29,7 @@ pub(super) fn test_connection(
     credentials: &CredentialStore,
     output: &mut dyn Write,
 ) -> io::Result<()> {
-    let config_values = provider_config_values(provider, credentials);
+    let config_values = provider_config_values(provider, model, credentials);
     let configured = provider_is_configured(provider, &config_values);
     let discoverable = provider_descriptor_by_selector(provider.selector).is_some();
     let executable = ProviderDecisionSourceRegistry::with_builtins().contains(provider.adapter_id);
@@ -125,7 +125,7 @@ pub(super) fn test_connection(
     record
         .add_capability_fact(
             CapabilityName::NativeStreaming,
-            Some(provider.native_decision_streaming),
+            provider.native_decision_streaming_for_model(model),
             CapabilityProvenance::Declared,
         )
         .map_err(io::Error::other)?;
@@ -215,7 +215,7 @@ pub(super) fn configuration_revision_for_provider(
     model: &str,
     credentials: &CredentialStore,
 ) -> Result<(String, bool), super::model_evidence::ModelEvidenceError> {
-    let values = provider_config_values(provider, credentials);
+    let values = provider_config_values(provider, model, credentials);
     let configured = provider_is_configured(provider, &values);
     let encoded = revision_references(&values);
     let references = encoded
@@ -232,7 +232,7 @@ pub(super) fn existing_provider_configuration_revision(
     model: &str,
     credentials: &CredentialStore,
 ) -> Result<(Option<String>, bool), super::model_evidence::ModelEvidenceError> {
-    let values = provider_config_values(provider, credentials);
+    let values = provider_config_values(provider, model, credentials);
     let configured = provider_is_configured(provider, &values);
     let encoded = revision_references(&values);
     let references = encoded
@@ -265,6 +265,7 @@ fn revision_references(values: &[(&'static str, Option<String>)]) -> Vec<(&'stat
 
 fn provider_config_values(
     provider: ProviderDescriptor,
+    model: &str,
     credentials: &CredentialStore,
 ) -> Vec<(&'static str, Option<String>)> {
     let mut values = vec![
@@ -272,7 +273,9 @@ fn provider_config_values(
         ("endpoint_policy", Some(format!("{:?}", provider.endpoint))),
         (
             "native_decision_streaming",
-            Some(provider.native_decision_streaming.to_string()),
+            provider
+                .native_decision_streaming_for_model(model)
+                .map(|supports_streaming| supports_streaming.to_string()),
         ),
     ];
     values.extend(provider.auth_fields.iter().map(|field| {

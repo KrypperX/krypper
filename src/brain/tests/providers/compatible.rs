@@ -293,6 +293,9 @@ fn cloudflare_chat_profile_uses_compatible_request_and_normalizes_one_action() {
 
 #[test]
 fn groq_chat_profile_uses_compatible_request_and_normalizes_one_action() {
+    let _environment_lock = crate::test_support::lock_environment();
+    let _stream_flag =
+        crate::test_support::RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
     let key = "local-groq-test-key";
     let response = compatible_chat_response(vec![compatible_chat_function_call(
         "read_file",
@@ -306,6 +309,35 @@ fn groq_chat_profile_uses_compatible_request_and_normalizes_one_action() {
             path: PathBuf::from("plan.md")
         }
     );
+}
+
+#[test]
+fn groq_stream_flag_does_not_enable_a_configured_compatible_profile() {
+    let _environment_lock = crate::test_support::lock_environment();
+    let _stream_flag =
+        crate::test_support::RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+    let key = "local-groq-profile-key";
+    let response = compatible_chat_response(vec![compatible_chat_function_call(
+        "complete_task",
+        json!({"result":"profile remains non-streaming"}),
+    )]);
+    let (address, server) = mock_server(vec![ok(response)]);
+    let mut source = OpenAiCompatibleDecisionSource::with_profile_endpoint(
+        "profile-model",
+        key.to_owned(),
+        1,
+        format!("http://{address}/v1/chat/completions"),
+    );
+
+    assert_eq!(
+        source.choose_action("finish", &[]),
+        WorkspaceAction::Complete {
+            result: "profile remains non-streaming".to_owned()
+        }
+    );
+    let request = server.join().expect("join compatible profile mock");
+    assert_eq!(request.len(), 1);
+    assert_eq!(request_body(&request[0])["stream"], false);
 }
 
 #[test]
