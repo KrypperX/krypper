@@ -260,6 +260,7 @@ fn append_locations<F>(
 }
 
 fn sanitize_snippet_line(line: &str, neutralized: &mut usize) -> String {
+    const CLIPPED_SUFFIX: &str = " [line clipped]";
     let line = line.trim_end();
     let lowered = line.to_ascii_lowercase();
     if DIRECTIVE_MARKERS
@@ -271,14 +272,21 @@ fn sanitize_snippet_line(line: &str, neutralized: &mut usize) -> String {
     }
     let mut sanitized = String::new();
     for character in line.chars() {
+        let character = if character.is_control() && character != '\t' {
+            ' '
+        } else {
+            character
+        };
         if sanitized.len() + character.len_utf8() > MAX_SNIPPET_LINE_BYTES {
+            let mut boundary = MAX_SNIPPET_LINE_BYTES - CLIPPED_SUFFIX.len();
+            while !sanitized.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            sanitized.truncate(boundary);
+            sanitized.push_str(CLIPPED_SUFFIX);
             break;
         }
-        if character.is_control() && character != '\t' {
-            sanitized.push(' ');
-        } else {
-            sanitized.push(character);
-        }
+        sanitized.push(character);
     }
     sanitized
 }
@@ -1008,5 +1016,18 @@ mod tests {
             .expect("excerpt line");
         assert!(line.len() <= MAX_SNIPPET_LINE_BYTES);
         assert!(line.starts_with("value "));
+        assert!(line.ends_with(" [line clipped]"));
+    }
+
+    #[test]
+    fn clipped_repository_lines_preserve_utf8_and_exact_budget_lines() {
+        let exact = "é".repeat(MAX_SNIPPET_LINE_BYTES / 2);
+        assert_eq!(sanitize_snippet_line(&exact, &mut 0), exact);
+
+        let clipped = sanitize_snippet_line(&(exact + "é"), &mut 0);
+        let prefix = clipped.strip_suffix(" [line clipped]").unwrap();
+        assert!(clipped.len() <= MAX_SNIPPET_LINE_BYTES);
+        assert!(prefix.chars().all(|character| character == 'é'));
+        assert!(prefix.len() + " [line clipped]".len() + "é".len() > MAX_SNIPPET_LINE_BYTES);
     }
 }

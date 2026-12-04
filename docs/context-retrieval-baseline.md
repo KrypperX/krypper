@@ -67,6 +67,9 @@ only when the selected provider returns them.
 - Repository lines containing one of five known instruction-like markers are replaced with a
   neutralized placeholder and counted. Empty results are rendered explicitly as “no bounded matches
   were available”; the prompt does not invent replacement content.
+- A snippet line clipped to its byte budget ends in `[line clipped]`, within the same budget and
+  at a valid UTF-8 boundary. This describes the excerpt, not the full source line or the
+  collection-level `truncated` flag.
 - At the pinned baseline, exceeding the 4 KiB encoded-snippet budget removed the last candidate and
   set `truncated`, while reaching the four-snippet cap did not set it. The collector now also sets
   it when the snippet cap leaves an unexamined file hit or an unrun selected query. Filling exactly
