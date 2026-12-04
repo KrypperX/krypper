@@ -340,8 +340,7 @@ pub(super) fn live_cursor_from_saved_prefix(
     session: &TaskSession,
     expected_task: Uuid,
     saved_cursor: TaskHistoryCursor,
-) -> Result<crate::streaming::TaskHistoryCursor, &'static str> {
-    const ERROR: &str = "history cursor is invalid or expired for this saved checkpoint; retry without --task-history-after to rebuild";
+) -> Result<crate::streaming::TaskHistoryCursor, CursorErrorCode> {
     let Some(DecodedCursor::HistoryPrefixV2 {
         session_id,
         task_id,
@@ -350,7 +349,7 @@ pub(super) fn live_cursor_from_saved_prefix(
         prefix_digest,
     }) = decode_cursor(value)
     else {
-        return Err(ERROR);
+        return Err(CursorErrorCode::InvalidCursor);
     };
     // Never acknowledge records from the fresh turn created during resume.
     if session.id() != session_id
@@ -360,7 +359,7 @@ pub(super) fn live_cursor_from_saved_prefix(
         || history_prefix_digest(session, task_id, (lifecycle_position, activity_position))
             != Some(prefix_digest)
     {
-        return Err(ERROR);
+        return Err(CursorErrorCode::ExpiredCursor);
     }
     Ok(history_cursor_at_validated_positions(
         session,
@@ -447,7 +446,7 @@ fn update_event_digest(context: &mut Context, event: &StreamEvent) -> Option<()>
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum CursorErrorCode {
+pub(super) enum CursorErrorCode {
     InvalidCursor,
     ExpiredCursor,
 }
@@ -463,16 +462,7 @@ struct CursorErrorRecord {
 
 fn cursor_error(output: &mut dyn Write, json: bool, code: CursorErrorCode) -> io::Result<i32> {
     if json {
-        let record = CursorErrorRecord {
-            version: 1,
-            record_type: "task_history_cursor_error",
-            code,
-            recovery: "read_without_cursor",
-        };
-        serde_json::to_writer(&mut *output, &record).map_err(io::Error::other)?;
-        writeln!(output)?;
-        output.flush()?;
-        return Ok(2);
+        return write_cursor_error_json(output, code);
     }
     let message = match code {
         CursorErrorCode::InvalidCursor => "invalid checkpoint history cursor",
@@ -492,6 +482,22 @@ struct View {
     activity: Vec<Activity>,
     next_cursor: String,
     has_more: bool,
+}
+
+pub(super) fn write_cursor_error_json(
+    output: &mut dyn Write,
+    code: CursorErrorCode,
+) -> io::Result<i32> {
+    let record = CursorErrorRecord {
+        version: 1,
+        record_type: "task_history_cursor_error",
+        code,
+        recovery: "read_without_cursor",
+    };
+    serde_json::to_writer(&mut *output, &record).map_err(io::Error::other)?;
+    writeln!(output)?;
+    output.flush()?;
+    Ok(2)
 }
 
 #[derive(Serialize)]

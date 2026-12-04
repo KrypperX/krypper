@@ -15,6 +15,7 @@ pub(super) struct PreparedTaskSession {
 
 pub(super) enum TaskSessionSetupError {
     Usage(Cow<'static, str>),
+    HistoryCursor(super::super::task_history::CursorErrorCode),
     Io(io::Error),
 }
 
@@ -63,7 +64,7 @@ pub(super) fn prepare_task_session(
                 )
             })
             .transpose()
-            .map_err(|cause| TaskSessionSetupError::Usage(Cow::Borrowed(cause)))?;
+            .map_err(TaskSessionSetupError::HistoryCursor)?;
         Ok(PreparedTaskSession {
             history_start,
             session: prepared.session,
