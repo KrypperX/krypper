@@ -13,7 +13,9 @@ This document describes the in-process metadata slice and the proposed wider fro
 
 ## In-process metadata negotiation
 
-The [frontend module](../src/frontend.rs) accepts an explicit protocol version and lists of required and optional capability names. Version 1 recognizes only `krypper.task-history.v1`, a presentation capability for the existing bounded TaskSession metadata projection. Unknown optional names are ignored; unsupported versions and unknown required names return typed errors. A host must authorize task reads independently before passing a session and task into this API. Neither the selected version nor the capability grants task access, execution or approvals. The [headless fixture](../tests/headless_frontend.rs) checks two mock clients, cursor expiry and unchanged task state. CLI behavior is unchanged; a wire protocol and other commands are not defined here.
+The [frontend module](../src/frontend.rs) accepts an explicit protocol version and lists of required and optional capability names. Version 1 recognizes `krypper.task-history.v1` for bounded TaskSession metadata history and `krypper.task-snapshot.v1` for a compact current view. Unknown optional names are ignored; unsupported versions and unknown required names return typed errors. A host must authorize task reads independently before passing a session and task into this API. Neither the selected version nor the capability grants task access, execution or approvals. The [headless fixture](../tests/headless_frontend.rs) checks two mock clients, cursor expiry and unchanged task state. CLI behavior is unchanged; a wire protocol and other commands are not defined here.
+
+A snapshot contains session ID, task ID, current state, and the cursor at the end of both histories from the same read. After a cursor expires, explicitly reset a current-state view with a fresh snapshot before following newer metadata. Older history is a separate read from the start; the snapshot cursor does not acknowledge skipped records, replay actions, or restore unsaved output.
 
 ## Smallest client spike (proposed)
 

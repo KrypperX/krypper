@@ -123,7 +123,7 @@ pub(crate) fn read_checkpoint_history_page(
     )
 }
 
-/// Bind already-validated checkpoint positions to the current live session.
+/// Bind verified positions from the same task to the current live session.
 pub(crate) fn history_cursor_at_validated_positions(
     session: &TaskSession,
     task_id: Uuid,
