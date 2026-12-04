@@ -4626,15 +4626,32 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
         let id = page["task_id"].as_str().unwrap();
         assert_eq!(expected_id.get_or_insert_with(|| id.to_owned()), id);
         assert_eq!(page["task_state"], "running");
-        for event in page["events"].as_array().unwrap() {
+        let events = page["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .filter(|event| event["history_position"].is_u64())
+                .count()
+                <= 1,
+            "one lifecycle record per requested page"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|event| event["activity_position"].is_u64())
+                .count()
+                <= 1,
+            "one activity record per requested page"
+        );
+        for event in events {
             assert_eq!(event["task_id"], id);
             if let Some(position) = event["history_position"].as_u64() {
-                assert!(position > lifecycle_position);
+                assert_eq!(position, lifecycle_position + 1);
                 lifecycle_position = position;
             } else {
                 activity_kinds.push(event["kind"].as_str().unwrap().to_owned());
                 let position = event["activity_position"].as_u64().unwrap();
-                assert!(position > activity_position);
+                assert_eq!(position, activity_position + 1);
                 activity_position = position;
             }
         }
