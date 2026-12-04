@@ -326,9 +326,28 @@ fn gemini_invalid_call_responses_fail_without_executing_workspace_actions() {
         )
     });
 
+    // A top-level provider failure cannot be overridden by a normal-looking
+    // STOP candidate in the same ordinary response.
+    let rejected_by_provider = [
+        ("promptFeedback", json!({"blockReason":"SAFETY"})),
+        ("error", json!({"message":"private-provider-diagnostic"})),
+    ]
+    .map(|(key, value)| {
+        let response = gemini_response_with_finish_reason(
+            vec![gemini_function_call(
+                "create_file",
+                json!({"path":"must-not-exist.txt","contents":"provider rejected this decision"}),
+            )],
+            "STOP",
+        );
+        let mut body: Value = serde_json::from_str(&response).unwrap();
+        body[key] = value;
+        body.to_string()
+    });
     for response in invalid_responses
         .into_iter()
         .chain(stopped_before_completion)
+        .chain(rejected_by_provider)
     {
         let (address, stop_server, server) = mock_server_recording_until_stopped(ok(response));
         let workspace = TempDir::new();

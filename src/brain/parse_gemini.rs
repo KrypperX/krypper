@@ -1,12 +1,37 @@
 //! Parsing of Gemini generateContent payloads.
 
 use crate::contracts::goal_turn::{DecisionSelection, WorkspaceAction};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::action::*;
 use super::errors::*;
 use super::providers::*;
 use super::tool_set::AdvertisedToolNames;
+
+// A provider-declared failure takes precedence over candidate content in
+// both the ordinary response and each streaming frame.
+pub(crate) fn gemini_response_object(response: &Value) -> Result<&Map<String, Value>, ModelError> {
+    let provider = ModelProvider::Gemini;
+    let object = response
+        .as_object()
+        .ok_or(ModelError::ProviderInvalidToolCall(
+            provider,
+            "Gemini response is not an object",
+        ))?;
+    if object.contains_key("error") {
+        return Err(ModelError::ProviderInvalidToolCall(
+            provider,
+            "provider reported a Gemini response error",
+        ));
+    }
+    if response.pointer("/promptFeedback/blockReason").is_some() {
+        return Err(ModelError::ProviderInvalidToolCall(
+            provider,
+            "provider blocked the Gemini prompt",
+        ));
+    }
+    Ok(object)
+}
 
 #[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_gemini_response(
@@ -24,9 +49,13 @@ pub(crate) fn parse_gemini_response_with_metadata(
     let provider = ModelProvider::Gemini;
     let response: Value =
         serde_json::from_slice(response).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
-    let candidates = response.get("candidates").and_then(Value::as_array).ok_or(
-        ModelError::ProviderInvalidToolCall(provider, "missing response candidates"),
-    )?;
+    let candidates = gemini_response_object(&response)?
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or(ModelError::ProviderInvalidToolCall(
+            provider,
+            "missing response candidates",
+        ))?;
     let mut calls = Vec::new();
     for candidate in candidates {
         if let Some(finish_reason) = candidate.get("finishReason") {
