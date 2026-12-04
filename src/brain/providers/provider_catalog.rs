@@ -80,6 +80,18 @@ pub(crate) struct ProviderDescriptor {
 }
 
 impl ProviderDescriptor {
+    pub(crate) fn native_decision_streaming_for_model(self, model: &str) -> Option<bool> {
+        if !self.native_decision_streaming {
+            return Some(false);
+        }
+        match self.provider {
+            ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Groq) => {
+                (model == "openai/gpt-oss-120b").then_some(true)
+            }
+            _ => Some(true),
+        }
+    }
+
     pub(crate) fn auth_field(self, role: AuthFieldRole) -> Option<&'static ProviderAuthField> {
         self.auth_fields.iter().find(|field| field.role == role)
     }
@@ -376,7 +388,7 @@ const BUILT_IN_PROVIDERS: &[ProviderDescriptor] = &[
         label: "Groq",
         setup_label: "Groq",
         protocol: DecisionProtocol::CompatibleChat,
-        native_decision_streaming: false,
+        native_decision_streaming: true,
         adapter_id: AdapterId::OPENAI_COMPATIBLE,
         endpoint: ProviderEndpoint::Fixed("https://api.groq.com/openai/v1/chat/completions"),
         auth_fields: GROQ_KEY,

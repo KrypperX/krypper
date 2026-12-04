@@ -7,10 +7,13 @@ it does not make live requests or establish account/model interoperability.
 ## Krypper status at the time of evaluation
 
 Krypper currently declares native decision streaming for OpenAI Responses, xAI
-Responses, Anthropic Messages, and Ollama. Gemini and the seven built-in
-OpenAI-compatible chat-completions selectors declare it unsupported. Gemini
-uses the `:generateContent` endpoint; the chat-completions adapters send
-`stream: false`. No local streamed-action fixtures cover these adapters. See
+Responses, Anthropic Messages, Ollama, Gemini, and the built-in Groq route for
+`openai/gpt-oss-120b`.
+The other six built-in OpenAI-compatible chat-completions selectors declare it
+unsupported. Gemini uses the `:generateContent` endpoint; other compatible
+chat adapters default to `stream: false`. Groq streaming is opt-in and limited
+to the fixture-validated model; local streamed-action fixtures do not verify
+hosted interoperability. See
 [`DEVELOPMENT.md`](../DEVELOPMENT.md#structured-streaming-foundation), the
 [provider descriptors](../src/brain/providers/provider_catalog.rs), and the
 [compatible request builder](../src/brain/providers/compatible.rs). Ollama is
@@ -89,13 +92,25 @@ local tool-use guide includes a streamed tool-use loop. The API supports only
 `n = 1`; models and tool features remain model-specific. Chunks may carry
 content and tool-call deltas.
 
-**Assessment.** Supportable on the fixed Groq Chat Completions endpoint.
-Assemble tool calls by index, preserve IDs/name and argument fragments, and
-validate only after `finish_reason: "tool_calls"` and clean stream completion.
-Treat mid-stream errors as failures. Unverified in Krypper.
+**Assessment.** Krypper implements an opt-in stream path for the built-in
+fixed Groq Chat Completions endpoint using `KRYPPER_GROQ_STREAM=1` or `true`
+when the selected model is `openai/gpt-oss-120b`.
+It assembles one call at index zero, preserves an optional validated ID and
+name/argument fragments, treats null optional call metadata and standard usage
+as absent, and rejects any supplied delta role other than `assistant`.
+It validates only after
+`finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It accepts usage-only
+metadata and nested `x_groq.usage` even when standard `usage` is null, rejects
+non-null `x_groq.error`, and does not request `stream_options`. Other Groq
+models, configured profiles, and custom compatible endpoints stay non-streaming.
+Mid-stream errors, late choices, truncation, and missing terminal markers
+fail without a second request or workspace action. Local fixtures verify the
+request, parser, failure mapping, and workspace action boundary; they do not
+prove live compatibility for any particular Groq model or account.
 
 **Sources:** [Chat API reference](https://console.groq.com/docs/api-reference),
-[streaming tool use](https://console.groq.com/docs/tool-use/local-tool-calling).
+[streaming tool use](https://console.groq.com/docs/tool-use/local-tool-calling),
+[Groq streaming chunk schema](https://github.com/groq/groq-python/blob/main/src/groq/types/chat/chat_completion_chunk.py).
 
 ### `openrouter`
 

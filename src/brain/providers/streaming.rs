@@ -1,10 +1,12 @@
 mod anthropic;
+mod compatible;
 mod gemini;
 mod responses;
 
 use crate::contracts::sse::SseFrame;
 
 pub(crate) use anthropic::{AnthropicAssemblyError, AnthropicFinalActions};
+pub(super) use compatible::CompatibleStream;
 pub(super) use gemini::GeminiStream;
 pub use responses::{
     ArgumentsError, ResponsesArguments, ResponsesCallBatch, ResponsesFinalActions,

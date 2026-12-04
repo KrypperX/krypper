@@ -888,8 +888,603 @@ fn responses_stream_rejects_text_event_with_a_tool_delta_payload() {
     server.join().expect("server completed");
 }
 
+#[test]
+fn groq_opt_in_streaming_builds_one_validated_tool_action_and_propagates_usage() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+    let frames = [
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_groq_1","type":"function","function":{"name":"complete_","arguments":"{\"result\":\"done"}}]},"finish_reason":null}],"usage":null}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"task","arguments":"\"}"}}]},"finish_reason":null}]}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":17,"total_tokens":140}}),
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    let split_at = frames[0].len() / 2;
+    let mut chunks = vec![": keepalive\n\n".to_owned()];
+    chunks.push(frames[0][..split_at].to_owned());
+    chunks.push(frames[0][split_at..].to_owned());
+    chunks.extend(frames.iter().skip(1).cloned());
+    let chunks = chunks.iter().map(String::as_str).collect::<Vec<_>>();
+    let (endpoint, server) = serve_local_sse_chunks(&chunks, true);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+
+    let selection = source.choose_action_with_metadata("complete this task", &[], None, None);
+    let request = server.join().expect("Groq SSE request");
+    let header_end = request
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .expect("request header terminator");
+    let headers = String::from_utf8_lossy(&request[..header_end]);
+    let authorization = headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim().to_owned())
+    });
+    let body: serde_json::Value =
+        serde_json::from_slice(&request[header_end + 4..]).expect("decode Groq request body");
+
+    assert_eq!(
+        selection.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(authorization.as_deref(), Some("Bearer local-groq-test-key"));
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["n"], 1);
+    assert!(body.get("stream_options").is_none());
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("call_groq_1")
+    );
+    assert_eq!(
+        source.take_token_usage(),
+        Some(super::ModelTokenUsage {
+            prompt_tokens: Some(123),
+            completion_tokens: Some(17),
+            total_tokens: Some(140),
+        })
+    );
+}
+
+#[test]
+fn groq_stream_preserves_x_groq_usage_on_the_terminal_choice_chunk() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let chunks = [
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_groq_usage","type":"function","function":{"name":"complete_task","arguments":"{\"result\":\"done\"}"}}]},"finish_reason":null}]}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
+                "x_groq":{"usage":{"prompt_tokens":321,"completion_tokens":29,"total_tokens":350}}
+            }),
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    let chunk_refs = chunks.iter().map(String::as_str).collect::<Vec<_>>();
+    let (endpoint, server) = serve_local_sse_chunks(&chunk_refs, false);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+
+    assert_eq!(
+        source.choose_action("complete this task", &[]),
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    let _request = server.join().expect("Groq x_groq usage request");
+    assert_eq!(
+        source.take_token_usage(),
+        Some(super::ModelTokenUsage {
+            prompt_tokens: Some(321),
+            completion_tokens: Some(29),
+            total_tokens: Some(350),
+        })
+    );
+}
+
+#[test]
+fn groq_stream_rejects_a_tool_delta_after_the_terminal_finish_reason() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::contracts::goal_turn::DecisionFailureCode;
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let frames = [
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_late","type":"function","function":{"name":"complete_task","arguments":"{\"result\":\"done\"}"}}]},"finish_reason":null}]}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" "}}]},"finish_reason":null}]}),
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    let chunks = frames.iter().map(String::as_str).collect::<Vec<_>>();
+    let (endpoint, server) = serve_local_sse_chunks(&chunks, false);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+
+    let action = source.choose_action("complete this task", &[]);
+    let _request = server.join().expect("Groq SSE request");
+
+    assert_eq!(
+        action,
+        WorkspaceAction::Unsupported {
+            action: format!(
+                "decision_failure:{}",
+                DecisionFailureCode::InvalidModelOutput.as_code()
+            )
+        }
+    );
+}
+
+#[test]
+fn groq_stream_allows_missing_optional_id_and_usage() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{\\\"result\\\":\\\"done\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (endpoint, server) = serve_local_sse(body);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+
+    let action = source.choose_action("complete this task", &[]);
+    let _request = server.join().expect("Groq SSE request");
+
+    assert_eq!(
+        action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(source.take_token_usage(), None);
+}
+
+#[test]
+fn groq_stream_pre_cancel_sends_no_http_request() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local no-request listener");
+    listener
+        .set_nonblocking(true)
+        .expect("set nonblocking listener");
+    let endpoint = format!(
+        "http://{}/",
+        listener.local_addr().expect("listener address")
+    );
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+    let cancellation = AtomicBool::new(true);
+
+    let action = source.choose_action_with_cancellation(
+        "complete this task",
+        &[],
+        None,
+        Some(&cancellation),
+    );
+
+    assert_eq!(action, WorkspaceAction::Cancel);
+    assert!(matches!(
+        listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+}
+
+#[test]
+fn groq_stream_cancellation_after_a_complete_looking_call_returns_cancel() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let prefix = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+    );
+    let fixture = serve_partial_sse(prefix, "data: [DONE]\n\n");
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = fixture.endpoint.clone();
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancellation);
+    let worker = std::thread::spawn(move || {
+        source.choose_action_with_cancellation("complete this task", &[], None, Some(&signal))
+    });
+    fixture
+        .request_received
+        .recv_timeout(Duration::from_secs(3))
+        .expect("one request received");
+    fixture
+        .prefix_written
+        .recv_timeout(Duration::from_secs(3))
+        .expect("complete-looking call prefix written");
+
+    cancellation.store(true, Ordering::SeqCst);
+    assert_eq!(
+        worker.join().expect("join cancelled Groq decision"),
+        WorkspaceAction::Cancel
+    );
+    fixture
+        .release_suffix
+        .send(())
+        .expect("release test server");
+    let request = fixture.server.join().expect("join partial SSE server");
+    assert!(String::from_utf8_lossy(&request).starts_with("POST "));
+}
+
+#[test]
+fn groq_stream_flag_is_opt_in_and_does_not_enable_other_compatible_providers() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _original_stream_flag = RestoreEnvironmentVariable::remove("KRYPPER_GROQ_STREAM");
+    let response = serde_json::json!({
+        "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{
+            "type":"function",
+            "function":{"name":"complete_task","arguments":"{\"result\":\"done\"}"}
+        }]}}]
+    })
+    .to_string();
+
+    let (endpoint, server) = serve_local_sse(&response);
+    let mut groq = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    groq.core.endpoint = endpoint;
+    assert_eq!(
+        groq.choose_action("complete this task", &[]),
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    let groq_request = server.join().expect("Groq non-streaming request");
+    assert_request_stream_false(&groq_request);
+
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+    let (endpoint, server) = serve_local_sse(&response);
+    let mut mistral = super::OpenAiCompatibleDecisionSource::new(
+        "mistral-large-latest",
+        OpenAiCompatibleCredentials::Mistral {
+            api_key: "local-mistral-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Mistral source");
+    mistral.core.endpoint = endpoint;
+    assert_eq!(
+        mistral.choose_action("complete this task", &[]),
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    let mistral_request = server.join().expect("Mistral non-streaming request");
+    assert_request_stream_false(&mistral_request);
+}
+
+#[test]
+fn groq_stream_flag_falls_back_to_non_streaming_for_unverified_models() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let response = serde_json::json!({
+        "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{
+            "type":"function",
+            "function":{"name":"complete_task","arguments":"{\"result\":\"non-streaming fallback\"}"}
+        }]}}]
+    })
+    .to_string();
+    let (endpoint, server) = serve_local_sse(&response);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "another-groq-model",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build Groq source for an unverified model");
+    source.core.endpoint = endpoint;
+
+    assert_eq!(
+        source.choose_action("complete this task", &[]),
+        WorkspaceAction::Complete {
+            result: "non-streaming fallback".to_owned()
+        }
+    );
+    let request = server.join().expect("Groq non-streaming fallback request");
+    assert_request_stream_false(&request);
+}
+
+#[test]
+fn groq_stream_http_status_and_truncated_transport_keep_stable_failure_codes() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let (endpoint, server) = serve_local_response(429, "quota", 5);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+    let action = source.choose_action("complete this task", &[]);
+    let _request = server.join().expect("Groq HTTP status request");
+    assert_eq!(
+        action,
+        WorkspaceAction::Unsupported {
+            action: "decision_failure:provider_rate_limited:429".to_owned()
+        }
+    );
+
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (endpoint, server) = serve_local_response(200, body, body.len() + 16);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+    let action = source.choose_action("complete this task", &[]);
+    let _request = server.join().expect("Groq truncated stream request");
+    assert_eq!(
+        action,
+        WorkspaceAction::Unsupported {
+            action: "decision_failure:provider_unavailable".to_owned()
+        }
+    );
+}
+
+fn assert_request_stream_false(request: &[u8]) {
+    let header_end = request
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .expect("request header terminator");
+    let body: serde_json::Value =
+        serde_json::from_slice(&request[header_end + 4..]).expect("decode provider request");
+    assert_eq!(body["stream"], false);
+}
+
 fn serve_local_sse(body: &str) -> (String, std::thread::JoinHandle<Vec<u8>>) {
     serve_local_sse_chunks(&[body], false)
+}
+
+fn serve_local_response(
+    status: u16,
+    body: &str,
+    declared_length: usize,
+) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local response server");
+    let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
+    let body = body.to_owned();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept request");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set request read timeout");
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let count = socket.read(&mut chunk).expect("read request");
+            assert_ne!(count, 0, "client closed before completing its request");
+            request.extend_from_slice(&chunk[..count]);
+            let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .expect("request content length");
+            if request.len() >= header_end + 4 + content_length {
+                break;
+            }
+        }
+        let reason = match status {
+            200 => "OK",
+            429 => "Too Many Requests",
+            _ => "Failure",
+        };
+        let response_headers = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: text/event-stream\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n"
+        );
+        socket
+            .write_all(response_headers.as_bytes())
+            .expect("write local response headers");
+        socket
+            .write_all(body.as_bytes())
+            .expect("write local response body");
+        request
+    });
+    (endpoint, server)
+}
+
+struct PartialSseServer {
+    endpoint: String,
+    request_received: std::sync::mpsc::Receiver<()>,
+    prefix_written: std::sync::mpsc::Receiver<()>,
+    release_suffix: std::sync::mpsc::Sender<()>,
+    server: std::thread::JoinHandle<Vec<u8>>,
+}
+
+fn serve_partial_sse(prefix: &'static str, suffix: &'static str) -> PartialSseServer {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind partial SSE server");
+    let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
+    let (request_received_tx, request_received) = mpsc::sync_channel(0);
+    let (prefix_written_tx, prefix_written) = mpsc::sync_channel(0);
+    let (release_suffix, release_suffix_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept request");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set request read timeout");
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let count = socket.read(&mut chunk).expect("read request");
+            assert_ne!(count, 0, "client closed before completing its request");
+            request.extend_from_slice(&chunk[..count]);
+            let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .expect("request content length");
+            if request.len() >= header_end + 4 + content_length {
+                break;
+            }
+        }
+        request_received_tx
+            .send(())
+            .expect("notify request received");
+        let body_length = prefix.len() + suffix.len();
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {body_length}\r\nConnection: close\r\n\r\n"
+        );
+        socket
+            .write_all(headers.as_bytes())
+            .expect("send partial SSE headers");
+        socket
+            .write_all(prefix.as_bytes())
+            .expect("send SSE prefix");
+        socket.flush().expect("flush SSE prefix");
+        prefix_written_tx.send(()).expect("notify prefix written");
+        if release_suffix_rx.recv().is_ok() {
+            let _ = socket.write_all(suffix.as_bytes());
+        }
+        request
+    });
+    PartialSseServer {
+        endpoint,
+        request_received,
+        prefix_written,
+        release_suffix,
+        server,
+    }
 }
 
 fn serve_local_sse_chunks(
@@ -1912,7 +2507,7 @@ fn provider_capability_registry_covers_every_cli_provider() {
                     | DecisionProtocol::GeminiGenerateContent
                     | DecisionProtocol::Responses
                     | DecisionProtocol::AnthropicMessages
-            ),
+            ) || descriptor.selector == "groq",
             "{} protocol feature",
             descriptor.selector
         );

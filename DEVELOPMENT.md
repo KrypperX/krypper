@@ -407,7 +407,8 @@ The two streaming opt-ins serve different purposes:
 | Built-in Anthropic Messages | SSE: `KRYPPER_ANTHROPIC_STREAM=1` | Yes |
 | Built-in local Ollama | NDJSON: `KRYPPER_OLLAMA_STREAM=1` | No |
 | Built-in Gemini GenerateContent | SSE: `KRYPPER_GEMINI_STREAM=1` | No |
-| OpenAI-compatible chat completions (listed below) | No | No |
+| Built-in Groq Chat Completions (`openai/gpt-oss-120b`) | SSE: `KRYPPER_GROQ_STREAM=1` | No |
+| Other built-in OpenAI-compatible chat completions | No | No |
 | Configured profile endpoints | No | No |
 
 The environment variables opt ordinary action decisions into streamed action
@@ -430,7 +431,7 @@ request.
 #### Non-streaming paths: Gemini and compatible chat
 
 The table below describes the ordinary non-streaming path for each selection.
-Only the built-in Gemini route has a separate opt-in here; configured profiles
+The built-in Gemini and Groq routes have separate opt-ins; configured profiles
 remain non-streaming. A flag for a different adapter does not switch a route.
 
 | Selector | Current request and offline evidence |
@@ -438,7 +439,7 @@ remain non-streaming. A flag for a different adapter does not switch a route.
 | `gemini` | `generateContent`; fixture checks the native schema, one candidate and one validated tool call. |
 | `cloudflare` | Compatible chat with `stream: false`; fixture checks direct authentication and one action. |
 | `cloudflare-ai-gateway` | Same compatible chat body; fixture checks the separate gateway header. |
-| `groq` | Compatible chat with `stream: false`; fixture checks one validated action. |
+| `groq` | Compatible chat defaults to `stream: false`; `KRYPPER_GROQ_STREAM=1` enables SSE only for the built-in fixed route with `openai/gpt-oss-120b`. Other models remain non-streaming. Fixtures check one complete indexed call, terminal handling, usage propagation, and no workspace effect on incomplete streams. |
 | `openrouter` | Compatible chat with `stream: false`; fixture checks that provider fallback is disabled in the request. |
 | `deepseek`, `zai` | Compatible chat with `stream: false` and automatic tool choice; fixtures check accepted tool argument representations. |
 | `mistral` | Compatible chat with `stream: false` and automatic tool choice; fixture checks one supported action. |
@@ -449,10 +450,18 @@ part and termination handling. The [Chat Completions streaming reference](https:
 defines indexed deltas and finish reasons, not the completed
 `message.tool_calls` shape that Krypper reads today. That reference is a
 protocol baseline, not proof that every compatible endpoint implements it
-identically. Keep compatible-chat requests non-streaming until a provider-specific
-fixture proves a complete single call, correct terminal handling and
-non-execution on truncation. A future implementation must reuse the existing
-provider validation and must not retry a partial response as a new action.
+identically. The Groq adapter is the provider-specific exception: it opts in
+only for the built-in route with `openai/gpt-oss-120b`, assembles one call at
+index zero, and runs the completed response through the existing compatible action validator after
+`finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It ignores content
+deltas, requires any supplied delta role to be `assistant`, rejects later
+choice chunks and partial streams, and does not retry or fall back after
+streaming starts. It rejects non-null `x_groq.error` metadata, treats null
+optional tool-call metadata and usage as absent, and captures `x_groq.usage`
+even when attached to a choice chunk. Other compatible selectors remain
+non-streaming. Local Groq
+fixtures establish the request and parser contract, not live compatibility for
+each Groq model.
 The Gemini opt-in uses `streamGenerateContent?alt=sse` with the existing
 request/validation path. It accepts one complete structured function call only
 after a normal candidate finish; it does not stream argument fragments or CLI
@@ -462,7 +471,9 @@ uncertainties are documented in the
 [provider streaming evaluation](docs/provider-streaming-evaluation.md).
 
 Offline local-HTTP integration fixtures exercise successful completion,
-truncated streams, and malformed events. Equivalent successful tool calls
+truncated streams, and malformed events. Groq fixtures also verify the
+compatible action boundary and that a complete-looking call before a missing
+terminal marker cannot change the workspace. Equivalent successful tool calls
 are checked against the non-streaming action parsers for OpenAI, xAI, and
 Anthropic. Ollama local-HTTP fixtures also compare the streamed action path to
 its existing parser and reject incomplete streams. CLI turn fixtures verify
@@ -479,8 +490,9 @@ assume that a failed write is atomic. The presentation-stream foundation does
 not provide replay, resumption, transport reconnection, or automatic
 cancellation.
 
-Separately, task cancellation is passed to the opt-in native Responses and
-Anthropic decision-stream paths. For requests with a task cancellation signal,
+Separately, task cancellation is passed to the opt-in native Responses,
+Anthropic, and Groq decision-stream paths. For requests with a task
+cancellation signal,
 hosted SSE transport uses `ureq`'s one-second per-read timeout and retries only
 that timeout while the task remains active. This lets the reader recheck
 cancellation during an idle response body without turning an ordinary idle
