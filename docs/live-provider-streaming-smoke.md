@@ -28,7 +28,7 @@ empty workspace and the bounded Ask permission mode:
 
 ```bash
 (
-  set -eu
+  set -euo pipefail
   : "${PROVIDER:?Choose openai, xai, or anthropic}"
   : "${MODEL:?Choose an enabled function-calling model}"
   case "$PROVIDER" in
@@ -46,7 +46,17 @@ empty workspace and the bounded Ask permission mode:
     --goal 'Without reading or modifying files, call complete_task with the result smoke-ok.' \
     --json --task-outcome-events --stream-text-jsonl \
     </dev/null >"$smoke_root/events.jsonl"
-  grep '"type":"task_outcome"' "$smoke_root/events.jsonl"
+  outcome=$(grep -F '"type":"task_outcome"' "$smoke_root/events.jsonl" | tail -n 1)
+  case "$outcome" in
+    *'"outcome":"succeeded"'*) printf '%s\n' "decision_smoke=passed" ;;
+    *) printf '%s\n' "decision_smoke=failed" >&2; exit 1 ;;
+  esac
+  if grep -Fq '"type":"text_delta"' "$smoke_root/events.jsonl"; then
+    printf '%s\n' "text_preview=observed"
+  else
+    printf '%s\n' "text_preview=not-observed"
+  fi
+  printf '%s\n' "$outcome"
 )
 ```
 
