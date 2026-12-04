@@ -116,14 +116,25 @@ pub(crate) fn read_checkpoint_history_page(
     read_task_history_page(
         session,
         task_id,
-        Some(TaskHistoryCursor {
-            epoch: session.history_epoch(),
-            task_id,
-            lifecycle_position: positions.0,
-            activity_position: positions.1,
-        }),
+        Some(history_cursor_at_validated_positions(
+            session, task_id, positions,
+        )),
         limit_per_log,
     )
+}
+
+/// Bind already-validated checkpoint positions to the current live session.
+pub(crate) fn history_cursor_at_validated_positions(
+    session: &TaskSession,
+    task_id: Uuid,
+    positions: (u64, u64),
+) -> TaskHistoryCursor {
+    TaskHistoryCursor {
+        epoch: session.history_epoch(),
+        task_id,
+        lifecycle_position: positions.0,
+        activity_position: positions.1,
+    }
 }
 
 fn read_from_cursor(

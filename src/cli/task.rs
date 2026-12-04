@@ -187,6 +187,7 @@ where
                 json,
                 task_outcome_events,
                 task_history_events,
+                task_history_after,
                 model_usage_jsonl,
                 observation_context_budget_bytes,
                 verified,
@@ -224,7 +225,13 @@ where
         task_id,
         turn_id,
         goal,
-    } = match prepare_task_session(goal, workspace.as_deref(), resume.as_deref()) {
+        history_start,
+    } = match prepare_task_session(
+        goal,
+        workspace.as_deref(),
+        resume.as_deref(),
+        task_history_after.as_deref(),
+    ) {
         Ok(prepared) => prepared,
         Err(TaskSessionSetupError::Usage(message)) => {
             return usage_error(error, Some("task"), &message);
@@ -421,6 +428,7 @@ where
             stream_text_jsonl,
             task_outcome_events,
             task_history_events,
+            history_start,
             model_usage_jsonl,
         },
         TaskTurnSources {

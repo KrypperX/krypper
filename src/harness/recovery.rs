@@ -11,6 +11,7 @@ pub(crate) struct PreparedResume {
     pub(crate) task_id: Uuid,
     pub(crate) turn_id: Uuid,
     pub(crate) goal: String,
+    pub(crate) saved_history_positions: (u64, u64),
 }
 
 /// A checkpoint could not be prepared for the next task turn.
@@ -85,12 +86,19 @@ pub(crate) fn prepare_resumed_session(
     if tasks.len() != 1 {
         return Err(ResumeError::TaskCount(tasks.len()));
     }
-    let (task_id, goal) = {
+    let (task_id, goal, saved_history_positions) = {
         let task = &tasks[0];
         if task.state() != TaskState::Running {
             return Err(ResumeError::TaskNotRunning(task.state()));
         }
-        (task.id(), task.description().to_owned())
+        (
+            task.id(),
+            task.description().to_owned(),
+            (
+                task.history().last().map_or(0, |r| r.sequence()),
+                task.activity_history().last().map_or(0, |r| r.sequence()),
+            ),
+        )
     };
 
     let turn_id = {
@@ -114,6 +122,7 @@ pub(crate) fn prepare_resumed_session(
         task_id,
         turn_id,
         goal,
+        saved_history_positions,
     })
 }
 

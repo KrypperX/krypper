@@ -4552,3 +4552,102 @@ fn task_history_event_flag_requires_json_and_rejects_duplicates() {
         assert!(stdout(&output).is_empty());
     }
 }
+
+#[test]
+fn task_history_resume_starts_after_a_verified_saved_prefix() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("saved.json");
+    let path = checkpoint.to_str().unwrap();
+    let paused = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--goal",
+            "saved prefix",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            path,
+        ],
+        b"create first.txt original\ncontinue\n",
+    );
+    assert!(paused.status.success(), "{}", stderr(&paused));
+    let history = run(
+        Some(&workspace),
+        &["task-history", path, "--format", "events"],
+    );
+    assert!(history.status.success(), "{}", stderr(&history));
+    let page: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let positions = |field: &str| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event[field].as_u64())
+            .max()
+            .unwrap()
+    };
+    let expected_lifecycle = positions("history_position");
+    let expected_activity = positions("activity_position");
+    let args = [
+        "task",
+        "--json",
+        "--task-history-events",
+        "--no-config",
+        "--resume",
+        path,
+        "--max-actions",
+        "3",
+        "--task-history-after",
+    ];
+    for index in [17, 80] {
+        let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+        invalid[index] ^= 1;
+        let invalid = URL_SAFE_NO_PAD.encode(invalid);
+        let denied = run_with_input_allowing_early_close(
+            &workspace,
+            &[args.as_slice(), &[&invalid]].concat(),
+            b"create denied.txt unexpected\ncomplete done\n",
+        );
+        assert!(!denied.status.success());
+        assert!(stderr(&denied).contains("invalid or expired"));
+        assert!(denied.stdout.is_empty());
+        assert!(!workspace.join("denied.txt").exists());
+    }
+    fs::write(workspace.join("first.txt"), "unchanged on resume").unwrap();
+    let resumed = run_with_input(
+        &workspace,
+        &[args.as_slice(), &[cursor]].concat(),
+        b"create second.txt new\ncomplete done\n",
+    );
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    let events: Vec<serde_json::Value> = stdout(&resumed)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .find_map(|event| event["history_position"].as_u64()),
+        Some(expected_lifecycle + 1)
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "task_activity_recorded")
+            .find_map(|event| event["activity_position"].as_u64()),
+        Some(expected_activity + 1)
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("first.txt")).unwrap(),
+        "unchanged on resume"
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("second.txt")).unwrap(),
+        "new"
+    );
+}
