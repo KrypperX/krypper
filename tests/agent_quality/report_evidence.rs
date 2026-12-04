@@ -110,3 +110,69 @@ fn independent_readback_distinguishes_current_and_stale_report_facts() {
         assert!(!format!("{:?}", task.activity_history()).contains("private-source-note"));
     }
 }
+
+#[test]
+fn partial_report_evidence_stays_unknown_despite_completed_turn() {
+    let root = TempRoot::new("partial-inventory-report").unwrap();
+    let source = root.path().join("north.txt");
+    fs::write(&source, "3\n").unwrap();
+
+    let goal = "Write a report from both input files";
+    let mut session = TaskSession::new_in_workspace(root.path()).unwrap();
+    let task = session.create_task(goal);
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+    let mut decisions = |_: &str, observations: &[WorkspaceObservation]| match observations {
+        [] => WorkspaceAction::ReadFile {
+            path: "north.txt".into(),
+        },
+        [WorkspaceObservation::FileRead { .. }] => WorkspaceAction::Complete {
+            result: "Report ready".into(),
+        },
+        _ => panic!("the fixture only reads one input before claiming completion"),
+    };
+    let result =
+        run_goal_turn_with_budget(&mut session, task_id, turn_id, goal, 2, &mut decisions).unwrap();
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Completed);
+    assert_eq!(fs::read_to_string(source).unwrap(), "3\n");
+    assert!(!root.path().join("report.txt").exists());
+
+    let verification = reconcile_task_state_with_checks(
+        &mut session,
+        task_id,
+        result.stop_reason(),
+        &[
+            RequiredCompletionCheck {
+                id: "source_preserved".into(),
+                description: "Existing source is unchanged".into(),
+            },
+            RequiredCompletionCheck {
+                id: "report_total".into(),
+                description: "Both facts are available and the report matches their total".into(),
+            },
+        ],
+        &[CompletionCheckEvidence {
+            check_id: "source_preserved".into(),
+            status: CompletionCheckEvidenceStatus::Passed,
+            source: CompletionEvidenceSource::DeterministicLocalCheck,
+            summary: "Read back the original source".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(verification.status, CompletionVerificationStatus::Unknown);
+    assert_eq!(
+        verification.checks[0].status,
+        CompletionVerificationStatus::Passed
+    );
+    assert_eq!(
+        verification.checks[1].status,
+        CompletionVerificationStatus::Unknown
+    );
+    assert_eq!(
+        session.get_task(task_id).unwrap().state(),
+        TaskState::Failed
+    );
+}
