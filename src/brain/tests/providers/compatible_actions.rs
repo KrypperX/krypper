@@ -338,14 +338,18 @@ fn compatible_chat_unsuccessful_terminal_responses_never_dispatch_valid_looking_
         (OpenAiCompatibleProvider::Groq, false),
         (OpenAiCompatibleProvider::DeepSeek, true),
     ] {
-        for reason in ["length", "content_filter"] {
+        for (reason, provider_error) in [
+            ("length", false),
+            ("content_filter", false),
+            ("tool_calls", true),
+        ] {
             let arguments = json!({"path":"must-not-exist.txt","contents":"blocked"});
             let wire_arguments = if object_arguments {
                 arguments
             } else {
                 Value::String(arguments.to_string())
             };
-            let response = json!({
+            let mut response = json!({
                 "choices":[{
                     "finish_reason":reason,
                     "message":{"role":"assistant","tool_calls":[{
@@ -355,6 +359,9 @@ fn compatible_chat_unsuccessful_terminal_responses_never_dispatch_valid_looking_
                     }]}
                 }]
             });
+            if provider_error {
+                response["error"] = json!({"message":"private-provider-error"});
+            }
             let (address, stop_server, server) =
                 mock_server_recording_until_stopped(ok(response.to_string()));
             let workspace = TempDir::new();
@@ -389,6 +396,7 @@ fn compatible_chat_unsuccessful_terminal_responses_never_dispatch_valid_looking_
             assert!(!workspace.path().join("must-not-exist.txt").exists());
             assert_eq!(requests.len(), 1, "{provider:?}: {reason}");
             assert_eq!(request_body(&requests[0])["stream"], false);
+            assert!(!format!("{result:?}").contains("private-provider-error"));
         }
     }
 }

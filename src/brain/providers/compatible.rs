@@ -442,6 +442,14 @@ fn parse_compatible_chat_response_for_with_metadata(
 ) -> Result<DecisionSelection, ModelError> {
     let response: Value =
         serde_json::from_slice(response).map_err(|_| compatible_invalid_json(provider))?;
+    // An explicit provider error is terminal even if the envelope also
+    // carries a complete-looking choice. Do not expose the vendor message.
+    if response.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(compatible_invalid_tool_call(
+            provider,
+            "provider reported a chat completion error",
+        ));
+    }
     let choices = response
         .get("choices")
         .and_then(Value::as_array)
