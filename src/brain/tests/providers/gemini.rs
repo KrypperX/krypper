@@ -11,9 +11,13 @@ pub(super) fn gemini_function_call(name: &str, arguments: Value) -> Value {
 }
 
 pub(super) fn gemini_response(parts: Vec<Value>) -> String {
+    gemini_response_with_finish_reason(parts, "STOP")
+}
+
+fn gemini_response_with_finish_reason(parts: Vec<Value>, finish_reason: &str) -> String {
     json!({
         "candidates":[{
-            "finishReason":"STOP",
+            "finishReason":finish_reason,
             "content":{"role":"model","parts":parts}
         }]
     })
@@ -309,15 +313,30 @@ fn gemini_invalid_call_responses_fail_without_executing_workspace_actions() {
         )]),
     ];
 
-    for response in invalid_responses {
-        let (address, server) = mock_server(vec![ok(response)]);
+    // A complete-looking function call in a non-successful response must not
+    // reach dispatch. Exercise the Gemini adapter and Harness, not just parsing.
+    let stopped_before_completion = ["MAX_TOKENS", "SAFETY"].map(|finish_reason| {
+        gemini_response_with_finish_reason(
+            vec![gemini_function_call(
+                "create_file",
+                json!({"path":"must-not-exist.txt","contents":"not a complete decision"}),
+            )],
+            finish_reason,
+        )
+    });
+
+    for response in invalid_responses
+        .into_iter()
+        .chain(stopped_before_completion)
+    {
+        let (address, stop_server, server) = mock_server_recording_until_stopped(ok(response));
         let workspace = TempDir::new();
         let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
             let (mut session, task_id, turn_id) = running_turn();
             let mut source = GeminiDecisionSource::with_endpoint(
                 "test-model",
                 "local-gemini-key",
-                1,
+                2,
                 format!("http://{address}/v1beta/models/test-model:generateContent"),
             );
             let result = run_goal_turn_with_budget(
@@ -325,17 +344,21 @@ fn gemini_invalid_call_responses_fail_without_executing_workspace_actions() {
                 task_id,
                 turn_id,
                 "Reject an invalid function call response",
-                1,
+                2,
                 &mut source,
             );
             (result, session, task_id, turn_id)
         });
+        stop_server
+            .send(())
+            .expect("stop Gemini request recording server");
+        let requests = server.join().expect("join Gemini mock server");
         let result = result.expect("invalid call failure is recorded in the turn");
 
         assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
         assert_failed_turn(&result, &session, task_id, turn_id);
         assert!(!workspace.path().join("must-not-exist.txt").exists());
-        assert_eq!(server.join().expect("join Gemini mock server").len(), 1);
+        assert_eq!(requests.len(), 1, "unexpected repeated Gemini request");
     }
 }
 
