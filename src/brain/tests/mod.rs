@@ -8,7 +8,9 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use uuid::Uuid;
 fn in_workspace<T>(path: &Path, operation: impl FnOnce() -> T) -> T {
     with_current_dir(path, operation)
@@ -102,6 +104,51 @@ fn mock_server(responses: Vec<MockResponse>) -> (SocketAddr, JoinHandle<Vec<Vec<
                 .collect()
     });
     (address, handle)
+}
+
+fn mock_server_recording_until_stopped(
+    response: MockResponse,
+) -> (SocketAddr, mpsc::Sender<()>, JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock model server");
+    listener
+        .set_nonblocking(true)
+        .expect("configure mock model server");
+    let address = listener.local_addr().expect("read mock server address");
+    let (stop, stopped) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut requests = Vec::new();
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let request = read_request(&mut stream);
+                    let reason = if response.status == 200 {
+                        "OK"
+                    } else {
+                        "Failure"
+                    };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response.status,
+                        reason,
+                        response.body.len(),
+                        response.body
+                    )
+                    .expect("write mock model response");
+                    requests.push(request);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    match stopped.try_recv() {
+                        Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(1)),
+                    }
+                }
+                Err(error) => panic!("accept mock model request: {error}"),
+            }
+        }
+        requests
+    });
+    (address, stop, handle)
 }
 
 fn read_request(stream: &mut TcpStream) -> Vec<u8> {
