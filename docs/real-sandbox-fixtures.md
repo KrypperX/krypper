@@ -199,6 +199,8 @@ No deployment is implied by building the test fixture.
 ```bash
 git rev-parse HEAD
 cargo build --bins --locked
+# Populate the local registry and compile the gated harness before offline execution.
+cargo test --locked --no-run --lib --features bounded-workspace-host-fixture
 KRYPPER_REAL_SANDBOX=1 \
 KRYPPER_REAL_BOUNDED_WORKSPACE=1 \
 KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
