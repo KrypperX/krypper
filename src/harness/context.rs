@@ -116,7 +116,7 @@ where
         ..RepositoryContext::default()
     };
     let mut seen_paths = BTreeSet::new();
-    for query in context.queries.clone() {
+    for (index, query) in context.queries.clone().into_iter().enumerate() {
         let locations = match search(&query) {
             Ok(locations) => locations,
             Err(RepositoryContextError::TaskUnavailable) => {
@@ -129,7 +129,11 @@ where
             Err(error) => return Err(error),
         };
         append_locations(&mut context, &mut seen_paths, &query, &locations, &mut read);
-        if context.snippets.len() >= MAX_REPOSITORY_SNIPPETS || context.truncated {
+        if context.truncated {
+            break;
+        }
+        if context.snippets.len() >= MAX_REPOSITORY_SNIPPETS {
+            context.truncated = index + 1 < context.queries.len();
             break;
         }
     }
@@ -189,7 +193,14 @@ fn append_locations<F>(
     F: FnMut(&Path) -> Result<String, RepositoryContextError>,
 {
     for location in locations {
-        if context.snippets.len() >= MAX_REPOSITORY_SNIPPETS || context.truncated {
+        if context.truncated {
+            return;
+        }
+        if seen_paths.contains(&location.path) {
+            continue;
+        }
+        if context.snippets.len() >= MAX_REPOSITORY_SNIPPETS {
+            context.truncated = true;
             return;
         }
         if location.path.is_absolute()
@@ -201,9 +212,6 @@ fn append_locations<F>(
             })
         {
             context.stale_skipped += 1;
-            continue;
-        }
-        if seen_paths.contains(&location.path) {
             continue;
         }
         let Ok(contents) = read(&location.path) else {
@@ -879,6 +887,69 @@ mod tests {
         )
         .expect("build no-match repository context prompt");
         assert!(prompt.contains("no bounded matches were available"));
+    }
+
+    #[test]
+    fn repository_context_marks_unexamined_hits_at_the_snippet_cap() {
+        for (extra_index, truncated) in [
+            (None, false),
+            (Some(0), false),
+            (Some(MAX_REPOSITORY_SNIPPETS), true),
+        ] {
+            let hit = |index| WorkspaceSearchLocation {
+                path: PathBuf::from(format!("src/item-{index}.rs")),
+                line: 1,
+            };
+            let mut reads = 0;
+            let context = collect_repository_context_with_sources(
+                "needle",
+                |_| {
+                    Ok((0..MAX_REPOSITORY_SNIPPETS)
+                        .chain(extra_index)
+                        .map(hit)
+                        .collect())
+                },
+                |_| {
+                    reads += 1;
+                    Ok("needle".into())
+                },
+            )
+            .unwrap();
+            assert_eq!(reads, MAX_REPOSITORY_SNIPPETS);
+            assert_eq!(context.snippets.len(), MAX_REPOSITORY_SNIPPETS);
+            assert_eq!(context.truncated, truncated);
+        }
+    }
+
+    #[test]
+    fn repository_context_reports_queries_skipped_at_the_snippet_cap() {
+        let mut searched = Vec::new();
+        let context = collect_repository_context_with_sources(
+            "needle second",
+            |query| {
+                searched.push(query.to_owned());
+                Ok((0..MAX_REPOSITORY_SNIPPETS)
+                    .map(|index| WorkspaceSearchLocation {
+                        path: format!("src/item-{index}.rs").into(),
+                        line: 1,
+                    })
+                    .collect())
+            },
+            |_| Ok("needle".into()),
+        )
+        .unwrap();
+        assert_eq!(searched, ["needle"]);
+        assert_eq!(context.queries, ["needle", "second"]);
+        assert!(context.truncated);
+        let prompt = build_plan_prompt_with_repository_context::<WorkspaceObservation>(
+            "goal",
+            &[],
+            2,
+            None,
+            Some(&context),
+        )
+        .unwrap();
+        assert!(prompt.contains("\"truncated\":true"));
     }
 
     #[test]
