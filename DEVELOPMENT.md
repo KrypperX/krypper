@@ -398,35 +398,63 @@ Brain uses Contracts and its own provider parsers directly, without depending
 on the presentation module. The opt-in `task --json --stream-text-jsonl` CLI
 path forwards recognized text callbacks through the existing versioned event
 envelope; it does not subscribe to runtime events or change provider ownership.
-OpenAI Responses, xAI Responses, Anthropic Messages, and local Ollama have
-opt-in native decision-streaming paths. OpenAI/xAI use SSE through
-`KRYPPER_RESPONSES_STREAM`, Anthropic uses SSE through
-`KRYPPER_ANTHROPIC_STREAM`, and the built-in local Ollama endpoint uses NDJSON
-through `KRYPPER_OLLAMA_STREAM`. Set a variable to `1` or `true`
-(case-insensitive) to enable its path; unset, empty, `0`, `false`, and other
-values disable it. These paths assemble and validate one complete tool action
-before returning it; they do not execute the action. Ollama streaming is
-limited to ordinary action decisions on the built-in endpoint. Planning,
-review, correction, and configured profile-endpoint requests remain
-non-streaming. Model thinking and tool arguments are not written to logs or
-presentation events by default. The normal `choose` entry point remains
-metadata-only. The opt-in `--stream-text-jsonl` path accepts recognized text
-deltas only from built-in Responses and Anthropic decision requests; configured
-profile endpoints keep their non-streaming path. It emits accepted deltas as
-`TextDelta` records on JSON stdout. Tool arguments, Anthropic thinking and
-signature deltas, prompts, and tool results are not forwarded. Partial text is
-a preview and cannot authorize an action; the adapter still returns only a
-complete validated tool call. Unsupported providers, verified mode, and
-automatic fallback are rejected before a provider request. Text events are not
-saved to task history or replayed after resume.
+The two streaming opt-ins serve different purposes:
 
-Gemini and the OpenAI-compatible chat-completions providers Cloudflare Workers
-AI, Groq, OpenRouter, DeepSeek, Z.AI, and Mistral continue using their existing
-non-streaming requests and parsers. Setting an SSE opt-in variable does not
-enable native streaming for these providers. Do not silently switch their
-tool-call protocols to an incompatible stream parser. Provider setup metadata
-reports native decision streaming independently from the wire format; model
-support for tool calling and thinking can still vary.
+| Decision endpoint | Native decision stream opt-in | CLI text preview with `--json --stream-text-jsonl` |
+| --- | --- | --- |
+| Built-in OpenAI Responses | SSE: `KRYPPER_RESPONSES_STREAM=1` | Yes |
+| Built-in xAI Responses | SSE: `KRYPPER_RESPONSES_STREAM=1` | Yes |
+| Built-in Anthropic Messages | SSE: `KRYPPER_ANTHROPIC_STREAM=1` | Yes |
+| Built-in local Ollama | NDJSON: `KRYPPER_OLLAMA_STREAM=1` | No |
+| Gemini and OpenAI-compatible chat completions (listed below) | No | No |
+| Configured profile endpoints | No | No |
+
+The environment variables opt ordinary action decisions into streamed action
+assembly; they do not emit CLI preview events. Set one to `1` or `true`
+(case-insensitive) to enable it. Unset, empty, `0`, `false`, and other values
+disable it. Planning, review and correction remain non-streaming. The streaming
+adapters assemble and validate one complete tool action before returning it;
+they do not execute it. Wire format or a model's ability to call tools does
+not imply that a streaming path is implemented for that provider.
+
+The CLI text preview flag selects the streaming path independently of these
+environment variables. The CLI emits recognized text deltas as `TextDelta`
+records on JSON stdout. Tool arguments, Anthropic thinking and signature
+deltas, prompts, and tool results are not forwarded. Text is provisional and
+cannot authorize an action or establish task success. It is not saved to task
+history or replayed after resume. Profiles, unsupported providers, verified
+mode, and automatic fallback are rejected for CLI preview before a provider
+request.
+
+#### Non-streaming paths: Gemini and compatible chat
+
+The table below describes Krypper's current adapters, not each service's
+upstream streaming capability. All of these selections keep the ordinary
+non-streaming decision path even when a native-stream opt-in for a different
+adapter is enabled.
+
+| Selector | Current request and offline evidence |
+| --- | --- |
+| `gemini` | `generateContent`; fixture checks the native schema, one candidate and one validated tool call. |
+| `cloudflare` | Compatible chat with `stream: false`; fixture checks direct authentication and one action. |
+| `cloudflare-ai-gateway` | Same compatible chat body; fixture checks the separate gateway header. |
+| `groq` | Compatible chat with `stream: false`; fixture checks one validated action. |
+| `openrouter` | Compatible chat with `stream: false`; fixture checks that provider fallback is disabled in the request. |
+| `deepseek`, `zai` | Compatible chat with `stream: false` and automatic tool choice; fixtures check accepted tool argument representations. |
+| `mistral` | Compatible chat with `stream: false` and automatic tool choice; fixture checks one supported action. |
+
+Google's [GenerateContent reference](https://aistudio.google.com/api-reference/generate-content)
+defines a separate streamed response that needs Gemini-specific candidate,
+part and termination handling. The [Chat Completions streaming reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
+defines indexed deltas and finish reasons, not the completed
+`message.tool_calls` shape that Krypper reads today. That reference is a
+protocol baseline, not proof that every compatible endpoint implements it
+identically. Keep these requests non-streaming until a provider-specific
+fixture proves a complete single call, correct terminal handling and
+non-execution on truncation. A future implementation must reuse the existing
+provider validation and must not retry a partial response as a new action.
+This evaluation uses source and offline fixtures only; it does not add an
+adapter or claim live support.
 
 Offline local-HTTP integration fixtures exercise successful completion,
 truncated streams, and malformed events. Equivalent successful tool calls
