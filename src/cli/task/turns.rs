@@ -73,6 +73,7 @@ pub(super) struct TaskTurnOptions<'a> {
     pub(super) stream_text_jsonl: bool,
     pub(super) task_outcome_events: bool,
     pub(super) task_history_events: bool,
+    pub(super) history_start: Option<TaskHistoryCursor>,
     pub(super) model_usage_jsonl: bool,
 }
 
@@ -112,6 +113,7 @@ pub(super) fn run_task_turns(
         stream_text_jsonl,
         task_outcome_events,
         task_history_events,
+        history_start,
         model_usage_jsonl,
     } = options;
     let TaskTurnSources {
@@ -133,7 +135,7 @@ pub(super) fn run_task_turns(
     // The emitter's sequence is scoped to this CLI invocation, not TaskSession history.
     let mut stream_event_sequence = 1_u64;
     let mut last_stream_positions = Vec::new();
-    let mut live_history_cursor = None;
+    let mut live_history_cursor = history_start;
     loop {
         let mut displayed_observations = 0;
         let mut preceding_turns = Vec::new();
@@ -1017,6 +1019,7 @@ mod text_stream_tests {
                     activity_jsonl: false,
                     stream_events_jsonl: true,
                     task_history_events: false,
+                    history_start: None,
                     stream_text_jsonl,
                     task_outcome_events: false,
                     model_usage_jsonl: false,
