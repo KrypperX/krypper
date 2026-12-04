@@ -333,6 +333,67 @@ fn compatible_chat_multiple_calls_fail_without_executing_either_action() {
 }
 
 #[test]
+fn compatible_chat_unsuccessful_terminal_responses_never_dispatch_valid_looking_calls() {
+    for (provider, object_arguments) in [
+        (OpenAiCompatibleProvider::Groq, false),
+        (OpenAiCompatibleProvider::DeepSeek, true),
+    ] {
+        for reason in ["length", "content_filter"] {
+            let arguments = json!({"path":"must-not-exist.txt","contents":"blocked"});
+            let wire_arguments = if object_arguments {
+                arguments
+            } else {
+                Value::String(arguments.to_string())
+            };
+            let response = json!({
+                "choices":[{
+                    "finish_reason":reason,
+                    "message":{"role":"assistant","tool_calls":[{
+                        "type":"function",
+                        "id":"unaccepted-call",
+                        "function":{"name":"create_file","arguments":wire_arguments}
+                    }]}
+                }]
+            });
+            let (address, stop_server, server) =
+                mock_server_recording_until_stopped(ok(response.to_string()));
+            let workspace = TempDir::new();
+            let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
+                let (mut session, task_id, turn_id) = running_turn();
+                let mut source = OpenAiCompatibleDecisionSource::with_endpoint(
+                    "test-model",
+                    provider,
+                    "local-test-key",
+                    2,
+                    format!("http://{address}/v1/chat/completions"),
+                );
+                let result = run_goal_turn_with_budget(
+                    &mut session,
+                    task_id,
+                    turn_id,
+                    "Reject a tool call without successful completion",
+                    2,
+                    &mut source,
+                );
+                (result, session, task_id, turn_id)
+            });
+            stop_server.send(()).expect("stop request recorder");
+            let requests = server.join().expect("join compatible terminal fixture");
+            let result = result.expect("failure is recorded in the turn");
+            assert_eq!(
+                result.stop_reason(),
+                GoalTurnStopReason::ActionFailed,
+                "{provider:?}: {reason}"
+            );
+            assert_failed_turn(&result, &session, task_id, turn_id);
+            assert!(!workspace.path().join("must-not-exist.txt").exists());
+            assert_eq!(requests.len(), 1, "{provider:?}: {reason}");
+            assert_eq!(request_body(&requests[0])["stream"], false);
+        }
+    }
+}
+
+#[test]
 fn compatible_chat_errors_never_echo_keys_or_response_bodies() {
     for (provider, key) in [
         (OpenAiCompatibleProvider::Cloudflare, "local-cf-error-token"),
