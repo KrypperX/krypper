@@ -4990,6 +4990,33 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
         assert!(!workspace.join("denied.txt").exists());
     }
 
+    let mut stale_cursor = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+    stale_cursor[80] ^= 1;
+    let stale_cursor = URL_SAFE_NO_PAD.encode(stale_cursor);
+    for (value, code) in [
+        ("private-malformed", "invalid_cursor"),
+        (&stale_cursor, "expired_cursor"),
+    ] {
+        let denied = run_with_input_allowing_early_close(
+            &workspace,
+            &[args.as_slice(), &[value, "--cursor-errors", "json"]].concat(),
+            b"create denied.txt unexpected\ncomplete done\n",
+        );
+        assert_eq!(denied.status.code(), Some(2));
+        assert!(denied.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&denied.stderr).unwrap(),
+            serde_json::json!({
+                "version": 1,
+                "type": "task_history_cursor_error",
+                "code": code,
+                "recovery": "read_without_cursor",
+            })
+        );
+        assert_eq!(fs::read(&checkpoint).unwrap(), checkpoint_bytes);
+        assert!(!workspace.join("denied.txt").exists());
+    }
+
     if cfg!(target_os = "linux") {
         let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
         invalid[80] ^= 1;

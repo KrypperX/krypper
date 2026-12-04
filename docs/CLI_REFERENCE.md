@@ -265,6 +265,12 @@ To avoid re-emitting an acknowledged saved prefix on `task --resume`, pass
 and the acknowledged prefixes must still match. Invalid, expired, or legacy v1
 cursors are rejected before any resumed action runs. Omit the flag to rebuild.
 This cursor selects event output; it does not grant task or tool permissions.
+Add `--cursor-errors json` to the resume command to receive the same redacted
+cursor-error record as the read-only command below, with exit code 2 and empty
+stdout. A malformed or legacy cursor is `invalid_cursor` for resume; a decoded
+v2 cursor whose saved prefix does not match is `expired_cursor`. The recovery
+hint means read saved history without a cursor, not resume automatically.
+Checkpoint, option, and other setup errors keep their ordinary diagnostics.
 
 Add `--stream-text-jsonl` with `--json` to receive provider text while a model
 decision is in progress:

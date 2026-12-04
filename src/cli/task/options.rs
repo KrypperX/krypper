@@ -25,6 +25,7 @@ pub(super) struct TaskArguments {
     pub(super) task_outcome_events: bool,
     pub(super) task_history_events: bool,
     pub(super) task_history_after: Option<String>,
+    pub(super) cursor_errors_json: bool,
     pub(super) model_usage_jsonl: bool,
     pub(super) repository_context_json: Option<PathBuf>,
     pub(super) observation_context_budget_bytes: Option<usize>,
@@ -52,6 +53,7 @@ pub(super) fn parse_task_arguments(
     let mut task_outcome_events = false;
     let mut task_history_events = false;
     let mut task_history_after = None;
+    let mut cursor_errors_json = false;
     let mut model_usage_jsonl = false;
     let mut repository_context_json = None;
     let mut observation_context_budget_bytes = None;
@@ -233,6 +235,16 @@ pub(super) fn parse_task_arguments(
                 }
                 task_history_events = true;
             }
+            "--cursor-errors" => {
+                if cursor_errors_json {
+                    return Err(Cow::Borrowed("--cursor-errors may be provided only once"));
+                }
+                if arguments.get(position).and_then(|arg| arg.to_str()) != Some("json") {
+                    return Err(Cow::Borrowed("--cursor-errors requires json"));
+                }
+                position += 1;
+                cursor_errors_json = true;
+            }
             "--task-history-after" => {
                 if task_history_after.is_some() {
                     return Err(Cow::Borrowed(
@@ -356,6 +368,11 @@ pub(super) fn parse_task_arguments(
             "--task-history-after requires --task-history-events and --resume",
         ));
     }
+    if cursor_errors_json && task_history_after.is_none() {
+        return Err(Cow::Borrowed(
+            "--cursor-errors requires --task-history-after",
+        ));
+    }
     if stream_text_jsonl && !json {
         return Err(Cow::Borrowed("--stream-text-jsonl requires --json"));
     }
@@ -377,6 +394,7 @@ pub(super) fn parse_task_arguments(
         task_outcome_events,
         task_history_events,
         task_history_after,
+        cursor_errors_json,
         model_usage_jsonl,
         repository_context_json,
         observation_context_budget_bytes,

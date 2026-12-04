@@ -129,7 +129,13 @@ where
                 task_arguments.task_history_after.as_deref(),
             ) {
                 Ok(prepared) => prepared,
-                Err(cause) => return report_task_session_setup_error(cause, error),
+                Err(cause) => {
+                    return report_task_session_setup_error(
+                        cause,
+                        task_arguments.cursor_errors_json,
+                        error,
+                    )
+                }
             },
         )
     } else {
@@ -205,6 +211,7 @@ where
                 task_outcome_events,
                 task_history_events,
                 task_history_after,
+                cursor_errors_json,
                 model_usage_jsonl,
                 observation_context_budget_bytes,
                 verified,
@@ -246,7 +253,7 @@ where
             task_history_after.as_deref(),
         ) {
             Ok(prepared) => prepared,
-            Err(cause) => return report_task_session_setup_error(cause, error),
+            Err(cause) => return report_task_session_setup_error(cause, cursor_errors_json, error),
         },
     };
     let PreparedTaskSession {
@@ -493,10 +500,19 @@ where
 
 fn report_task_session_setup_error(
     cause: TaskSessionSetupError,
+    cursor_errors_json: bool,
     error: &mut dyn Write,
 ) -> io::Result<i32> {
     match cause {
         TaskSessionSetupError::Usage(message) => usage_error(error, Some("task"), &message),
+        TaskSessionSetupError::HistoryCursor(code) if cursor_errors_json => {
+            super::task_history::write_cursor_error_json(error, code)
+        }
+        TaskSessionSetupError::HistoryCursor(_) => usage_error(
+            error,
+            Some("task"),
+            "history cursor is invalid or expired for this saved checkpoint; retry without --task-history-after to rebuild",
+        ),
         TaskSessionSetupError::Io(cause) => Err(cause),
     }
 }
