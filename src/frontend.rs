@@ -147,6 +147,37 @@ impl FrontendProtocol {
     /// Read current state and both history positions from the same authorized
     /// task view. The host must already have authorized the caller to read it.
     /// The snapshot carries neither tool authority nor a saved checkpoint.
+    ///
+    /// A snapshot-only frontend can observe a task even when it does not
+    /// support history pages. A newer pending turn does not imply that the
+    /// earlier running turn stopped, or that the task was saved.
+    ///
+    /// ```
+    /// use krypper::frontend::{
+    ///     FrontendProtocol, FRONTEND_PROTOCOL_VERSION, TASK_SNAPSHOT_CAPABILITY,
+    /// };
+    /// use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    ///
+    /// let client = FrontendProtocol::negotiate(
+    ///     FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[],
+    /// )?;
+    /// // Host setup: the observer has already been authorized to read this task.
+    /// let mut session = TaskSession::new();
+    /// let task = session.create_task("Synthetic task");
+    /// let task_id = task.id();
+    /// task.transition(TaskState::Running)?;
+    /// let running = task.create_turn()?;
+    /// task.transition_turn(running, TurnState::Running)?;
+    /// let newest = task.create_turn()?;
+    ///
+    /// let view = client.task_snapshot(&session, task_id)?;
+    /// assert_eq!(view.state, TaskState::Running);
+    /// let turn = view.latest_turn.expect("host created a turn");
+    /// assert_eq!(turn.id(), newest);
+    /// assert_eq!(turn.state(), TurnState::Pending);
+    /// assert!(!client.supports_task_history());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn task_snapshot(
         &self,
         session: &TaskSession,
