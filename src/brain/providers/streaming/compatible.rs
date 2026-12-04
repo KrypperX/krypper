@@ -659,6 +659,27 @@ mod tests {
     }
 
     #[test]
+    fn groq_assembler_rejects_deepseek_terminal_choice_with_top_level_usage() {
+        let mut stream = CompatibleStream::default();
+        stream
+            .push(frame(call_delta(Some("call_example"), json!("{}"))))
+            .expect("complete indexed call is accepted");
+
+        // DeepSeek documents placing standard usage on the final choice, not a
+        // separate chunk. This documents why routing it through Groq is unsafe.
+        let mut terminal = finish_delta();
+        terminal["usage"] = json!({
+            "prompt_tokens": 3,
+            "completion_tokens": 2,
+            "total_tokens": 5
+        });
+        let error = stream
+            .push(frame(terminal))
+            .expect_err("Groq assembler rejects top-level usage on the terminal choice");
+        assert_eq!(failure_code(error), DecisionFailureCode::InvalidModelOutput);
+    }
+
+    #[test]
     fn null_tool_calls_are_absent_on_role_only_and_terminal_chunks() {
         let mut stream = CompatibleStream::default();
         stream

@@ -137,14 +137,20 @@ upstream. Unverified in Krypper.
 **Evidence.** DeepSeek’s Chat Completions API explicitly supports `stream: true`
 SSE and documents streamed `tool_calls`: the first tool-call chunk carries
 ID/type/function metadata and later chunks carry argument text. The final
-chunk carries usage and a finish reason; documented reasons include
-`tool_calls`, `length`, `aborted`, and resource interruption. `reasoning_content`
-may be present in thinking mode.
+chunk carries usage **on the same chunk as the terminal choice**, including
+when `stream_options.include_usage` is omitted; no separate usage-only chunk
+is emitted. A data-only `[DONE]` marker follows. Documented finish reasons
+include `tool_calls`, `length`, `aborted`, and resource interruption.
+`reasoning_content` may be present in thinking mode.
 
-**Assessment.** Supportable on the fixed DeepSeek endpoint. Preserve indexed
-call identity; concatenate argument strings; require complete JSON and a
-successful terminal reason. Do not expose or log `reasoning_content`. Test
-thinking and non-thinking model modes separately. Unverified in Krypper.
+**Assessment.** Keep the fixed DeepSeek route non-streaming. An offline
+comparison fixture shows that the current Groq assembler rejects top-level
+usage on a choice chunk, so it cannot be reused unchanged. A DeepSeek-specific
+path must preserve terminal usage and indexed call identity, validate the
+reconstructed JSON, and require a successful finish, `[DONE]`, and clean
+EOF before accepting an action. Do not expose or log `reasoning_content`.
+Verify the exact model and thinking mode separately before enabling streaming;
+this fixture does not establish live compatibility.
 
 **Sources:** [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/),
 [tool calls](https://api-docs.deepseek.com/guides/tool_calls/).
