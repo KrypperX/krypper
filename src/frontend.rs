@@ -4,9 +4,10 @@
 //! an actor, grant access to a task, or create an approval or execution route.
 
 use crate::streaming::{
-    prepare_live_task_history_page, LiveTaskHistoryPage, TaskHistoryCursor, TaskHistoryReadError,
+    history_cursor_at_validated_positions, prepare_live_task_history_page, LiveTaskHistoryPage,
+    TaskHistoryCursor, TaskHistoryReadError,
 };
-use crate::task_lifecycle::TaskSession;
+use crate::task_lifecycle::{TaskSession, TaskState};
 use uuid::Uuid;
 
 /// Version of this frontend contract, independent of event envelope versions.
@@ -14,6 +15,9 @@ pub const FRONTEND_PROTOCOL_VERSION: u16 = 1;
 
 /// Capability for bounded, metadata-only TaskSession history pages.
 pub const TASK_HISTORY_CAPABILITY: &str = "krypper.task-history.v1";
+
+/// Capability for a metadata-only point-in-time task snapshot.
+pub const TASK_SNAPSHOT_CAPABILITY: &str = "krypper.task-snapshot.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -29,10 +33,31 @@ pub enum FrontendHistoryError {
     History(TaskHistoryReadError),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontendSnapshotError {
+    CapabilityNotNegotiated,
+    TaskNotFound,
+}
+
+/// A compact view of current task state, without task content or permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrontendTaskSnapshot {
+    pub session_id: Uuid,
+    pub task_id: Uuid,
+    pub state: TaskState,
+    /// End of both logs at the time of the snapshot. Use only to start a
+    /// fresh, current-state view; this is not an acknowledgement of records
+    /// the frontend has not read. Older history still needs a separate read.
+    pub history_baseline: TaskHistoryCursor,
+}
+
 /// Selected presentation capabilities for a single frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrontendProtocol {
     task_history: bool,
+    task_snapshot: bool,
 }
 
 impl FrontendProtocol {
@@ -46,12 +71,17 @@ impl FrontendProtocol {
         if version != FRONTEND_PROTOCOL_VERSION {
             return Err(FrontendInitError::UnsupportedVersion);
         }
-        if required.iter().any(|name| *name != TASK_HISTORY_CAPABILITY) {
+        if required
+            .iter()
+            .any(|name| !matches!(*name, TASK_HISTORY_CAPABILITY | TASK_SNAPSHOT_CAPABILITY))
+        {
             return Err(FrontendInitError::UnsupportedRequiredCapability);
         }
         Ok(Self {
             task_history: required.contains(&TASK_HISTORY_CAPABILITY)
                 || optional.contains(&TASK_HISTORY_CAPABILITY),
+            task_snapshot: required.contains(&TASK_SNAPSHOT_CAPABILITY)
+                || optional.contains(&TASK_SNAPSHOT_CAPABILITY),
         })
     }
 
@@ -61,6 +91,41 @@ impl FrontendProtocol {
 
     pub fn supports_task_history(&self) -> bool {
         self.task_history
+    }
+
+    pub fn supports_task_snapshot(&self) -> bool {
+        self.task_snapshot
+    }
+
+    /// Read current state and both history positions from the same authorized
+    /// task view. The host must already have authorized the caller to read it.
+    /// The snapshot carries neither tool authority nor a saved checkpoint.
+    pub fn task_snapshot(
+        &self,
+        session: &TaskSession,
+        task_id: Uuid,
+    ) -> Result<FrontendTaskSnapshot, FrontendSnapshotError> {
+        if !self.task_snapshot {
+            return Err(FrontendSnapshotError::CapabilityNotNegotiated);
+        }
+        let task = session
+            .get_task(task_id)
+            .ok_or(FrontendSnapshotError::TaskNotFound)?;
+        let lifecycle = task.history().last().map_or(0, |event| event.sequence());
+        let activity = task
+            .activity_history()
+            .last()
+            .map_or(0, |event| event.sequence());
+        Ok(FrontendTaskSnapshot {
+            session_id: session.id(),
+            task_id,
+            state: task.state(),
+            history_baseline: history_cursor_at_validated_positions(
+                session,
+                task_id,
+                (lifecycle, activity),
+            ),
+        })
     }
 
     /// Prepare an owned page for a task the host has already authorized this

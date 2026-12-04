@@ -1,11 +1,12 @@
 use krypper::frontend::{
-    FrontendHistoryError, FrontendInitError, FrontendProtocol, FRONTEND_PROTOCOL_VERSION,
-    TASK_HISTORY_CAPABILITY,
+    FrontendHistoryError, FrontendInitError, FrontendProtocol, FrontendSnapshotError,
+    FRONTEND_PROTOCOL_VERSION, TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY,
 };
+use krypper::harness::execution::{self, WorkspaceAction, WorkspaceObservation};
 use krypper::streaming::{
     EventSink, StreamEmitter, StreamEnvelope, StreamEvent, TaskHistoryReadError,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState};
+use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
 use std::convert::Infallible;
 
 #[derive(Default)]
@@ -109,4 +110,109 @@ fn each_frontend_selects_presentation_for_the_same_authorized_task() {
         FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)
     );
     assert_eq!(session.export_checkpoint().unwrap(), before);
+}
+
+#[test]
+fn snapshot_rebases_a_current_view_without_replaying_old_history() {
+    fn add_observed_turn(session: &mut TaskSession, task_id: uuid::Uuid) {
+        let task = session.get_task_mut(task_id).unwrap();
+        let turn = task.create_turn().unwrap();
+        task.transition_turn(turn, TurnState::Running).unwrap();
+        let mut decision = |_: &str, _: &[WorkspaceObservation]| WorkspaceAction::Complete {
+            result: "PRIVATE_FRONTEND_RESULT".into(),
+        };
+        execution::run_goal_turn_with_budget(
+            session,
+            task_id,
+            turn,
+            "observe headless metadata",
+            1,
+            &mut decision,
+        )
+        .unwrap();
+    }
+
+    let mut session = TaskSession::new();
+    let task_id = session.create_task("PRIVATE_FRONTEND_GOAL").id();
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .transition(TaskState::Running)
+        .unwrap();
+    add_observed_turn(&mut session, task_id);
+
+    let history_only =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_HISTORY_CAPABILITY], &[])
+            .unwrap();
+    assert!(!history_only.supports_task_snapshot());
+    assert_eq!(
+        history_only.task_snapshot(&session, task_id),
+        Err(FrontendSnapshotError::CapabilityNotNegotiated)
+    );
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_SNAPSHOT_CAPABILITY],
+        &[TASK_HISTORY_CAPABILITY],
+    )
+    .unwrap();
+    assert!(client.supports_task_snapshot());
+    assert_eq!(
+        client.task_snapshot(&session, uuid::Uuid::nil()),
+        Err(FrontendSnapshotError::TaskNotFound)
+    );
+
+    let old = client.task_snapshot(&session, task_id).unwrap();
+    assert_eq!(old.state, TaskState::Running);
+    assert_eq!(old.task_id, task_id);
+    assert_eq!(old.session_id, session.id());
+    assert_eq!(old.history_baseline.activity_position(), 1);
+    assert!(!format!("{old:?}").contains("PRIVATE_FRONTEND_"));
+
+    add_observed_turn(&mut session, task_id);
+    let saved = session.export_checkpoint().unwrap();
+    let restored = TaskSession::restore_checkpoint(&saved).unwrap();
+    assert_eq!(
+        client
+            .prepare_task_history(&restored, task_id, Some(old.history_baseline), 1)
+            .unwrap_err(),
+        FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)
+    );
+
+    let fresh = client.task_snapshot(&restored, task_id).unwrap();
+    assert_eq!(fresh.task_id, old.task_id);
+    assert_eq!(fresh.session_id, old.session_id);
+    assert_eq!(fresh.history_baseline.activity_position(), 2);
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let progress = client
+        .prepare_task_history(&restored, task_id, Some(fresh.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(!progress.has_more);
+    assert!(sink.into_inner().0.is_empty());
+    assert_eq!(restored.export_checkpoint().unwrap(), saved);
+
+    // On the live session, the original baseline starts after the first turn
+    // and still observes the new lifecycle and activity records separately.
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let page = client
+        .prepare_task_history(&session, task_id, Some(old.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(page.has_more);
+    let view = sink.into_inner().0;
+    assert_eq!(view.len(), 2);
+    assert!(matches!(
+        view[0].event,
+        StreamEvent::TaskLifecycleChanged { history_position, .. }
+            if history_position == old.history_baseline.lifecycle_position() + 1
+    ));
+    assert!(matches!(
+        view[1].event,
+        StreamEvent::TaskActivityRecorded {
+            activity_position: 2,
+            ..
+        }
+    ));
 }
