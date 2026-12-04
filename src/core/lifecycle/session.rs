@@ -10,7 +10,7 @@ use super::process_authorization::{
 };
 use crate::core::task::{
     CorrelatedTurnActivity, Task, TaskActivityEvent, TaskHistoryEvent, TaskState, TransitionError,
-    TurnActivitySummary, TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
+    Turn, TurnActivitySummary, TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
 };
 use crate::tools::{capture_workspace_root, capture_workspace_root_at_with_error, WorkspaceRoot};
 use krypper_sandbox::{SpawnAuthorizationGate, SpawnGateError};
@@ -136,6 +136,13 @@ pub struct TurnSnapshot {
 }
 
 impl TurnSnapshot {
+    pub(crate) fn from_turn(turn: &Turn) -> Self {
+        Self {
+            id: turn.id(),
+            state: turn.state(),
+        }
+    }
+
     /// Returns the stable identifier of the turn.
     pub fn id(&self) -> Uuid {
         self.id
@@ -365,14 +372,7 @@ impl TaskSession {
                         .activity_history
                         .last()
                         .map_or(0, TaskActivityEvent::sequence),
-                    turns: task
-                        .turns
-                        .iter()
-                        .map(|turn| TurnSnapshot {
-                            id: turn.id,
-                            state: turn.state,
-                        })
-                        .collect(),
+                    turns: task.turns.iter().map(TurnSnapshot::from_turn).collect(),
                 })
                 .collect(),
         }
