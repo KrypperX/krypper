@@ -34,6 +34,22 @@ impl Framing {
     }
 }
 
+// The DeepSeek Chat Completions terminal usage envelope defines three required
+// integer token counts, with total equal to prompt plus completion.
+fn valid_deepseek_terminal_usage(usage: &Value) -> bool {
+    let tokens = |field| usage.get(field).and_then(Value::as_u64);
+    match (
+        tokens("prompt_tokens"),
+        tokens("completion_tokens"),
+        tokens("total_tokens"),
+    ) {
+        (Some(prompt), Some(completion), Some(total)) => {
+            prompt.checked_add(completion) == Some(total)
+        }
+        _ => false,
+    }
+}
+
 /// Stateful, fail-closed assembler for one Chat Completions tool call.
 /// The caller must confirm clean EOF before taking the assembled response.
 #[derive(Default)]
@@ -155,6 +171,9 @@ impl CompatibleStream {
                 let usage = standard_usage.ok_or_else(|| {
                     framing.invalid_call("terminal DeepSeek choice has no usage data")
                 })?;
+                if !valid_deepseek_terminal_usage(usage) {
+                    return Err(framing.invalid_json());
+                }
                 self.record_usage(usage)?;
             }
             self.finished = true;
@@ -783,7 +802,8 @@ mod tests {
     fn offline_deepseek_framing_rejects_early_missing_or_invalid_terminal_usage() {
         let mut early = call_delta(None, json!("{}"));
         early["usage"] = json!({"total_tokens": 5});
-        let mut interrupted = deepseek_terminal(json!({"total_tokens": 5}));
+        let valid_usage = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
+        let mut interrupted = deepseek_terminal(valid_usage.clone());
         interrupted["choices"][0]["finish_reason"] = json!("length");
         for invalid in [
             early,
@@ -811,9 +831,51 @@ mod tests {
             .push(frame(call_delta(None, json!("{}"))))
             .unwrap();
         truncated
-            .push(frame(deepseek_terminal(json!({"total_tokens": 5}))))
+            .push(frame(deepseek_terminal(valid_usage)))
             .unwrap();
         assert!(truncated.finish().is_err(), "[DONE] is still required");
+    }
+
+    #[test]
+    fn deepseek_rejects_bad_terminal_token_counts_and_accepts_valid_optional_details() {
+        for usage in [
+            json!({}),
+            json!({"prompt_tokens": 3, "completion_tokens": 2}),
+            json!({"prompt_tokens": "3", "completion_tokens": 2, "total_tokens": 5}),
+            json!({"prompt_tokens": -3, "completion_tokens": 5, "total_tokens": 2}),
+            json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 6}),
+            json!({"prompt_tokens": u64::MAX, "completion_tokens": 1, "total_tokens": 0}),
+        ] {
+            let mut stream = CompatibleStream::deepseek();
+            stream.push(frame(call_delta(None, json!("{}")))).unwrap();
+            let error = stream
+                .push(frame(deepseek_terminal(usage)))
+                .expect_err("invalid terminal token counts");
+            assert_eq!(
+                failure_code(error),
+                DecisionFailureCode::InvalidProviderResponse
+            );
+            assert!(stream.finish().is_err());
+        }
+        let usage = json!({
+            "prompt_tokens": 0,
+            "completion_tokens": 2,
+            "total_tokens": 2,
+            "prompt_tokens_details": {"cached_tokens": 0}
+        });
+        let mut stream = CompatibleStream::deepseek();
+        stream.push(frame(call_delta(None, json!("{}")))).unwrap();
+        stream
+            .push(frame(deepseek_terminal(usage.clone())))
+            .unwrap();
+        stream
+            .push(SseFrame {
+                event: None,
+                data: "[DONE]".to_owned(),
+            })
+            .unwrap();
+        let response: Value = serde_json::from_slice(&stream.finish().unwrap()).unwrap();
+        assert_eq!(response["usage"], usage);
     }
 
     #[test]
