@@ -411,7 +411,8 @@ review, correction, and configured profile-endpoint requests remain
 non-streaming. Model thinking and tool arguments are not written to logs or
 presentation events by default. The normal `choose` entry point remains
 metadata-only. The opt-in `--stream-text-jsonl` path accepts recognized text
-deltas only from Responses and Anthropic decision requests and emits them as
+deltas only from built-in Responses and Anthropic decision requests; configured
+profile endpoints keep their non-streaming path. It emits accepted deltas as
 `TextDelta` records on JSON stdout. Tool arguments, Anthropic thinking and
 signature deltas, prompts, and tool results are not forwarded. Partial text is
 a preview and cannot authorize an action; the adapter still returns only a

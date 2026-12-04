@@ -890,17 +890,22 @@ mod cancellation_tests {
 
     struct TextDecisionProbe {
         calls: Rc<RefCell<TextDecisionCalls>>,
+        continue_after_text: bool,
     }
 
-    fn text_decision() -> crate::contracts::goal_turn::DecisionSelection {
+    fn text_decision(continue_after_text: bool) -> crate::contracts::goal_turn::DecisionSelection {
         crate::contracts::goal_turn::DecisionSelection {
-            action: WorkspaceAction::Complete {
-                result: "validated final action".to_owned(),
+            action: if continue_after_text {
+                WorkspaceAction::Continue
+            } else {
+                WorkspaceAction::Complete {
+                    result: "validated final action".to_owned(),
+                }
             },
-            tool_call_id: Some(
+            tool_call_id: (!continue_after_text).then(|| {
                 crate::contracts::tool_call_id::ToolCallId::parse("call_text_turn")
-                    .expect("valid fixture call ID"),
-            ),
+                    .expect("valid fixture call ID")
+            }),
         }
     }
 
@@ -910,7 +915,7 @@ mod cancellation_tests {
             _goal: &str,
             _observations: &[WorkspaceObservation],
         ) -> WorkspaceAction {
-            text_decision().action
+            text_decision(self.continue_after_text).action
         }
 
         fn choose_action_with_metadata(
@@ -921,7 +926,7 @@ mod cancellation_tests {
             _cancellation: Option<&AtomicBool>,
         ) -> crate::contracts::goal_turn::DecisionSelection {
             self.calls.borrow_mut().metadata += 1;
-            text_decision()
+            text_decision(self.continue_after_text)
         }
     }
 
@@ -941,12 +946,14 @@ mod cancellation_tests {
             self.calls.borrow_mut().streaming += 1;
             on_text("preview ".to_owned());
             on_text("text".to_owned());
-            Ok(text_decision())
+            Ok(text_decision(self.continue_after_text))
         }
     }
 
     fn run_text_decision_turn_to_sink(
         stream_text_jsonl: bool,
+        checkpoint_out: Option<&Path>,
+        continue_after_text: bool,
         stdout: &mut dyn Write,
     ) -> (
         io::Result<TaskTurnRun>,
@@ -971,6 +978,7 @@ mod cancellation_tests {
             AdapterId::new("cli-text-stream-test"),
             TextDecisionProbe {
                 calls: Rc::clone(&calls),
+                continue_after_text,
             },
         );
         assert!(model_source.supports_text_deltas());
@@ -993,12 +1001,16 @@ mod cancellation_tests {
                 TaskTurnOptions {
                     task_id,
                     goal: "render the provider preview",
-                    max_actions: 1,
+                    // A Continue at the end of the action budget is a failed
+                    // turn; leave room for the accepted pause path exercised
+                    // by the checkpoint regression below.
+                    max_actions: if continue_after_text { 2 } else { 1 },
                     verified: false,
                     verify_files: &[],
-                    checkpoint_out: None,
+                    checkpoint_out,
                     activity_jsonl: false,
                     stream_events_jsonl: true,
+                    task_history_events: false,
                     stream_text_jsonl,
                     task_outcome_events: false,
                     model_usage_jsonl: false,
@@ -1025,7 +1037,7 @@ mod cancellation_tests {
     ) {
         let mut stdout = Vec::new();
         let (run, _session, _task_id, calls, _workspace) =
-            run_text_decision_turn_to_sink(stream_text_jsonl, &mut stdout);
+            run_text_decision_turn_to_sink(stream_text_jsonl, None, false, &mut stdout);
         let run = run.expect("turn completes");
         let turn = run.turn_results.into_iter().next().unwrap();
         (stdout, turn, calls)
@@ -1089,28 +1101,28 @@ mod cancellation_tests {
         assert_eq!(calls.borrow().streaming, 0);
     }
 
+    struct BrokenJsonlWriter {
+        writes: usize,
+    }
+    impl Write for BrokenJsonlWriter {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "JSONL consumer disconnected",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn cli_text_stream_records_writer_failure_suppresses_later_deltas_and_keeps_action() {
-        struct BrokenJsonlWriter {
-            writes: usize,
-        }
-        impl Write for BrokenJsonlWriter {
-            fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
-                self.writes += 1;
-                Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "JSONL consumer disconnected",
-                ))
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
         let mut stdout = BrokenJsonlWriter { writes: 0 };
         let (run, session, task_id, calls, _workspace) =
-            run_text_decision_turn_to_sink(true, &mut stdout);
+            run_text_decision_turn_to_sink(true, None, false, &mut stdout);
         let error = match run {
             Err(error) => error,
             Ok(_) => panic!("a broken JSONL writer must be returned to the caller"),
@@ -1130,5 +1142,38 @@ mod cancellation_tests {
             TaskState::Succeeded,
             "the final validated action still completed the turn"
         );
+    }
+
+    #[test]
+    fn cli_text_stream_saves_pause_checkpoint_before_returning_writer_failure() {
+        let checkpoint_dir =
+            crate::test_support::TempDir::with_prefix("krypper-cli-text-checkpoint-");
+        let checkpoint_path = checkpoint_dir.path().join("paused-task.json");
+        let mut stdout = BrokenJsonlWriter { writes: 0 };
+        let (run, session, task_id, calls, workspace) =
+            run_text_decision_turn_to_sink(true, Some(&checkpoint_path), true, &mut stdout);
+        let error = match run {
+            Err(error) => error,
+            Ok(_) => panic!("a broken JSONL writer must be returned to the caller"),
+        };
+
+        assert!(
+            error.to_string().contains("JSONL consumer disconnected"),
+            "{error}"
+        );
+        assert_eq!(calls.borrow().streaming, 1);
+        assert_eq!(
+            session
+                .get_task(task_id)
+                .expect("task remains recorded")
+                .state(),
+            TaskState::Running,
+            "Continue should leave the task ready to resume"
+        );
+        let checkpoint = std::fs::read(&checkpoint_path)
+            .expect("accepted pause checkpoint is written before the output error returns");
+        let restored = TaskSession::restore_checkpoint_in_workspace(&checkpoint, workspace.path())
+            .expect("saved pause checkpoint remains valid and restorable");
+        assert!(restored.get_task(task_id).is_some());
     }
 }

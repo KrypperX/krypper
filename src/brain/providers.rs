@@ -238,7 +238,7 @@ impl ProviderDecisionSource for OllamaDecisionSource {
 impl ProviderDecisionSource for GeminiDecisionSource {}
 impl ProviderDecisionSource for ResponsesDecisionSource {
     fn supports_text_deltas(&self) -> bool {
-        true
+        self.supports_cli_text_deltas()
     }
 
     fn choose_action_with_text_deltas(
@@ -258,7 +258,7 @@ impl ProviderDecisionSource for ResponsesDecisionSource {
 
 impl ProviderDecisionSource for AnthropicDecisionSource {
     fn supports_text_deltas(&self) -> bool {
-        true
+        self.supports_cli_text_deltas()
     }
 
     fn choose_action_with_text_deltas(

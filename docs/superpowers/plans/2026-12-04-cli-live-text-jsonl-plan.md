@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Text streaming requires the explicit `--json --stream-text-jsonl` option pair.
-- Responses and Anthropic adapters are the only supported text-stream adapters in this increment.
+- Only built-in Responses and Anthropic adapters support CLI text streaming in this increment; configured provider profiles retain the non-streaming path.
 - Preserve existing action validation, action budget, permission checks, provider request count, output routing, and default CLI behavior.
 - Never emit tool arguments, Anthropic thinking/signature deltas, prompts, or credentials.
 - No new dependencies, automatic fallback support, persistence, or replay-cursor claims.
@@ -24,6 +24,8 @@
 - Anthropic `thinking_delta` and `signature_delta` stay out of CLI output.
 - Partial streamed text cannot authorize or alter a tool action.
 - Unsupported adapters and automatic fallback fail before provider network access.
+- Configured Responses and Anthropic profiles reject text streaming before provider access.
+- An accepted pause checkpoint remains restorable if the text JSONL consumer disconnects.
 - Text events share the invocation sequence without changing the existing stream when the flag is absent.
 
 ---
@@ -95,4 +97,5 @@
 - [x] Document `--stream-text-jsonl`, supported adapters, partial-output semantics, and the absence of persistence/replay guarantees.
 - [x] Run focused provider and CLI tests, then `cargo test --all-targets --locked`.
 - [x] Run `cargo fmt --all -- --check`, `cargo check --all-targets --locked`, and strict Clippy.
+- [x] Confirm profile endpoints reject text streaming before provider access and an accepted pause checkpoint survives output failure.
 - [ ] Review the final diff and confirm defaults, provider request count, tool authorization, and existing JSONL output remain unchanged without the flag.

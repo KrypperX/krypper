@@ -267,10 +267,11 @@ krypper task --goal "Summarize the brief" --max-actions 3 \
   --json --stream-text-jsonl
 ```
 
-This opt-in is supported for built-in Responses and Anthropic Messages
-endpoints. Configured profile endpoints keep their existing non-streaming
-request path. The CLI forwards recognized text deltas from the same provider
-request used to choose the next task action. Text records use the existing
+This opt-in is supported only for built-in Responses and Anthropic Messages
+endpoints. Configured profile endpoints reject `--stream-text-jsonl` before a
+provider request and keep their existing non-streaming request path. The CLI
+forwards recognized text deltas from the same provider request used to choose
+the next task action. Text records use the existing
 version 1 JSONL envelope and share its invocation-local sequence with other
 events. Without the flag, `--json` continues to emit only its existing event
 types.

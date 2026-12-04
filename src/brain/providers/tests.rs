@@ -450,6 +450,14 @@ fn decision_source_registry_builds_each_builtin_protocol_adapter() {
             ))
             .expect("built-in factory creates its source");
         assert_eq!(source.adapter_id(), expected_adapter);
+        assert_eq!(
+            source.supports_text_deltas(),
+            matches!(
+                provider,
+                ModelProvider::OpenAi | ModelProvider::Xai | ModelProvider::Anthropic
+            ),
+            "native text previews follow the built-in endpoint contract: {provider:?}"
+        );
     }
 }
 
@@ -512,12 +520,9 @@ fn decision_source_registry_builds_profiles_for_every_existing_protocol_family()
             ))
             .expect("profile uses registered protocol adapter");
         assert_eq!(source.adapter_id(), expected_adapter);
-        assert_eq!(
-            source.supports_text_deltas(),
-            matches!(
-                protocol,
-                DecisionProtocol::Responses | DecisionProtocol::AnthropicMessages
-            )
+        assert!(
+            !source.supports_text_deltas(),
+            "configured profile endpoints keep the non-streaming path: {protocol:?}"
         );
     }
 }
