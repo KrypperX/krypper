@@ -135,6 +135,15 @@ pub(crate) fn parse_responses_response_with_metadata(
             "Responses output must not contain chat completion choices",
         ));
     }
+    if ["error", "incomplete_details"]
+        .iter()
+        .any(|field| response.get(field).is_some_and(|value| !value.is_null()))
+    {
+        return Err(ModelError::ProviderInvalidToolCall(
+            provider,
+            "provider reported a failed or incomplete response",
+        ));
+    }
     if response.get("status").and_then(Value::as_str) != Some("completed") {
         return Err(ModelError::ProviderInvalidToolCall(
             provider,

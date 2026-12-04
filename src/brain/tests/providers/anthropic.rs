@@ -1,7 +1,9 @@
 //! Anthropic Messages provider contract.
 
 use super::super::*;
-use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+use crate::agent_loop::{
+    run_goal_turn_with_budget, BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 pub(super) fn assert_anthropic_schema_supported(schema: &Value) {
@@ -386,5 +388,91 @@ fn hosted_provider_errors_never_echo_keys_or_response_bodies() {
         assert!(action.contains("401"));
         assert!(!action.contains(key));
         assert!(!action.contains("error\":{\"message"));
+    }
+}
+
+#[test]
+fn hosted_failure_envelopes_never_dispatch_tool_calls() {
+    let file = json!({"path":"must-not-exist.txt","contents":"blocked"});
+    let responses = json!({
+        "status":"completed",
+        "output":[super::openai::openai_function_call("create_file", file.clone())]
+    });
+    let messages = json!({
+        "stop_reason":"tool_use",
+        "content":[anthropic_tool_use("create_file", file)]
+    });
+    let error = json!({"message":"private-provider-error"});
+    for (provider, mut body, control, value) in [
+        (
+            ModelProvider::OpenAi,
+            responses.clone(),
+            "error",
+            error.clone(),
+        ),
+        (
+            ModelProvider::Xai,
+            responses,
+            "incomplete_details",
+            json!({"reason":"max_output_tokens"}),
+        ),
+        (ModelProvider::Anthropic, messages.clone(), "error", error),
+        (ModelProvider::Anthropic, messages, "type", json!("error")),
+    ] {
+        body[control] = value;
+        let (address, stop, server) = mock_server_recording_until_stopped(ok(body.to_string()));
+        let workspace = TempDir::new();
+        let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
+            let (mut session, task_id, turn_id) = running_turn();
+            let mut source = match provider {
+                ModelProvider::OpenAi | ModelProvider::Xai => {
+                    ModelDecisionSource::from_source_for_test(
+                        AdapterId::RESPONSES,
+                        ResponsesDecisionSource::with_endpoint(
+                            "test-model",
+                            if provider == ModelProvider::OpenAi {
+                                ResponsesProvider::OpenAi
+                            } else {
+                                ResponsesProvider::Xai
+                            },
+                            "local-test-key",
+                            2,
+                            format!("http://{address}/v1/responses"),
+                        ),
+                    )
+                }
+                ModelProvider::Anthropic => ModelDecisionSource::from_source_for_test(
+                    AdapterId::ANTHROPIC,
+                    AnthropicDecisionSource::with_endpoint(
+                        "test-model",
+                        "local-test-key",
+                        2,
+                        format!("http://{address}/v1/messages"),
+                    ),
+                ),
+                _ => unreachable!(),
+            };
+            let result = run_goal_turn_with_budget(
+                &mut session,
+                task_id,
+                turn_id,
+                "Reject provider failure",
+                2,
+                &mut source,
+            )
+            .expect("failure is recorded in the turn");
+            (result, session, task_id, turn_id)
+        });
+        stop.send(()).expect("stop recording server");
+        let requests = server.join().expect("join hosted provider mock");
+        assert_eq!(
+            result.stop_reason(),
+            GoalTurnStopReason::ActionFailed,
+            "{provider:?}: {control}"
+        );
+        assert_failed_turn(&result, &session, task_id, turn_id);
+        assert!(!workspace.path().join("must-not-exist.txt").exists());
+        assert_eq!(requests.len(), 1, "{provider:?}: {control}");
+        assert!(!format!("{result:?}").contains("private-provider-error"));
     }
 }

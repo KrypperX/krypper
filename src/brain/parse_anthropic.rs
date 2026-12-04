@@ -24,6 +24,14 @@ pub(crate) fn parse_anthropic_response_with_metadata(
     let provider = ModelProvider::Anthropic;
     let response: Value =
         serde_json::from_slice(response).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
+    if response.get("type").and_then(Value::as_str) == Some("error")
+        || response.get("error").is_some_and(|value| !value.is_null())
+    {
+        return Err(ModelError::ProviderInvalidToolCall(
+            provider,
+            "provider reported a Messages response error",
+        ));
+    }
     if response.get("stop_reason").and_then(Value::as_str) != Some("tool_use") {
         return Err(ModelError::ProviderInvalidToolCall(
             provider,
