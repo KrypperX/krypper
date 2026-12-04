@@ -888,30 +888,72 @@ fn responses_stream_rejects_text_event_with_a_tool_delta_payload() {
     server.join().expect("server completed");
 }
 
-fn serve_local_sse(body: &str) -> (String, std::thread::JoinHandle<()>) {
+fn serve_local_sse(body: &str) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+    serve_local_sse_chunks(&[body], false)
+}
+
+fn serve_local_sse_chunks(
+    chunks: &[&str],
+    pause_between_chunks: bool,
+) -> (String, std::thread::JoinHandle<Vec<u8>>) {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
     let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
-    let body = body.to_owned();
+    let chunks = chunks
+        .iter()
+        .map(|chunk| (*chunk).to_owned())
+        .collect::<Vec<_>>();
+    let body = chunks.concat();
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().expect("accept request");
+        socket.set_nodelay(true).expect("disable Nagle buffering");
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("set read timeout");
-        let mut request = [0_u8; 16384];
-        let count = socket.read(&mut request).expect("read request");
-        assert!(String::from_utf8_lossy(&request[..count]).contains("POST "));
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            let count = socket.read(&mut chunk).expect("read request");
+            assert_ne!(count, 0, "client closed before completing its request");
+            request.extend_from_slice(&chunk[..count]);
+            let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .expect("request content length");
+            if request.len() >= header_end + 4 + content_length {
+                break;
+            }
+        }
+        assert!(String::from_utf8_lossy(&request).starts_with("POST "));
+        let response_headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
         );
         socket
-            .write_all(response.as_bytes())
-            .expect("send SSE frames");
+            .write_all(response_headers.as_bytes())
+            .expect("send SSE response headers");
+        for chunk in chunks {
+            socket
+                .write_all(chunk.as_bytes())
+                .expect("send SSE frame chunk");
+            socket.flush().expect("flush SSE frame chunk");
+            if pause_between_chunks {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        request
     });
 
     (endpoint, server)
@@ -1277,6 +1319,290 @@ fn gemini_native_stream_uses_fixed_builtin_endpoint_only() {
 }
 
 #[test]
+fn gemini_native_stream_uses_generate_content_request_on_exact_stream_route() {
+    use super::{build_gemini_request_with_extensions, GeminiDecisionSource};
+    use serde_json::json;
+
+    let response = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{
+            "functionCall":{"name":"complete_task","args":{"result":"done"}}
+        }]}}]}),
+        json!({"candidates":[{"index":0,"finishReason":"STOP"}]})
+    );
+    let (base_endpoint, server) = serve_local_sse(&response);
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        format!("{base_endpoint}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+    );
+    let selection = source
+        .choose_with_streaming("goal", &[], None, None, true)
+        .expect("streamed action is complete");
+    assert!(matches!(
+        selection.action,
+        crate::agent_loop::WorkspaceAction::Complete { .. }
+    ));
+
+    let request = server.join().expect("server completed");
+    let header_end = request
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .expect("request headers ended");
+    let headers = String::from_utf8_lossy(&request[..header_end]);
+    let request_line = headers.lines().next().expect("request line");
+    assert!(
+        request_line.starts_with("POST /v1beta/models/test-model:streamGenerateContent?alt=sse ")
+    );
+    let header = |wanted: &str| {
+        headers.lines().skip(1).find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(wanted)
+                .then(|| value.trim().to_owned())
+        })
+    };
+    assert_eq!(header("accept").as_deref(), Some("text/event-stream"));
+    assert_eq!(header("content-type").as_deref(), Some("application/json"));
+    assert_eq!(
+        header("x-goog-api-key").as_deref(),
+        Some("local-gemini-key")
+    );
+    assert_eq!(header("authorization"), None);
+
+    let body_start = header_end + 4;
+    let body: serde_json::Value =
+        serde_json::from_slice(&request[body_start..]).expect("request body JSON");
+    let expected = build_gemini_request_with_extensions("test-model", "goal", &[], 1, None, &[])
+        .expect("build ordinary GenerateContent request");
+    let expected: serde_json::Value =
+        serde_json::from_slice(&expected).expect("ordinary request JSON");
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn gemini_native_stream_accepts_split_frames_and_keepalive_comments() {
+    use super::GeminiDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+    use serde_json::json;
+
+    let call = format!(
+        "data: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{
+            "functionCall":{"id":"split-call","name":"complete_task","args":{"result":"done"}}
+        }]}}]})
+    );
+    let terminal = format!(
+        "data: {}\n\n",
+        json!({"candidates":[{"index":0,"finishReason":"STOP"}]})
+    );
+    let split_at = call.len() / 2;
+    let chunks = [
+        &call[..split_at],
+        &call[split_at..],
+        ": keepalive\n\n",
+        &terminal[..terminal.len() / 2],
+        &terminal[terminal.len() / 2..],
+    ];
+    let (endpoint, server) = serve_local_sse_chunks(&chunks, true);
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        format!("{endpoint}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+    );
+
+    let selection = source
+        .choose_with_streaming("goal", &[], None, None, true)
+        .expect("split SSE frames with a comment heartbeat are valid");
+    assert_eq!(
+        selection.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("split-call")
+    );
+    server.join().expect("server completed");
+}
+
+#[test]
+fn gemini_native_stream_rejects_multiple_candidates() {
+    use super::GeminiDecisionSource;
+    use serde_json::json;
+
+    let response = format!(
+        "data: {}\n\n",
+        json!({"candidates":[
+            {"index":0,"finishReason":"STOP","content":{"parts":[{
+                "functionCall":{"name":"complete_task","args":{"result":"done"}}
+            }]}},
+            {"index":1,"finishReason":"STOP","content":{"parts":[{
+                "functionCall":{"name":"complete_task","args":{"result":"alternate"}}
+            }]}}
+        ]})
+    );
+    let (base_endpoint, server) = serve_local_sse(&response);
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        format!("{base_endpoint}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+    );
+
+    assert!(matches!(
+        source.choose_with_streaming("goal", &[], None, None, true),
+        Err(super::ModelError::ProviderInvalidToolCall(
+            super::ModelProvider::Gemini,
+            _
+        ))
+    ));
+    server.join().expect("server completed");
+}
+
+#[test]
+fn gemini_native_stream_rejects_duplicate_function_call_ids() {
+    use super::GeminiDecisionSource;
+    use serde_json::json;
+
+    let response = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"parts":[
+            {"functionCall":{"id":"duplicate-call","name":"complete_task","args":{"result":"first"}}},
+            {"functionCall":{"id":"duplicate-call","name":"complete_task","args":{"result":"second"}}}
+        ]}}]}),
+        json!({"candidates":[{"index":0,"finishReason":"STOP"}]})
+    );
+    let (base_endpoint, server) = serve_local_sse(&response);
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        format!("{base_endpoint}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+    );
+
+    assert!(matches!(
+        source.choose_with_streaming("goal", &[], None, None, true),
+        Err(super::ModelError::ProviderInvalidToolCall(
+            super::ModelProvider::Gemini,
+            _
+        ))
+    ));
+    server.join().expect("server completed");
+}
+
+#[test]
+fn gemini_native_stream_preserves_missing_function_call_id_parity() {
+    use super::GeminiDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+    use serde_json::json;
+
+    let response = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{
+            "functionCall":{"name":"complete_task","args":{"result":"done"}}
+        }]}}]}),
+        json!({"candidates":[{"index":0,"finishReason":"STOP"}]})
+    );
+    let (endpoint, server) = serve_local_sse(&response);
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        endpoint,
+    );
+    let streamed = source
+        .choose_with_streaming("goal", &[], None, None, true)
+        .expect("completed call without an optional ID");
+    server.join().expect("server completed");
+
+    let nonstreamed = super::parse_gemini_response_with_metadata(
+        json!({"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{
+            "functionCall":{"name":"complete_task","args":{"result":"done"}}
+        }]}}]})
+        .to_string()
+        .as_bytes(),
+        &super::super::AdvertisedToolNames::all_builtins(),
+    )
+    .expect("equivalent non-streaming decision");
+    assert_eq!(
+        streamed.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(streamed.action, nonstreamed.action);
+    assert_eq!(streamed.tool_call_id, None);
+    assert_eq!(streamed.tool_call_id, nonstreamed.tool_call_id);
+}
+
+#[test]
+fn gemini_native_stream_rejects_oversized_function_arguments() {
+    use super::GeminiDecisionSource;
+    use serde_json::json;
+
+    let response = format!(
+        "data: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"parts":[{
+            "functionCall":{"name":"create_file","args":{
+                "path":"large.txt","contents":"x".repeat(256 * 1024)
+            }}
+        }]}}]})
+    );
+    let (base_endpoint, server) = serve_local_sse(&response);
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        format!("{base_endpoint}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+    );
+
+    assert!(matches!(
+        source.choose_with_streaming("goal", &[], None, None, true),
+        Err(super::ModelError::ProviderResponseTooLarge(
+            super::ModelProvider::Gemini
+        ))
+    ));
+    server.join().expect("server completed");
+}
+
+#[test]
+fn gemini_native_stream_preserves_declared_extension_calls() {
+    use super::GeminiDecisionSource;
+    use serde_json::json;
+
+    let declaration = json!({
+        "type":"function",
+        "function":{
+            "name":"external_read",
+            "description":"Read an external path",
+            "parameters":{
+                "type":"object",
+                "properties":{"path":{"type":"string"}},
+                "required":["path"],
+                "additionalProperties":false
+            }
+        }
+    });
+    let response = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"candidates":[{"index":0,"content":{"parts":[{
+            "functionCall":{"name":"external_read","args":{"path":"gemini.txt"}}
+        }]}}]}),
+        json!({"candidates":[{"index":0,"finishReason":"STOP"}]})
+    );
+    let (base_endpoint, server) = serve_local_sse(&response);
+    let stream_endpoint =
+        format!("{base_endpoint}/v1beta/models/test-model:streamGenerateContent?alt=sse");
+    let mut source = GeminiDecisionSource::with_stream_endpoint_and_extensions_for_test(
+        "http://127.0.0.1:1/not-used".to_owned(),
+        stream_endpoint,
+        &[declaration],
+    );
+    let result = source.choose_with_streaming("goal", &[], None, None, true);
+    assert!(matches!(
+        result,
+        Err(super::ModelError::ProviderUnsupportedTool {
+            provider: super::ModelProvider::Gemini,
+            name,
+            arguments,
+        }) if name == "external_read" && arguments == json!({"path":"gemini.txt"})
+    ));
+    let request = server.join().expect("server completed");
+    assert!(String::from_utf8_lossy(&request).contains("external_read"));
+}
+
+#[test]
 fn gemini_native_stream_preserves_action_parity_and_requires_one_terminal_call() {
     use super::GeminiDecisionSource;
     use crate::agent_loop::WorkspaceAction;
@@ -1294,9 +1620,10 @@ fn gemini_native_stream_preserves_action_parity_and_requires_one_terminal_call()
             "id":"fixture-id","name":"complete_task","args":{"result":"done"}
         }}]}
     }]}));
+    let unfinished = frame(json!({"candidates":[{"index":0,"finishReason":""}]}));
     let terminal = frame(json!({"candidates":[{"index":0,"finishReason":"STOP"}]}));
     let usage = frame(json!({"usageMetadata":{"totalTokenCount":12}}));
-    let valid = format!("{preview}{call}{terminal}{usage}");
+    let valid = format!("{preview}{unfinished}{call}{terminal}{usage}");
 
     let validate = |body: &str| {
         let (endpoint, server) = serve_local_sse(body);
@@ -1341,6 +1668,21 @@ fn gemini_native_stream_preserves_action_parity_and_requires_one_terminal_call()
             frame(json!({"error":{"status":"UNAVAILABLE"}}))
         ),
         format!("{call}{terminal}{call}"),
+        format!(
+            "{}{}",
+            frame(json!({"candidates":[{"index":0,"content":{"parts":[{
+                "functionCall":{"name":"complete_task","args":{"result":"done"},"partialArgs":{"result":"do"}}
+            }]}}]})),
+            terminal
+        ),
+        format!(
+            "{}{}",
+            frame(json!({"candidates":[{"index":0,"content":{"parts":[{
+                "functionCall":{"name":"complete_task","args":{"result":"done"},"willContinue":true}
+            }]}}]})),
+            terminal
+        ),
+        format!("event: unexpected\n{call}{terminal}"),
         format!("{preview}data: malformed-json\n\n{terminal}"),
     ] {
         assert!(

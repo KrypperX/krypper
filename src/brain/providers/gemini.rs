@@ -74,8 +74,25 @@ impl GeminiDecisionSource {
     }
 
     #[cfg(test)]
-    pub(super) fn with_stream_endpoint_for_test(endpoint: String, stream_endpoint: String) -> Self {
+    pub(crate) fn with_stream_endpoint_for_test(endpoint: String, stream_endpoint: String) -> Self {
         let mut source = Self::with_endpoint("test-model", "local-gemini-key", 1, endpoint);
+        source.stream_endpoint = Some(stream_endpoint);
+        source
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_stream_endpoint_and_extensions_for_test(
+        endpoint: String,
+        stream_endpoint: String,
+        extension_declarations: &[Value],
+    ) -> Self {
+        let mut source = Self::with_endpoint_and_extensions(
+            "test-model",
+            "local-gemini-key",
+            1,
+            endpoint,
+            extension_declarations,
+        );
         source.stream_endpoint = Some(stream_endpoint);
         source
     }
@@ -177,6 +194,19 @@ impl GeminiDecisionSource {
             &request,
         )?;
         super::parse_gemini_response_with_metadata(&response, &advertised_tools)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn choose_action_streaming_for_test(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> WorkspaceAction {
+        self.choose_with_streaming(goal, observations, project_guidance, cancellation, true)
+            .map(|selection| selection.action)
+            .unwrap_or_else(super::action_from_error)
     }
 
     fn choose_with_cancellation(

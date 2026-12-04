@@ -17,6 +17,9 @@ fn invalid(message: &'static str) -> ModelError {
 
 impl GeminiStream {
     pub(in crate::brain::providers) fn push(&mut self, frame: SseFrame) -> Result<(), ModelError> {
+        if frame.event.is_some() {
+            return Err(invalid("unexpected named Gemini stream event"));
+        }
         let response: Value = serde_json::from_str(&frame.data)
             .map_err(|_| ModelError::ProviderInvalidJson(ModelProvider::Gemini))?;
         let object = response
@@ -89,12 +92,15 @@ impl GeminiStream {
             return Err(invalid("missing streamed content before completion"));
         }
         if let Some(reason) = candidate.get("finishReason") {
-            if reason.as_str() != Some("STOP") {
-                return Err(invalid(
-                    "provider did not finish the streamed candidate normally",
-                ));
+            match reason.as_str() {
+                Some("") => {}
+                Some("STOP") => self.stopped = true,
+                Some(_) | None => {
+                    return Err(invalid(
+                        "provider did not finish the streamed candidate normally",
+                    ));
+                }
             }
-            self.stopped = true;
         }
         Ok(())
     }
