@@ -4709,19 +4709,20 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
         .collect();
     let id = expected_id.unwrap();
     assert!(records.iter().all(|event| event["task_id"] == id));
-    assert_eq!(
-        records
-            .iter()
-            .find_map(|event| event["history_position"].as_u64()),
-        Some(lifecycle_position + 1)
-    );
-    assert_eq!(
-        records
-            .iter()
-            .filter(|event| event["type"] == "task_activity_recorded")
-            .find_map(|event| event["activity_position"].as_u64()),
-        Some(activity_position + 1)
-    );
+    let mut resumed_lifecycle_position = lifecycle_position;
+    let mut resumed_activity_position = activity_position;
+    for event in &records {
+        if let Some(position) = event["history_position"].as_u64() {
+            assert_eq!(position, resumed_lifecycle_position + 1);
+            resumed_lifecycle_position = position;
+        } else if event["type"] == "task_activity_recorded" {
+            let position = event["activity_position"].as_u64().unwrap();
+            assert_eq!(position, resumed_activity_position + 1);
+            resumed_activity_position = position;
+        }
+    }
+    assert!(resumed_lifecycle_position > lifecycle_position);
+    assert!(resumed_activity_position > activity_position);
     let outcome = records.last().unwrap();
     assert_eq!(outcome["type"], "task_outcome");
     assert_eq!(outcome["outcome"], "succeeded");
