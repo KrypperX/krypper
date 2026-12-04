@@ -98,4 +98,4 @@
 - [x] Run focused provider and CLI tests, then `cargo test --all-targets --locked`.
 - [x] Run `cargo fmt --all -- --check`, `cargo check --all-targets --locked`, and strict Clippy.
 - [x] Confirm profile endpoints reject text streaming before provider access and an accepted pause checkpoint survives output failure.
-- [ ] Review the final diff and confirm defaults, provider request count, tool authorization, and existing JSONL output remain unchanged without the flag.
+- [x] Review the final diff and confirm defaults, provider request count, tool authorization, and existing JSONL output remain unchanged without the flag.
