@@ -1,0 +1,142 @@
+name: CI completion signal
+
+on:
+  workflow_run:
+    workflows: [Verify, MSRV, Coverage, CodeQL]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ci-completion-signal-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  signal:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      checks: read
+      pull-requests: write
+    steps:
+      # Default-branch code only; do not check out or execute PR code or artifacts.
+      - name: Post exact-head CI status
+        env:
+          SIGNAL_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import time
+          from urllib.request import Request, urlopen
+
+          CHECKS = {
+              "verify": "github-actions",
+              "msrv": "github-actions",
+              "coverage": "github-actions",
+              "verify-platforms (ubuntu-latest, true)": "github-actions",
+              "verify-platforms (macos-15, false)": "github-actions",
+              "verify-platforms (windows-latest, false)": "github-actions",
+              "Analyze (rust)": "github-actions",
+              "CodeQL": "github-advanced-security",
+          }
+
+          def verdict(checks, head):
+              exact = {}
+              for check in checks:
+                  name = check["name"]
+                  if (check["head_sha"] == head and name in CHECKS
+                          and check["app"]["slug"] == CHECKS[name]
+                          and (name not in exact or check["id"] > exact[name]["id"])):
+                      exact[name] = check
+              if any(c["status"] == "completed" and c["conclusion"] in
+                     {"failure", "timed_out", "action_required", "startup_failure"}
+                     for c in exact.values()):
+                  return "failed"
+              if (set(exact) == set(CHECKS) and all(c["status"] == "completed"
+                      for c in exact.values())):
+                  return "passed" if all(c["conclusion"] == "success"
+                                         for c in exact.values()) else "not-passed"
+              return None
+
+          def matches(pr, repo_id, head):
+              return (pr["state"] == "open"
+                      and pr["base"]["ref"] == "main"
+                      and (pr["base"]["repo"] or {}).get("id") == repo_id
+                      and (pr["head"]["repo"] or {}).get("id") == repo_id
+                      and pr["head"]["sha"] == head)
+
+          def send_signal(call, event, repository_id, wait=time.sleep):
+              run = event["workflow_run"]
+              if (event["action"] != "completed"
+                      or run["event"] != "pull_request"
+                      or (run["head_repository"] or {}).get("id") != repository_id):
+                  return
+              head = run["head_sha"]
+              if not re.fullmatch(r"[0-9a-f]{40}", head):
+                  return
+              candidates = [p["number"] for p in run.get("pull_requests", [])]
+              if not candidates:
+                  candidates = [p["number"] for p in
+                                call(f"/commits/{head}/pulls?per_page=100")]
+              numbers = {n for n in candidates if type(n) is int and n > 0}
+              matching = [n for n in sorted(numbers)
+                          if matches(call(f"/pulls/{n}"), repository_id, head)]
+              if len(matching) != 1:
+                  return
+              number = matching[0]
+              # The CodeQL check can appear shortly after its workflow completes.
+              for attempt in range(5):
+                  checks = call(f"/commits/{head}/check-runs?filter=latest&per_page=100")
+                  if checks["total_count"] > 100:
+                      return  # Do not use a partial or ambiguous result.
+                  outcome = verdict(checks["check_runs"], head)
+                  if outcome:
+                      break
+                  if attempt < 4:
+                      wait(8)
+              else:
+                  return
+              body = (f"<!-- krypper-ci-signal:v1 {head} {outcome} -->\n"
+                      f"CI: **{outcome}** for `{head[:7]}`. "
+                      "See the Checks tab for details.")
+              path = f"/issues/{number}/comments"
+              # The comment is a signal, not authority. Do not duplicate it.
+              for page in range(1, 6):
+                  comments = call(f"{path}?per_page=100&page={page}")
+                  if any(c["user"]["login"] == "github-actions[bot]"
+                         and c["body"] == body for c in comments):
+                      return
+                  if len(comments) < 100:
+                      break
+              else:
+                  return
+              if matches(call(f"/pulls/{number}"), repository_id, head):
+                  call(path, {"body": body})
+
+          def main():
+              repo = os.environ["GITHUB_REPOSITORY"]
+              if repo.lower() != "krypperx/krypper":
+                  return
+              root = f"https://api.github.com/repos/{repo}"
+              headers = {
+                  "Authorization": "Bearer " + os.environ["SIGNAL_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "krypper-ci-signal",
+              }
+
+              def call(path, payload=None):
+                  data = None if payload is None else json.dumps(payload).encode()
+                  with urlopen(Request(root + path, data=data, headers=headers),
+                               timeout=8) as response:
+                      return json.load(response)
+
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as handle:
+                  event = json.load(handle)
+              send_signal(call, event, int(os.environ["GITHUB_REPOSITORY_ID"]))
+
+          if __name__ == "__main__":
+              main()
