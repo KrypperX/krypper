@@ -29,6 +29,7 @@ impl TryFrom<&str> for GeminiModelName {
 /// Bounded Gemini decision source with optional extension declarations.
 pub struct GeminiDecisionSource {
     pub(super) core: HostedSourceCore,
+    stream_endpoint: Option<String>,
 }
 
 impl GeminiDecisionSource {
@@ -39,7 +40,15 @@ impl GeminiDecisionSource {
     ) -> Result<Self, &'static str> {
         let model = model.into();
         let endpoint = super::gemini_generate_content_endpoint(&model)?;
-        Ok(Self::with_url(model, api_key, action_budget, endpoint, &[]))
+        let stream_endpoint = format!(
+            "{}:streamGenerateContent?alt=sse",
+            endpoint
+                .strip_suffix(":generateContent")
+                .ok_or("invalid Gemini endpoint")?
+        );
+        let mut source = Self::with_url(model, api_key, action_budget, endpoint, &[]);
+        source.stream_endpoint = Some(stream_endpoint);
+        Ok(source)
     }
 
     pub(crate) fn with_profile_endpoint(
@@ -62,6 +71,18 @@ impl GeminiDecisionSource {
         endpoint: String,
     ) -> Self {
         Self::with_url(model, api_key.into(), action_budget, endpoint, &[])
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_stream_endpoint_for_test(endpoint: String, stream_endpoint: String) -> Self {
+        let mut source = Self::with_endpoint("test-model", "local-gemini-key", 1, endpoint);
+        source.stream_endpoint = Some(stream_endpoint);
+        source
+    }
+
+    #[cfg(test)]
+    pub(super) fn configured_stream_endpoint(&self) -> Option<&str> {
+        self.stream_endpoint.as_deref()
     }
 
     /// Create a source that advertises host-authorized extension declarations.
@@ -89,6 +110,7 @@ impl GeminiDecisionSource {
         extension_declarations: &[Value],
     ) -> Self {
         Self {
+            stream_endpoint: None,
             core: HostedSourceCore::new(
                 model,
                 api_key,
@@ -99,12 +121,20 @@ impl GeminiDecisionSource {
         }
     }
 
-    fn choose(
+    pub(super) fn choose_with_streaming(
         &mut self,
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+        streaming: bool,
     ) -> Result<DecisionSelection, ModelError> {
+        if task_cancellation_requested(cancellation) {
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
         let remaining = self.core.consume_decision_budget()?;
         let request = super::build_gemini_request_with_extensions(
             &self.core.model,
@@ -115,6 +145,29 @@ impl GeminiDecisionSource {
             &self.core.extension_declarations,
         )?;
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
+        if let Some(endpoint) = self.stream_endpoint.as_deref().filter(|_| streaming) {
+            let mut assembled = super::streaming::GeminiStream::default();
+            super::post_hosted_sse_with_headers_cancellation(
+                &self.core.agent,
+                ModelProvider::Gemini,
+                endpoint,
+                &self.core.api_key,
+                &[],
+                &request,
+                cancellation,
+                |frame| assembled.push(frame),
+            )?;
+            if task_cancellation_requested(cancellation) {
+                return Ok(DecisionSelection {
+                    action: WorkspaceAction::Cancel,
+                    tool_call_id: None,
+                });
+            }
+            return super::parse_gemini_response_with_metadata(
+                &assembled.finish()?,
+                &advertised_tools,
+            );
+        }
         let response = super::post_hosted(
             &self.core.agent,
             ModelProvider::Gemini,
@@ -133,13 +186,13 @@ impl GeminiDecisionSource {
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<DecisionSelection, ModelError> {
-        if task_cancellation_requested(cancellation) {
-            return Ok(DecisionSelection {
-                action: WorkspaceAction::Cancel,
-                tool_call_id: None,
-            });
-        }
-        self.choose(goal, observations, project_guidance)
+        self.choose_with_streaming(
+            goal,
+            observations,
+            project_guidance,
+            cancellation,
+            stream_flag_enabled(std::env::var_os("KRYPPER_GEMINI_STREAM").as_deref()),
+        )
     }
 }
 

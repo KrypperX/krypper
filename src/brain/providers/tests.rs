@@ -888,13 +888,14 @@ fn responses_stream_rejects_text_event_with_a_tool_delta_payload() {
     server.join().expect("server completed");
 }
 
-fn serve_local_sse(body: &'static str) -> (String, std::thread::JoinHandle<()>) {
+fn serve_local_sse(body: &str) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
     let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
+    let body = body.to_owned();
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().expect("accept request");
         socket
@@ -1258,6 +1259,139 @@ fn responses_stream_stops_processing_frames_after_task_cancellation() {
 }
 
 #[test]
+fn gemini_native_stream_uses_fixed_builtin_endpoint_only() {
+    use super::GeminiDecisionSource;
+    let source = GeminiDecisionSource::new("test-model", "key".to_owned(), 1).unwrap();
+    assert_eq!(
+        source.configured_stream_endpoint(),
+        Some("https://generativelanguage.googleapis.com/v1beta/models/test-model:streamGenerateContent?alt=sse")
+    );
+    let profile = GeminiDecisionSource::with_profile_endpoint(
+        "test-model",
+        "key".to_owned(),
+        1,
+        "https://models.example/sample:generateContent".to_owned(),
+    )
+    .unwrap();
+    assert_eq!(profile.configured_stream_endpoint(), None);
+}
+
+#[test]
+fn gemini_native_stream_preserves_action_parity_and_requires_one_terminal_call() {
+    use super::GeminiDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+    use serde_json::json;
+
+    fn frame(value: serde_json::Value) -> String {
+        format!("data: {value}\n\n")
+    }
+
+    let preview = frame(json!({"candidates":[{
+        "content":{"role":"model","parts":[{"text":"provisional"}]}
+    }]}));
+    let call = frame(json!({"candidates":[{
+        "index":0,"content":{"parts":[{"functionCall":{
+            "id":"fixture-id","name":"complete_task","args":{"result":"done"}
+        }}]}
+    }]}));
+    let terminal = frame(json!({"candidates":[{"index":0,"finishReason":"STOP"}]}));
+    let usage = frame(json!({"usageMetadata":{"totalTokenCount":12}}));
+    let valid = format!("{preview}{call}{terminal}{usage}");
+
+    let validate = |body: &str| {
+        let (endpoint, server) = serve_local_sse(body);
+        let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+            "http://127.0.0.1:1/not-the-stream".to_owned(),
+            endpoint,
+        );
+        let result = source.choose_with_streaming("goal", &[], None, None, true);
+        server.join().expect("Gemini stream fixture completed");
+        result
+    };
+    let streamed = validate(&valid).expect("completed Gemini call");
+    let nonstreamed = super::parse_gemini_response_with_metadata(
+        json!({"candidates":[{
+            "finishReason":"STOP","content":{"role":"model","parts":[{"functionCall":{
+                "id":"fixture-id","name":"complete_task","args":{"result":"done"}
+            }}]}
+        }]})
+        .to_string()
+        .as_bytes(),
+        &super::super::AdvertisedToolNames::all_builtins(),
+    )
+    .expect("equivalent complete Gemini call");
+    assert_eq!(
+        streamed.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(streamed.action, nonstreamed.action);
+    assert_eq!(streamed.tool_call_id, nonstreamed.tool_call_id);
+
+    for body in [
+        format!("{preview}{call}"),
+        format!("{call}{call}{terminal}"),
+        format!(
+            "{call}{}",
+            frame(json!({"candidates":[{"finishReason":"MAX_TOKENS"}]}))
+        ),
+        format!(
+            "{call}{terminal}{}",
+            frame(json!({"error":{"status":"UNAVAILABLE"}}))
+        ),
+        format!("{call}{terminal}{call}"),
+        format!("{preview}data: malformed-json\n\n{terminal}"),
+    ] {
+        assert!(
+            validate(&body).is_err(),
+            "unexpected usable action for {body}"
+        );
+    }
+}
+
+#[test]
+fn gemini_native_stream_does_not_accept_a_call_arriving_after_cancellation() {
+    use super::GeminiDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let fixture = serve_controlled_sse(
+        "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"complete_task\",\"args\":{\"result\":\"done\"}}}]}}]}\n\n"
+    );
+    let mut source = GeminiDecisionSource::with_stream_endpoint_for_test(
+        "http://127.0.0.1:1/not-the-stream".to_owned(),
+        fixture.endpoint.clone(),
+    );
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancelled);
+    let worker = std::thread::spawn(move || {
+        source.choose_with_streaming("goal", &[], None, Some(&signal), true)
+    });
+    fixture
+        .request_received
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    fixture.send_headers.send(()).unwrap();
+    fixture
+        .headers_sent
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    cancelled.store(true, Ordering::SeqCst);
+    fixture.send_body.send(()).unwrap();
+    let _ = fixture
+        .body_write_succeeded
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    let selection = worker.join().unwrap().expect("cancelled decision");
+    assert_eq!(selection.action, WorkspaceAction::Cancel);
+    assert!(selection.tool_call_id.is_none());
+    fixture.server.join().unwrap();
+}
+
+#[test]
 fn anthropic_stream_stops_processing_frames_after_task_cancellation() {
     use super::AnthropicDecisionSource;
     use crate::agent_loop::WorkspaceAction;
@@ -1433,6 +1567,7 @@ fn provider_capability_registry_covers_every_cli_provider() {
             matches!(
                 descriptor.protocol,
                 DecisionProtocol::OllamaChat
+                    | DecisionProtocol::GeminiGenerateContent
                     | DecisionProtocol::Responses
                     | DecisionProtocol::AnthropicMessages
             ),

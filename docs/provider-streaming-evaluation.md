@@ -4,7 +4,7 @@ Checked 2026-12-04 against the Product provider catalog and current official
 provider documentation. This evaluates protocol claims for the built-in routes;
 it does not make live requests or establish account/model interoperability.
 
-## Current Krypper status
+## Krypper status at the time of evaluation
 
 Krypper currently declares native decision streaming for OpenAI Responses, xAI
 Responses, Anthropic Messages, and Ollama. Gemini and the seven built-in

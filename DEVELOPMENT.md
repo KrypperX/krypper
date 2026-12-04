@@ -406,7 +406,8 @@ The two streaming opt-ins serve different purposes:
 | Built-in xAI Responses | SSE: `KRYPPER_RESPONSES_STREAM=1` | Yes |
 | Built-in Anthropic Messages | SSE: `KRYPPER_ANTHROPIC_STREAM=1` | Yes |
 | Built-in local Ollama | NDJSON: `KRYPPER_OLLAMA_STREAM=1` | No |
-| Gemini and OpenAI-compatible chat completions (listed below) | No | No |
+| Built-in Gemini GenerateContent | SSE: `KRYPPER_GEMINI_STREAM=1` | No |
+| OpenAI-compatible chat completions (listed below) | No | No |
 | Configured profile endpoints | No | No |
 
 The environment variables opt ordinary action decisions into streamed action
@@ -428,10 +429,9 @@ request.
 
 #### Non-streaming paths: Gemini and compatible chat
 
-The table below describes Krypper's current adapters, not each service's
-upstream streaming capability. All of these selections keep the ordinary
-non-streaming decision path even when a native-stream opt-in for a different
-adapter is enabled.
+The table below describes the ordinary non-streaming path for each selection.
+Only the built-in Gemini route has a separate opt-in here; configured profiles
+remain non-streaming. A flag for a different adapter does not switch a route.
 
 | Selector | Current request and offline evidence |
 | --- | --- |
@@ -449,13 +449,16 @@ part and termination handling. The [Chat Completions streaming reference](https:
 defines indexed deltas and finish reasons, not the completed
 `message.tool_calls` shape that Krypper reads today. That reference is a
 protocol baseline, not proof that every compatible endpoint implements it
-identically. Keep these requests non-streaming until a provider-specific
+identically. Keep compatible-chat requests non-streaming until a provider-specific
 fixture proves a complete single call, correct terminal handling and
 non-execution on truncation. A future implementation must reuse the existing
 provider validation and must not retry a partial response as a new action.
-This evaluation uses source and offline fixtures only; it does not add an
-adapter or claim live support. Provider-specific upstream evidence, route
-constraints, and remaining uncertainties are documented in the
+The Gemini opt-in uses `streamGenerateContent?alt=sse` with the existing
+request/validation path. It accepts one complete structured function call only
+after a normal candidate finish; it does not stream argument fragments or CLI
+text previews. Offline fixtures do not establish live model interoperability.
+Provider-specific upstream evidence, route constraints, and remaining
+uncertainties are documented in the
 [provider streaming evaluation](docs/provider-streaming-evaluation.md).
 
 Offline local-HTTP integration fixtures exercise successful completion,

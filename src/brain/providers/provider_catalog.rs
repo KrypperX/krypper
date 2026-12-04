@@ -275,7 +275,7 @@ const BUILT_IN_PROVIDERS: &[ProviderDescriptor] = &[
         label: "Gemini",
         setup_label: "Google Gemini",
         protocol: DecisionProtocol::GeminiGenerateContent,
-        native_decision_streaming: false,
+        native_decision_streaming: true,
         adapter_id: AdapterId::GEMINI,
         endpoint: ProviderEndpoint::GeminiModelPath {
             base: "https://generativelanguage.googleapis.com/v1beta/models",
