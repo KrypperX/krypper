@@ -49,7 +49,7 @@ fn running_workspace_turn(workspace: &TempDir) -> (TaskSession, uuid::Uuid, uuid
 #[test]
 fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() {
     let name = "must-not-exist.txt";
-    let body = format!(
+    let prefix = format!(
         "{}{}",
         tool_delta(
             "create_file",
@@ -58,34 +58,45 @@ fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() 
         ),
         terminal_tool_finish()
     );
-    let (address, server) = mock_server(vec![ok(body)]);
-    let workspace = TempDir::new();
-    let (result, session, task_id, turn_id) = {
+    for (scenario, body) in [
+        ("missing DONE", prefix.clone()),
+        (
+            "error before DONE",
+            format!(
+                "{prefix}data: {{\"error\":{{\"code\":\"server_error\"}}}}\n\ndata: [DONE]\n\n"
+            ),
+        ),
+    ] {
+        let (address, stop_server, server) = mock_server_recording_until_stopped(ok(body));
+        let workspace = TempDir::new();
         let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
         let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
             "openai/gpt-oss-120b",
             "local-groq-test-key",
-            1,
-            format!("http://{address}/v1/chat/completions"),
+            2,
+            format!("http://{address}/openai/v1/chat/completions"),
         );
         let result = run_goal_turn_with_budget(
             &mut session,
             task_id,
             turn_id,
             "Create a marker file",
-            1,
+            2,
             &mut source,
-        )
-        .expect("provider failure is recorded in the turn");
-        (result, session, task_id, turn_id)
-    };
-
-    assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
-    assert_failed_turn(&result, &session, task_id, turn_id);
-    assert!(!workspace.path().join(name).exists());
-    let requests = server.join().expect("join one-request Groq fixture");
-    assert_eq!(requests.len(), 1);
-    assert_eq!(request_body(&requests[0])["stream"], true);
+        );
+        stop_server.send(()).expect("stop Groq request recording");
+        let requests = server.join().expect("join Groq request recorder");
+        let result = result.expect("provider failure is recorded in the turn");
+        assert_eq!(
+            result.stop_reason(),
+            GoalTurnStopReason::ActionFailed,
+            "{scenario}"
+        );
+        assert_failed_turn(&result, &session, task_id, turn_id);
+        assert!(!workspace.path().join(name).exists(), "{scenario}");
+        assert_eq!(requests.len(), 1, "unexpected replay after {scenario}");
+        assert_eq!(request_body(&requests[0])["stream"], true, "{scenario}");
+    }
 }
 
 #[test]
