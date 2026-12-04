@@ -683,13 +683,14 @@ impl ModelDecisionSource {
         self.source.supports_text_deltas()
     }
 
-    pub(crate) fn choose_action_with_text_deltas(
+    fn choose_with_context(
         &mut self,
-        goal: &str,
         observations: &[WorkspaceObservation],
-        guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
-        on_text: &mut dyn FnMut(String),
+        decide: impl FnOnce(
+            &mut dyn ProviderDecisionSource,
+            &[WorkspaceObservation],
+        ) -> Result<DecisionSelection, ModelError>,
     ) -> DecisionSelection {
         if task_cancellation_requested(cancellation) {
             return DecisionSelection {
@@ -698,29 +699,14 @@ impl ModelDecisionSource {
             };
         }
         let selection = match self.model_observations(observations) {
-            Ok(Some(compacted)) => self.source.choose_action_with_text_deltas(
-                goal,
-                &compacted,
-                guidance,
-                cancellation,
-                on_text,
-            ),
-            Ok(None) => self.source.choose_action_with_text_deltas(
-                goal,
-                observations,
-                guidance,
-                cancellation,
-                on_text,
-            ),
+            Ok(Some(compacted)) => decide(self.source.as_mut(), &compacted),
+            Ok(None) => decide(self.source.as_mut(), observations),
             Err(error) => Err(error),
         };
-        let selection = match selection {
-            Ok(selection) => selection,
-            Err(error) => DecisionSelection {
-                action: action_from_error(error),
-                tool_call_id: None,
-            },
-        };
+        let selection = selection.unwrap_or_else(|error| DecisionSelection {
+            action: action_from_error(error),
+            tool_call_id: None,
+        });
         if task_cancellation_requested(cancellation) {
             DecisionSelection {
                 action: WorkspaceAction::Cancel,
@@ -729,6 +715,25 @@ impl ModelDecisionSource {
         } else {
             selection
         }
+    }
+
+    pub(crate) fn choose_action_with_text_deltas(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+        on_text: &mut dyn FnMut(String),
+    ) -> DecisionSelection {
+        self.choose_with_context(observations, cancellation, |source, observations| {
+            source.choose_action_with_text_deltas(
+                goal,
+                observations,
+                guidance,
+                cancellation,
+                on_text,
+            )
+        })
     }
 
     pub(crate) fn set_observation_context_budget(
@@ -854,34 +859,9 @@ impl BoundedDecisionSource for ModelDecisionSource {
         guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
     ) -> DecisionSelection {
-        if task_cancellation_requested(cancellation) {
-            return DecisionSelection {
-                action: WorkspaceAction::Cancel,
-                tool_call_id: None,
-            };
-        }
-        let selection = match self.model_observations(observations) {
-            Ok(Some(compacted)) => {
-                self.source
-                    .choose_action_with_metadata(goal, &compacted, guidance, cancellation)
-            }
-            Ok(None) => {
-                self.source
-                    .choose_action_with_metadata(goal, observations, guidance, cancellation)
-            }
-            Err(error) => DecisionSelection {
-                action: action_from_error(error),
-                tool_call_id: None,
-            },
-        };
-        if task_cancellation_requested(cancellation) {
-            DecisionSelection {
-                action: WorkspaceAction::Cancel,
-                tool_call_id: None,
-            }
-        } else {
-            selection
-        }
+        self.choose_with_context(observations, cancellation, |source, observations| {
+            Ok(source.choose_action_with_metadata(goal, observations, guidance, cancellation))
+        })
     }
 }
 
