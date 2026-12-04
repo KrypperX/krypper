@@ -464,7 +464,8 @@ are checked against the non-streaming action parsers for OpenAI, xAI, and
 Anthropic. Ollama local-HTTP fixtures also compare the streamed action path to
 its existing parser and reject incomplete streams. CLI turn fixtures verify
 the opt-in JSONL projection and unchanged validated action result. None of
-these fixtures prove live provider interoperability.
+these fixtures prove live provider interoperability. For an explicitly approved
+synthetic call, see the [live streaming smoke runbook](docs/live-provider-streaming-smoke.md).
 
 Stream sequence numbers are scoped to a single emitter, not to the persisted
 TaskSession lifecycle or activity histories. The independent lifecycle and
