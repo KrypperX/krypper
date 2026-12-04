@@ -4553,6 +4553,190 @@ fn task_history_event_flag_requires_json_and_rejects_duplicates() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("saved.json");
+    let path = checkpoint.to_str().unwrap();
+    let mut first_process = command(
+        Some(&workspace),
+        &[
+            "task",
+            "--json",
+            "--task-outcome-events",
+            "--task-history-events",
+            "--no-config",
+            "--goal",
+            "private-goal-sentinel",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            path,
+        ],
+    );
+    let mut child = first_process
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start task with a listening frontend");
+    // Drop the real pipe before allowing the task to reach the pause boundary.
+    drop(child.stdout.take().expect("frontend stdout pipe"));
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"create first.txt private-content-sentinel\ncontinue\n")
+        .unwrap();
+    let disconnected = child.wait_with_output().unwrap();
+    assert_eq!(
+        disconnected.status.code(),
+        Some(1),
+        "{}",
+        stderr(&disconnected)
+    );
+    assert!(stderr(&disconnected).contains("krypper: error:"));
+    assert!(disconnected.stdout.is_empty());
+    let saved_bytes = fs::read(&checkpoint).expect("pause survived the disconnected stdout");
+    let first = workspace.join("first.txt");
+    assert_eq!(
+        fs::read_to_string(&first).unwrap(),
+        "private-content-sentinel"
+    );
+    fs::write(&first, "edited while disconnected").unwrap();
+
+    let mut cursor = String::new();
+    let mut expected_id = None;
+    let mut lifecycle_position = 0;
+    let mut activity_position = 0;
+    let mut activity_kinds = Vec::new();
+    // Consume small read-only pages before using their final cursor to resume.
+    for _ in 0..16 {
+        let mut args = vec!["task-history", path, "--format", "events", "--limit", "1"];
+        if !cursor.is_empty() {
+            args.extend(["--after", cursor.as_str()]);
+        }
+        let output = run(Some(&workspace), &args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(!stdout(&output).contains("private-"));
+        let page: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let id = page["task_id"].as_str().unwrap();
+        assert_eq!(expected_id.get_or_insert_with(|| id.to_owned()), id);
+        assert_eq!(page["task_state"], "running");
+        let events = page["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .filter(|event| event["history_position"].is_u64())
+                .count()
+                <= 1,
+            "one lifecycle record per requested page"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|event| event["activity_position"].is_u64())
+                .count()
+                <= 1,
+            "one activity record per requested page"
+        );
+        for event in events {
+            assert_eq!(event["task_id"], id);
+            if let Some(position) = event["history_position"].as_u64() {
+                assert_eq!(position, lifecycle_position + 1);
+                lifecycle_position = position;
+            } else {
+                activity_kinds.push(event["kind"].as_str().unwrap().to_owned());
+                let position = event["activity_position"].as_u64().unwrap();
+                assert_eq!(position, activity_position + 1);
+                activity_position = position;
+            }
+        }
+        let next = page["next_cursor"].as_str().unwrap();
+        assert_ne!(next, cursor);
+        cursor = next.to_owned();
+        if page["has_more"] == false {
+            break;
+        }
+    }
+    let last = run(
+        Some(&workspace),
+        &[
+            "task-history",
+            path,
+            "--format",
+            "events",
+            "--after",
+            &cursor,
+        ],
+    );
+    assert!(last.status.success(), "{}", stderr(&last));
+    assert!(!stdout(&last).contains("private-"));
+    let last: serde_json::Value = serde_json::from_slice(&last.stdout).unwrap();
+    assert_eq!(last["has_more"], false);
+    assert!(
+        last["events"].as_array().unwrap().is_empty(),
+        "must reach end of history"
+    );
+    assert!(lifecycle_position > 0 && activity_position > 0);
+    assert_eq!(activity_kinds, ["file_created", "continued"]);
+
+    let resumed = run_with_input_before_deadline(
+        &workspace,
+        &[
+            "task",
+            "--json",
+            "--task-outcome-events",
+            "--task-history-events",
+            "--no-config",
+            "--resume",
+            path,
+            "--task-history-after",
+            &cursor,
+            "--max-actions",
+            "3",
+        ],
+        b"create second.txt new\ncomplete done\n",
+    );
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    assert!(!stdout(&resumed).contains("private-"));
+    let records: Vec<serde_json::Value> = stdout(&resumed)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every resumed stdout line is JSON"))
+        .collect();
+    let id = expected_id.unwrap();
+    assert!(records.iter().all(|event| event["task_id"] == id));
+    let mut resumed_lifecycle_position = lifecycle_position;
+    let mut resumed_activity_position = activity_position;
+    for event in &records {
+        if let Some(position) = event["history_position"].as_u64() {
+            assert_eq!(position, resumed_lifecycle_position + 1);
+            resumed_lifecycle_position = position;
+        } else if event["type"] == "task_activity_recorded" {
+            let position = event["activity_position"].as_u64().unwrap();
+            assert_eq!(position, resumed_activity_position + 1);
+            resumed_activity_position = position;
+        }
+    }
+    assert!(resumed_lifecycle_position > lifecycle_position);
+    assert!(resumed_activity_position > activity_position);
+    let outcome = records.last().unwrap();
+    assert_eq!(outcome["type"], "task_outcome");
+    assert_eq!(outcome["outcome"], "succeeded");
+    assert_eq!(
+        fs::read_to_string(first).unwrap(),
+        "edited while disconnected"
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("second.txt")).unwrap(),
+        "new"
+    );
+    assert_eq!(fs::read(checkpoint).unwrap(), saved_bytes);
+}
+
 #[test]
 fn task_history_resume_starts_after_a_verified_saved_prefix() {
     let temporary = TempDir::new();
