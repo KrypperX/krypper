@@ -1,3 +1,10 @@
+mod live;
+
+pub use live::{
+    prepare_live_task_history_page, LiveTaskHistoryDeliveryError, LiveTaskHistoryPage,
+    LiveTaskHistoryProgress,
+};
+
 use crate::task_lifecycle::{TaskActivityEvent, TaskHistoryEvent, TaskSession};
 use std::fmt;
 use uuid::Uuid;

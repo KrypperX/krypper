@@ -35,8 +35,9 @@ pub(crate) use projection::{project_task_activity_event, project_task_lifecycle_
 pub use provider::emit_provider_text_delta;
 pub(crate) use replay::read_checkpoint_history_page;
 pub use replay::{
-    read_task_history_page, TaskHistoryCursor, TaskHistoryPage, TaskHistoryReadError,
-    MAX_HISTORY_PAGE_PER_LOG,
+    prepare_live_task_history_page, read_task_history_page, LiveTaskHistoryDeliveryError,
+    LiveTaskHistoryPage, LiveTaskHistoryProgress, TaskHistoryCursor, TaskHistoryPage,
+    TaskHistoryReadError, MAX_HISTORY_PAGE_PER_LOG,
 };
 pub use sink::{write_activity_positions, JsonlSink, TextSink};
 
