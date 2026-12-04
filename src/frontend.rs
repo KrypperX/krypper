@@ -7,7 +7,7 @@ use crate::streaming::{
     history_cursor_at_validated_positions, prepare_live_task_history_page, LiveTaskHistoryPage,
     TaskHistoryCursor, TaskHistoryReadError,
 };
-use crate::task_lifecycle::{TaskSession, TaskState};
+use crate::task_lifecycle::{TaskSession, TaskState, TurnSnapshot};
 use std::{error::Error, fmt};
 use uuid::Uuid;
 
@@ -90,6 +90,10 @@ pub struct FrontendTaskSnapshot {
     pub session_id: Uuid,
     pub task_id: Uuid,
     pub state: TaskState,
+    /// Most recently created turn and its current state, when one exists.
+    /// This may be pending or terminal and does not authorize commands or
+    /// identify every active turn.
+    pub latest_turn: Option<TurnSnapshot>,
     /// End of both logs at the time of the snapshot. Use only to start a
     /// fresh, current-state view; this is not an acknowledgement of records
     /// the frontend has not read. Older history still needs a separate read.
@@ -163,6 +167,7 @@ impl FrontendProtocol {
             session_id: session.id(),
             task_id,
             state: task.state(),
+            latest_turn: task.turns().last().map(TurnSnapshot::from_turn),
             history_baseline: history_cursor_at_validated_positions(
                 session,
                 task_id,

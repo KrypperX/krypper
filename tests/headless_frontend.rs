@@ -218,6 +218,40 @@ fn snapshot_rebases_a_current_view_without_replaying_old_history() {
 }
 
 #[test]
+fn snapshot_shows_the_latest_created_turn_without_inferring_activity() {
+    let client =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    let mut session = TaskSession::new();
+    let task_id = session.create_task("PRIVATE_FRONTEND_GOAL").id();
+    assert_eq!(
+        client.task_snapshot(&session, task_id).unwrap().latest_turn,
+        None
+    );
+
+    let task = session.get_task_mut(task_id).unwrap();
+    task.transition(TaskState::Running).unwrap();
+    let first = task.create_turn().unwrap();
+    task.transition_turn(first, TurnState::Running).unwrap();
+    let second = task.create_turn().unwrap();
+
+    let view = client.task_snapshot(&session, task_id).unwrap();
+    assert_eq!(view.state, TaskState::Running);
+    let turn = view.latest_turn.unwrap();
+    assert_eq!(turn.id(), second);
+    assert_eq!(turn.state(), TurnState::Pending);
+    assert!(!format!("{view:?}").contains("PRIVATE_FRONTEND_GOAL"));
+
+    session.get_task_mut(task_id).unwrap().cancel().unwrap();
+    let restored = TaskSession::restore_checkpoint(&session.export_checkpoint().unwrap()).unwrap();
+    let view = client.task_snapshot(&restored, task_id).unwrap();
+    let turn = view.latest_turn.unwrap();
+    assert_eq!(view.state, TaskState::Cancelled);
+    assert_eq!(turn.id(), second);
+    assert_eq!(turn.state(), TurnState::Cancelled);
+}
+
+#[test]
 fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
     use std::error::Error;
 
