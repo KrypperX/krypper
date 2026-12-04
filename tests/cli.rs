@@ -4629,6 +4629,7 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
         "--task-history-after",
     ];
     let mut invalid_cursors = vec![legacy_cursor];
+    invalid_cursors.push("not-a-cursor".to_owned());
     for index in [17, 80] {
         let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
         invalid[index] ^= 1;
@@ -4716,6 +4717,55 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
         "{}",
         stderr(&changed_checkpoint)
     );
+
+    let mut lifecycle_changed_checkpoint: serde_json::Value =
+        serde_json::from_slice(&checkpoint_bytes).unwrap();
+    {
+        let history = lifecycle_changed_checkpoint["tasks"][0]["history"]
+            .as_array_mut()
+            .unwrap();
+        let transition = &mut history.last_mut().unwrap()["transition"];
+        assert_eq!(transition["kind"], "turn");
+        assert_eq!(transition["previous_state"], "running");
+        assert_eq!(transition["new_state"], "succeeded");
+        transition["new_state"] = serde_json::json!("cancelled");
+    }
+    {
+        let turn = &mut lifecycle_changed_checkpoint["tasks"][0]["turns"][0];
+        let last_event = turn["events"].as_array_mut().unwrap().last_mut().unwrap();
+        assert_eq!(last_event["previous_state"], "running");
+        assert_eq!(last_event["new_state"], "succeeded");
+        last_event["new_state"] = serde_json::json!("cancelled");
+        turn["state"] = serde_json::json!("cancelled");
+        turn["outcome"] = serde_json::Value::Null;
+    }
+    let lifecycle_changed_path = temporary.path().join("lifecycle-changed.json");
+    fs::write(
+        &lifecycle_changed_path,
+        serde_json::to_vec(&lifecycle_changed_checkpoint).unwrap(),
+    )
+    .unwrap();
+    let lifecycle_path = lifecycle_changed_path.to_str().unwrap();
+    let lifecycle_checkpoint = run(
+        Some(&workspace),
+        &["task-history", lifecycle_path, "--format", "snapshot"],
+    );
+    assert!(
+        lifecycle_checkpoint.status.success(),
+        "{}",
+        stderr(&lifecycle_checkpoint)
+    );
+    let mut lifecycle_changed_args = args;
+    lifecycle_changed_args[5] = lifecycle_path;
+    let stale_lifecycle = run_with_input_allowing_early_close(
+        &workspace,
+        &[lifecycle_changed_args.as_slice(), &[cursor]].concat(),
+        b"create stale-lifecycle.txt unexpected\ncomplete done\n",
+    );
+    assert!(!stale_lifecycle.status.success());
+    assert!(stderr(&stale_lifecycle).contains("invalid or expired"));
+    assert!(stale_lifecycle.stdout.is_empty());
+    assert!(!workspace.join("stale-lifecycle.txt").exists());
 
     fs::write(workspace.join("first.txt"), "unchanged on resume").unwrap();
     let resumed = run_with_input(
