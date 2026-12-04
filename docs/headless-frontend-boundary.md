@@ -17,6 +17,8 @@ The [frontend module](../src/frontend.rs) accepts an explicit protocol version a
 
 A snapshot contains session ID, task ID, current state, and the cursor at the end of both histories from the same read. After a cursor expires, explicitly reset a current-state view with a fresh snapshot before following newer metadata. Older history is a separate read from the start; the snapshot cursor does not acknowledge skipped records, replay actions, or restore unsaved output.
 
+Run the [headless task-view example](../examples/headless_task_view.rs) with `cargo run --locked --offline --example headless_task_view` after dependencies are cached. It demonstrates a typed expired cursor after an in-memory checkpoint restore, a fresh current-state baseline, and bounded pages of newer lifecycle metadata as JSONL. The host in this example advances a synthetic task without a model or tools; the observer only reads. This is not a live network or TUI integration.
+
 ## Smallest client spike (proposed)
 
 Start with a headless test consuming real Krypper JSON/JSONL, not an invented event bus. Feed a saved pause, detach, read two bounded history pages, reject a stale cursor without writing, then resume the same task and verify that completed work does not repeat. Assert typed outcomes, same task ID, monotonic positions, and no private provider or tool data in history. Treat disconnection and explicit cancellation as distinct conditions. Proposed behavior for a slow consumer: bounded client buffering; on a gap, stop deriving state from deltas and refresh from the authoritative snapshot rather than replaying effects. No remote transport, action replay or new on-disk store.
