@@ -1,5 +1,7 @@
 #[path = "agent_quality/mod.rs"]
 mod agent_quality;
+#[path = "agent_quality/report_evidence.rs"]
+mod report_evidence;
 
 use agent_quality::fixture;
 use agent_quality::harness::{
