@@ -1,0 +1,30 @@
+# Headless frontend boundary
+
+This is a proposed boundary, not a new API or an implementation. The first client should prove it can consume the existing task contracts without owning task state. No terminal renderer or server dependency is required to verify that boundary.
+
+## Existing evidence
+
+- [CLI contract](CLI_REFERENCE.md) and [task-history reader](../src/cli/task_history.rs): the saved-checkpoint reader provides bounded metadata pages with opaque cursors. Reading a page does not resume a task. A client must not derive a cursor from its local line count.
+- [Task entry path](../src/cli/task.rs): opt-in history and typed outcome events are distinct from provider text. Saved pause is not terminal success even if the process exits zero. Persist a cursor only after the client processes the corresponding history prefix; text preview is not authoritative history.
+- [CLI integration tests](../tests/cli.rs): `task_history_recovers_disconnected_stdout_from_saved_pause_without_replay` covers saved checkpoint recovery after disconnection, not live attachment or recovery of unsaved output. `task_history_reports_opt_in_cursor_errors_without_replaying_effects` separately covers malformed and mismatched cursor recovery without mutation. The read-only command can report an unusable cursor with the opt-in `--cursor-errors json` record. Rebuild by reading without `--after`; resuming is a separate, explicit operation. Do not expect the read-only command's error record from `task --resume`.
+- [Workspace operations](../src/core/lifecycle/session/workspace.rs): rendering, connection metadata and declared client capabilities do not confer permission to mutate a workspace. Route mutations and approval through the existing authority, not a renderer-specific policy.
+
+## Smallest client spike (proposed)
+
+Start with a headless test consuming real Krypper JSON/JSONL, not an invented event bus. Feed a saved pause, detach, read two bounded history pages, reject a stale cursor without writing, then resume the same task and verify that completed work does not repeat. Assert typed outcomes, same task ID, monotonic positions, and no private provider or tool data in history. Treat disconnection and explicit cancellation as distinct conditions. Proposed behavior for a slow consumer: bounded client buffering; on a gap, stop deriving state from deltas and refresh from the authoritative snapshot rather than replaying effects. No remote transport, action replay or new on-disk store.
+
+| Component | Owns | Must not own |
+| --- | --- | --- |
+| TaskSession and Tools | Task identity, checkpoint, lifecycle, validated effects | Presentation state or transport retries |
+| Headless adapter | Typed command/result translation, bounded delivery, cursor acknowledgements | Checkpoint authority, approval decisions, provider routing |
+| Renderer | Input, viewport, ephemeral text and accessibility | Execution, persistence of authoritative task outcomes |
+
+First acceptance gate: the focused headless fixture must pass with no terminal, network, renderer dependency or changes to existing CLI defaults. Treat approvals and cancellation as existing runtime commands to expose in a later slice, not as inferred actions on disconnect.
+
+When a real transport is needed, associate client info, negotiated version/capabilities and authenticated actor separately. The [pinned upstream initialize schema](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/app-server-protocol/schema/json/v1/InitializeParams.json) illustrates the first two fields as a pattern, not a protocol to adopt or a mechanism that authenticates callers.
+
+## Renderer reuse, measurement, rollback
+
+The [pinned upstream TUI manifest](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/Cargo.toml) couples Ratatui/crossterm and rendering to protocol/client, login, model, and sandbox crates. Inspect widget/rendering modules for selective reuse; do not import the entire crate or adopt the upstream runtime. The pinned [license](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/LICENSE) and [NOTICE](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/NOTICE) apply to any reuse; review each candidate file and transitive dependency before copying. No source is copied by this note.
+
+Later compare startup latency, p50/p95 frame time, idle RSS/CPU and binary size on the same host, terminal and replay trace, including 10,000 history rows, streaming updates, resize and Unicode. Record raw measurements and confirm terminal restoration after panic and disconnect before selecting a renderer. Keep the renderer optional; if adopting upstream widgets requires importing its execution stack, try a smaller selection rather than moving runtime logic. Restore the original CLI by removing the optional frontend adapter; existing checkpoint files, CLI flags, provider routing and permission paths must remain functional without renderer dependencies.
