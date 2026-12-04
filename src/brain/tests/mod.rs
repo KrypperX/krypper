@@ -64,6 +64,23 @@ struct MockResponse {
     body: String,
 }
 
+fn write_mock_response(stream: &mut TcpStream, response: &MockResponse) {
+    let reason = if response.status == 200 {
+        "OK"
+    } else {
+        "Failure"
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        response.status,
+        reason,
+        response.body.len(),
+        response.body
+    )
+    .expect("write mock model response");
+}
+
 fn ok(body: String) -> MockResponse {
     MockResponse { status: 200, body }
 }
@@ -85,23 +102,14 @@ fn mock_server(responses: Vec<MockResponse>) -> (SocketAddr, JoinHandle<Vec<Vec<
     let address = listener.local_addr().expect("read mock server address");
     let handle = thread::spawn(move || {
         responses
-                .into_iter()
-                .map(|response| {
-                    let (mut stream, _) = listener.accept().expect("accept model request");
-                    let request = read_request(&mut stream);
-                    let reason = if response.status == 200 { "OK" } else { "Failure" };
-                    write!(
-                        stream,
-                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        response.status,
-                        reason,
-                        response.body.len(),
-                        response.body
-                    )
-                    .expect("write mock response");
-                    request
-                })
-                .collect()
+            .into_iter()
+            .map(|response| {
+                let (mut stream, _) = listener.accept().expect("accept model request");
+                let request = read_request(&mut stream);
+                write_mock_response(&mut stream, &response);
+                request
+            })
+            .collect()
     });
     (address, handle)
 }
@@ -120,21 +128,11 @@ fn mock_server_recording_until_stopped(
         loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream
+                        .set_nonblocking(false)
+                        .expect("set accepted model stream to blocking mode");
                     let request = read_request(&mut stream);
-                    let reason = if response.status == 200 {
-                        "OK"
-                    } else {
-                        "Failure"
-                    };
-                    write!(
-                        stream,
-                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        response.status,
-                        reason,
-                        response.body.len(),
-                        response.body
-                    )
-                    .expect("write mock model response");
+                    write_mock_response(&mut stream, &response);
                     requests.push(request);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
