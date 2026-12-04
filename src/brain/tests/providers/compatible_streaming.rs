@@ -72,6 +72,7 @@ fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() 
         let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
         let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
             "openai/gpt-oss-120b",
+            OpenAiCompatibleProvider::Groq,
             "local-groq-test-key",
             2,
             format!("http://{address}/openai/v1/chat/completions"),
@@ -100,6 +101,46 @@ fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() 
 }
 
 #[test]
+fn deepseek_incomplete_stream_never_runs_or_retries_the_action() {
+    let name = "must-not-exist.txt";
+    let terminal = json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
+        "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}});
+    let body = format!(
+        "{}data: {terminal}\n\n",
+        tool_delta(
+            "create_file",
+            json!({"path":name,"contents":"do not execute"}),
+            Some("call_deepseek")
+        )
+    );
+    let (address, stop_server, server) = mock_server_recording_until_stopped(ok(body));
+    let workspace = TempDir::new();
+    let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
+    let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
+        "deepseek-flash",
+        OpenAiCompatibleProvider::DeepSeek,
+        "local-fixture-key",
+        2,
+        format!("http://{address}/chat/completions"),
+    );
+    let result = run_goal_turn_with_budget(
+        &mut session,
+        task_id,
+        turn_id,
+        "Create a marker file",
+        2,
+        &mut source,
+    );
+    stop_server.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let result = result.unwrap();
+    assert_failed_turn(&result, &session, task_id, turn_id);
+    assert!(!workspace.path().join(name).exists());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(request_body(&requests[0])["stream"], true);
+}
+
+#[test]
 fn complete_stream_dispatches_the_same_validated_workspace_action() {
     let name = "groq-stream-result.txt";
     let contents = "created only after terminal stream validation";
@@ -120,6 +161,7 @@ fn complete_stream_dispatches_the_same_validated_workspace_action() {
         let (mut session, task_id, turn_id) = running_workspace_turn(&workspace);
         let mut source = OpenAiCompatibleDecisionSource::with_streaming_endpoint_for_test(
             "openai/gpt-oss-120b",
+            OpenAiCompatibleProvider::Groq,
             "local-groq-test-key",
             2,
             format!("http://{address}/v1/chat/completions"),

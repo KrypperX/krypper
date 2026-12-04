@@ -306,6 +306,15 @@ stream completion; a
 partial stream fails without retrying through the ordinary route. Local
 fixtures do not establish compatibility for every Groq model.
 
+The experimental DeepSeek opt-in, `KRYPPER_DEEPSEEK_STREAM=1` (or `true`),
+applies only to the built-in Chat Completions route for `deepseek-flash` and
+explicitly disables thinking for that request. Other models, configured
+profiles, and the default remain non-streaming. The adapter preserves usage
+from the terminal choice and returns one validated action only after
+`finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It emits no CLI
+text preview and does not retry a partial stream through the ordinary route.
+Only local fixtures were run; live compatibility has not been verified.
+
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]

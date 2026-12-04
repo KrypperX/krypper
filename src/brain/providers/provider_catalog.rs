@@ -88,6 +88,9 @@ impl ProviderDescriptor {
             ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::Groq) => {
                 (model == "openai/gpt-oss-120b").then_some(true)
             }
+            ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::DeepSeek) => {
+                (model == "deepseek-flash").then_some(true)
+            }
             _ => Some(true),
         }
     }
@@ -421,7 +424,7 @@ const BUILT_IN_PROVIDERS: &[ProviderDescriptor] = &[
         label: "DeepSeek",
         setup_label: "DeepSeek",
         protocol: DecisionProtocol::CompatibleChat,
-        native_decision_streaming: false,
+        native_decision_streaming: true,
         adapter_id: AdapterId::OPENAI_COMPATIBLE,
         endpoint: ProviderEndpoint::Fixed("https://api.deepseek.com/chat/completions"),
         auth_fields: DEEPSEEK_KEY,
