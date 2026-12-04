@@ -119,6 +119,23 @@ where
             Err(cause) => return report_task_option_error(cause, error),
         };
 
+    let early_task_session = if resolved.arguments.task_history_after.is_some() {
+        let task_arguments = &resolved.arguments;
+        Some(
+            match prepare_task_session(
+                task_arguments.goal.clone(),
+                task_arguments.workspace.as_deref(),
+                task_arguments.resume.as_deref(),
+                task_arguments.task_history_after.as_deref(),
+            ) {
+                Ok(prepared) => prepared,
+                Err(cause) => return report_task_session_setup_error(cause, error),
+            },
+        )
+    } else {
+        None
+    };
+
     let full_access_confirmed = if resolved.permission_mode == PermissionMode::FullAccess {
         if !cfg!(target_os = "linux") {
             return usage_error(
@@ -220,24 +237,25 @@ where
         }
     }
 
+    let prepared_task_session = match early_task_session {
+        Some(prepared) => prepared,
+        None => match prepare_task_session(
+            goal,
+            workspace.as_deref(),
+            resume.as_deref(),
+            task_history_after.as_deref(),
+        ) {
+            Ok(prepared) => prepared,
+            Err(cause) => return report_task_session_setup_error(cause, error),
+        },
+    };
     let PreparedTaskSession {
         mut session,
         task_id,
         turn_id,
         goal,
         history_start,
-    } = match prepare_task_session(
-        goal,
-        workspace.as_deref(),
-        resume.as_deref(),
-        task_history_after.as_deref(),
-    ) {
-        Ok(prepared) => prepared,
-        Err(TaskSessionSetupError::Usage(message)) => {
-            return usage_error(error, Some("task"), &message);
-        }
-        Err(TaskSessionSetupError::Io(cause)) => return Err(cause),
-    };
+    } = prepared_task_session;
     #[cfg(target_os = "linux")]
     if let (Some(configuration), Some(settings_path)) = (
         offline_process_configuration.as_ref(),
@@ -471,6 +489,16 @@ where
     } else {
         1
     })
+}
+
+fn report_task_session_setup_error(
+    cause: TaskSessionSetupError,
+    error: &mut dyn Write,
+) -> io::Result<i32> {
+    match cause {
+        TaskSessionSetupError::Usage(message) => usage_error(error, Some("task"), &message),
+        TaskSessionSetupError::Io(cause) => Err(cause),
+    }
 }
 
 fn stream_text_preflight_error(

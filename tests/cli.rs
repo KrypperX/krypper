@@ -4654,6 +4654,35 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
         assert!(!workspace.join("denied.txt").exists());
     }
 
+    if cfg!(target_os = "linux") {
+        let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+        invalid[80] ^= 1;
+        let invalid = URL_SAFE_NO_PAD.encode(invalid);
+        let full_access = run_with_input_allowing_early_close(
+            &workspace,
+            &[
+                "task",
+                "--permission-mode",
+                "full-access",
+                "--json",
+                "--task-history-events",
+                "--no-config",
+                "--resume",
+                path,
+                "--max-actions",
+                "3",
+                "--task-history-after",
+                &invalid,
+            ],
+            b"create full-access-denied.txt unexpected\ncomplete done\n",
+        );
+        assert!(!full_access.status.success());
+        assert!(stderr(&full_access).contains("invalid or expired"));
+        assert!(!stderr(&full_access).contains("controlling-terminal"));
+        assert!(full_access.stdout.is_empty());
+        assert!(!workspace.join("full-access-denied.txt").exists());
+    }
+
     let mut changed_checkpoint: serde_json::Value =
         serde_json::from_slice(&checkpoint_bytes).unwrap();
     let stale_summary = serde_json::json!({"kind": "file_read", "bytes_read": 1});
