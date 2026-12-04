@@ -309,7 +309,25 @@ fn gemini_invalid_call_responses_fail_without_executing_workspace_actions() {
         )]),
     ];
 
-    for response in invalid_responses {
+    // A complete-looking function call in a non-successful response must not
+    // reach dispatch. Exercise the Gemini adapter and Harness, not just parsing.
+    let stopped_before_completion = ["MAX_TOKENS", "SAFETY"].map(|finish_reason| {
+        json!({
+            "candidates":[{
+                "finishReason":finish_reason,
+                "content":{"role":"model","parts":[gemini_function_call(
+                    "create_file",
+                    json!({"path":"must-not-exist.txt","contents":"not a complete decision"}),
+                )]}
+            }]
+        })
+        .to_string()
+    });
+
+    for response in invalid_responses
+        .into_iter()
+        .chain(stopped_before_completion)
+    {
         let (address, server) = mock_server(vec![ok(response)]);
         let workspace = TempDir::new();
         let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
