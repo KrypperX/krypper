@@ -66,7 +66,9 @@ only when the selected provider returns them.
   `oversized_skipped`; other search failures stop context collection.
 - Repository lines containing one of five known instruction-like markers are replaced with a
   neutralized placeholder and counted. Empty results are rendered explicitly as “no bounded matches
-  were available”; the prompt does not invent replacement content.
+  were available”; the prompt does not invent replacement content. If an empty result has stale or
+  unsafe skips, size-related skips, or a collection limit, the prompt keeps those warnings without
+  displaying omitted paths or query text. An empty excerpt set is not proof that no file matches.
 - A snippet line clipped to its byte budget ends in `[line clipped]`, within the same budget and
   at a valid UTF-8 boundary. This describes the excerpt, not the full source line or the
   collection-level `truncated` flag.
