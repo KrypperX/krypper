@@ -1816,6 +1816,23 @@ fn task_parser_accepts_stream_text_jsonl_with_json() {
 }
 
 #[test]
+fn task_parser_keeps_text_streaming_and_saved_history_cursor_options_independent() {
+    let args = [
+        "--json",
+        "--stream-text-jsonl",
+        "--task-history-events",
+        "--task-history-after",
+        "cursor",
+        "--resume",
+        "checkpoint.json",
+    ]
+    .map(OsString::from);
+    let parsed = super::options::parse_task_arguments(&args).unwrap();
+    assert!(parsed.json && parsed.stream_text_jsonl && parsed.task_history_events);
+    assert_eq!(parsed.task_history_after.as_deref(), Some("cursor"));
+}
+
+#[test]
 fn task_parser_rejects_stream_text_jsonl_without_json() {
     let args = ["--stream-text-jsonl"].map(OsString::from);
 

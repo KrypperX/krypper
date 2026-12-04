@@ -351,6 +351,11 @@ pub(super) fn parse_task_arguments(
     if task_history_events && !json {
         return Err(Cow::Borrowed("--task-history-events requires --json"));
     }
+    if task_history_after.is_some() && (!task_history_events || resume.is_none()) {
+        return Err(Cow::Borrowed(
+            "--task-history-after requires --task-history-events and --resume",
+        ));
+    }
     if stream_text_jsonl && !json {
         return Err(Cow::Borrowed("--stream-text-jsonl requires --json"));
     }

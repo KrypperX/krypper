@@ -1196,10 +1196,20 @@ mod tests {
         use std::thread;
         use std::time::Duration;
 
+        let directory = tempfile::tempdir().expect("host fixture directory");
+        let release_child = directory.path().join("release-child");
+        let child_finished = directory.path().join("child-finished");
         let request = HostProcessRequest::new(
             "/bin/sh".into(),
-            vec!["-c".into(), "printf first; sleep 0.02; printf later".into()],
-            "/tmp".into(),
+            vec![
+                "-c".into(),
+                "printf first; while [ ! -e \"$1\" ]; do sleep 0.001; done; printf later; : > \"$2\""
+                    .into(),
+                "observer-test".into(),
+                release_child.to_string_lossy().into_owned(),
+                child_finished.to_string_lossy().into_owned(),
+            ],
+            directory.path().to_string_lossy().into_owned(),
         )
         .unwrap();
         let (observed_tx, observed_rx) = mpsc::channel();
@@ -1226,16 +1236,24 @@ mod tests {
             completed_tx.send(result).unwrap();
         });
 
-        assert_eq!(
-            observed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            b"first"
-        );
-        assert!(completed_rx
+        let observed = observed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        std::fs::write(&release_child, b"continue").unwrap();
+        let child_completed_write = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline && !child_finished.exists() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            child_finished.exists()
+        };
+        let observer_kept_run_blocked = completed_rx
             .recv_timeout(Duration::from_millis(25))
-            .is_err());
+            .is_err();
         resume_tx.send(()).unwrap();
         let result = completed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         worker.join().unwrap();
+        assert_eq!(observed, b"first");
+        assert!(child_completed_write);
+        assert!(observer_kept_run_blocked);
         assert_eq!(result.outcome, ProcessOutcome::Exited(0));
         assert_eq!(result.stdout, "firstlater");
     }

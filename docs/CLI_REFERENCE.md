@@ -259,6 +259,13 @@ branches restored from the same checkpoint. The stream does not re-execute
 saved work or attach to an existing process. It cannot guarantee delivery to a
 disconnected consumer or recover output that was never recorded.
 
+To avoid re-emitting an acknowledged saved prefix on `task --resume`, pass
+`--task-history-after CURSOR` with `--json --task-history-events`. Use a version 2
+`next_cursor` from `task-history`. Positions must be within the saved checkpoint
+and the acknowledged prefixes must still match. Invalid, expired, or legacy v1
+cursors are rejected before any resumed action runs. Omit the flag to rebuild.
+This cursor selects event output; it does not grant task or tool permissions.
+
 Add `--stream-text-jsonl` with `--json` to receive provider text while a model
 decision is in progress:
 
