@@ -4702,6 +4702,62 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
     );
     fs::write(&first, "edited while disconnected").unwrap();
 
+    // A frontend reconnecting to the saved task may still hold a validly
+    // encoded cursor for another task from the same workspace.
+    let previous_checkpoint = temporary.path().join("previous.json");
+    let previous_path = previous_checkpoint.to_str().unwrap();
+    let previous = run_with_input_before_deadline(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--goal",
+            "private-previous-task",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            previous_path,
+        ],
+        b"continue\n",
+    );
+    assert!(previous.status.success(), "{}", stderr(&previous));
+    let previous = run(Some(&workspace), &["task-history", previous_path]);
+    assert!(previous.status.success(), "{}", stderr(&previous));
+    let previous: serde_json::Value = serde_json::from_slice(&previous.stdout).unwrap();
+    let previous_cursor = previous["next_cursor"].as_str().unwrap();
+    let rejected = run(
+        Some(&workspace),
+        &[
+            "task-history",
+            path,
+            "--format",
+            "events",
+            "--limit",
+            "1",
+            "--after",
+            previous_cursor,
+            "--cursor-errors",
+            "json",
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&rejected.stderr).unwrap(),
+        serde_json::json!({
+            "version": 1,
+            "type": "task_history_cursor_error",
+            "code": "expired_cursor",
+            "recovery": "read_without_cursor",
+        })
+    );
+    assert_eq!(fs::read(&checkpoint).unwrap(), saved_bytes);
+    assert_eq!(
+        fs::read_to_string(&first).unwrap(),
+        "edited while disconnected"
+    );
+    assert!(!workspace.join("second.txt").exists());
+
     let mut cursor = String::new();
     let mut expected_id = None;
     let mut lifecycle_position = 0;
@@ -4719,6 +4775,7 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
         let page: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let id = page["task_id"].as_str().unwrap();
         assert_eq!(expected_id.get_or_insert_with(|| id.to_owned()), id);
+        assert_ne!(page["task_id"], previous["task_id"]);
         assert_eq!(page["task_state"], "running");
         let events = page["events"].as_array().unwrap();
         assert!(
