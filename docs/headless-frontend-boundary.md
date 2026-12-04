@@ -1,6 +1,6 @@
 # Headless frontend boundary
 
-This is a proposed boundary, not a new API or an implementation. The first client should prove it can consume the existing task contracts without owning task state. No terminal renderer or server dependency is required to verify that boundary.
+This document describes the in-process metadata slice and the proposed wider frontend boundary. No terminal renderer or server dependency is required to exercise the current slice.
 
 ## Existing evidence
 
@@ -10,6 +10,10 @@ This is a proposed boundary, not a new API or an implementation. The first clien
 - [Workspace operations](../src/core/lifecycle/session/workspace.rs): rendering, connection metadata and declared client capabilities do not confer permission to mutate a workspace. Route mutations and approval through the existing authority, not a renderer-specific policy.
 
 - [Headless delivery fixture](../src/streaming/tests/projection.rs): two mock consumers of the same in-memory task reach the same metadata view when one receives an activity record but loses its acknowledgement. De-duplicate by task, history kind and position, not by the transport sequence. This verifies read-only metadata recovery, not a live transport or approval capability.
+
+## In-process metadata negotiation
+
+The [frontend module](../src/frontend.rs) accepts an explicit protocol version and lists of required and optional capability names. Version 1 recognizes only `krypper.task-history.v1`, a presentation capability for the existing bounded TaskSession metadata projection. Unknown optional names are ignored; unsupported versions and unknown required names return typed errors. A host must authorize task reads independently before passing a session and task into this API. Neither the selected version nor the capability grants task access, execution or approvals. The [headless fixture](../tests/headless_frontend.rs) checks two mock clients, cursor expiry and unchanged task state. CLI behavior is unchanged; a wire protocol and other commands are not defined here.
 
 ## Smallest client spike (proposed)
 
