@@ -393,6 +393,29 @@ mod tests {
     use std::env::VarError;
 
     #[test]
+    fn native_streaming_revision_preserves_supported_unsupported_and_unknown() {
+        let credentials = CredentialStore::empty();
+        for (selector, model, expected) in [
+            ("groq", "openai/gpt-oss-120b", "set:true"),
+            ("groq", "another-groq-model", "unset:"),
+            ("deepseek", "deepseek-chat", "set:false"),
+        ] {
+            let provider = provider_descriptors()
+                .iter()
+                .find(|provider| provider.selector == selector)
+                .copied()
+                .expect("built-in descriptor");
+            let values = provider_config_values(provider, model, &credentials);
+            let references = revision_references(&values);
+            let streaming = references
+                .iter()
+                .find(|(name, _)| *name == "native_decision_streaming")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(streaming, Some(expected), "{selector}: {model}");
+        }
+    }
+
+    #[test]
     fn explicit_probe_usage_parser_keeps_only_latency_and_token_counts() {
         let diagnostics = br#"model decision 1/1
 KRYPPER_MODEL_USAGE {"type":"model_token_usage","decision":1,"elapsed_ms":321,"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}
