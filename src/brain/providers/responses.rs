@@ -75,7 +75,7 @@ impl ResponsesDecisionSource {
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
         mut on_text: F,
-    ) -> Result<WorkspaceAction, ModelError>
+    ) -> Result<DecisionSelection, ModelError>
     where
         F: FnMut(String) -> Result<(), ModelError>,
     {
@@ -93,7 +93,10 @@ impl ResponsesDecisionSource {
         let request = super::enable_responses_streaming(&request)?;
         let advertised_tools = AdvertisedToolNames::from_request(&request)?;
         if task_cancellation_requested(cancellation) {
-            return Ok(WorkspaceAction::Cancel);
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
         }
         let mut assembly =
             super::streaming::ResponsesFinalActions::new(1, MAX_STREAMED_TOOL_ARGUMENT_BYTES);
@@ -129,7 +132,7 @@ impl ResponsesDecisionSource {
                         "event received after response completion",
                     ));
                 }
-                let completed_calls = assembly.consume(&frame).map_err(|_| {
+                let completed_calls = assembly.consume_with_metadata(&frame).map_err(|_| {
                     ModelError::ProviderInvalidToolCall(provider, "invalid streaming tool call")
                 })?;
                 let text = super::streaming::provider_text_delta(&frame);
@@ -146,7 +149,10 @@ impl ResponsesDecisionSource {
             },
         )?;
         if task_cancellation_requested(cancellation) {
-            return Ok(WorkspaceAction::Cancel);
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
         }
         let calls = final_calls.ok_or(ModelError::ProviderInvalidToolCall(
             provider,
@@ -158,7 +164,7 @@ impl ResponsesDecisionSource {
                 "expected exactly one tool call",
             ));
         }
-        let (_, name, arguments) =
+        let (tool_call_id, name, arguments) =
             calls
                 .into_iter()
                 .next()
@@ -166,7 +172,10 @@ impl ResponsesDecisionSource {
                     provider,
                     "missing tool call",
                 ))?;
-        action_from_provider_call(provider, &name, &arguments, &advertised_tools)
+        Ok(DecisionSelection {
+            action: action_from_provider_call(provider, &name, &arguments, &advertised_tools)?,
+            tool_call_id,
+        })
     }
 
     pub(crate) fn new(
@@ -256,7 +265,7 @@ impl ResponsesDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         self.choose_with_streaming(
             goal,
             observations,
@@ -275,7 +284,7 @@ impl ResponsesDecisionSource {
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
         streaming: bool,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         if streaming {
             return self.stream_validated_action(
                 goal,
@@ -305,7 +314,7 @@ impl ResponsesDecisionSource {
             None,
             &request,
         )?;
-        parse_responses_response(&response, provider, &advertised_tools)
+        parse_responses_response_with_metadata(&response, provider, &advertised_tools)
     }
 
     fn choose_with_cancellation(
@@ -314,9 +323,15 @@ impl ResponsesDecisionSource {
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         if task_cancellation_requested(cancellation) {
-            return Ok(WorkspaceAction::Cancel);
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
+        if cancellation.is_none() {
+            return self.choose(goal, observations, project_guidance);
         }
         let streaming = self
             .provider
@@ -342,7 +357,8 @@ impl ResponsesDecisionSource {
         streaming: bool,
     ) -> Result<WorkspaceAction, ModelError> {
         self.choose_with_streaming(goal, observations, project_guidance, streaming)
+            .map(|selection| selection.action)
     }
 }
 
-super::impl_hosted_bounded_decision_source!(ResponsesDecisionSource, choose_with_cancellation);
+super::impl_hosted_bounded_decision_source!(ResponsesDecisionSource);

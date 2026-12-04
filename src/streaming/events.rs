@@ -1,3 +1,4 @@
+use crate::task_lifecycle::{TaskActivityKind, TaskState, TurnState};
 pub use krypper_sandbox::ProcessOutputStream;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +68,42 @@ pub enum StreamEvent {
         task_id: String,
         lifecycle_position: u64,
         activity_position: u64,
+    },
+    /// One authoritative task or turn transition. `history_position` belongs
+    /// only to this task's lifecycle history, not to the activity history.
+    TaskLifecycleChanged {
+        task_id: String,
+        history_position: u64,
+        transition: TaskLifecycleTransition,
+    },
+    /// One metadata-only action summary. `activity_position` belongs only to
+    /// this task's activity history, not to its lifecycle history.
+    TaskActivityRecorded {
+        task_id: String,
+        turn_id: String,
+        activity_position: u64,
+        kind: TaskActivityKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<String>,
+    },
+}
+
+/// Safe lifecycle data projected from a TaskSession history record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TaskLifecycleTransition {
+    Task {
+        from: TaskState,
+        to: TaskState,
+    },
+    TurnCreated {
+        turn_id: String,
+        state: TurnState,
+    },
+    Turn {
+        turn_id: String,
+        from: TurnState,
+        to: TurnState,
     },
 }
 

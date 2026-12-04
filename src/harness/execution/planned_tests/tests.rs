@@ -1,8 +1,10 @@
 use super::{
     finish_completion_without_correction, run_goal_turn_with_process_failure_correction,
-    ProcessTestVerificationStatus,
+    PlanDecisionSource, ProcessTestVerificationStatus,
 };
 use crate::brain::{WorkspacePlan, WorkspacePlanError};
+use crate::contracts::goal_turn::DecisionSelection;
+use crate::contracts::tool_call_id::ToolCallId;
 use crate::harness::execution::{
     BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
@@ -123,6 +125,40 @@ fn required_check() -> RequiredCompletionCheck {
         id: "correction_file_exists".to_owned(),
         description: "the registered correction created its fixture file".to_owned(),
     }
+}
+
+#[test]
+fn planned_operation_selection_preserves_its_provider_call_id() {
+    let plan = WorkspacePlan::try_from_selections(
+        vec![DecisionSelection {
+            action: WorkspaceAction::ReadFile {
+                path: PathBuf::from("README.md"),
+            },
+            tool_call_id: Some(ToolCallId::parse("planned-operation-call").unwrap()),
+        }],
+        1,
+    )
+    .expect("valid planned read");
+    let mut control_source = ScriptedDecisions(VecDeque::from([WorkspaceAction::Continue]));
+    let mut source = PlanDecisionSource {
+        operations: plan.into_selections().into_iter(),
+        expected_revisions: vec![None].into_iter(),
+        pending_revision: None,
+        control_source: &mut control_source,
+    };
+
+    let selection = source.choose_action_with_metadata("goal", &[], None, None);
+
+    assert_eq!(
+        selection.action,
+        WorkspaceAction::ReadFile {
+            path: PathBuf::from("README.md")
+        }
+    );
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(ToolCallId::as_str),
+        Some("planned-operation-call")
+    );
 }
 
 fn evidence_for_correction_file(

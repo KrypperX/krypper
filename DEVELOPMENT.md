@@ -316,9 +316,11 @@ Creating a snapshot does not consume history or change session state.
 
 Lifecycle and activity positions are independent. Do not combine them into a
 synthesized total order. Activity records remain metadata-only, such as an
-action category, a count, a byte count, or a line range. Snapshots and metadata
-records must not expose raw goals, prompts, provider data, task or turn
-outcomes, workspace paths or contents, credentials, or secrets.
+action category, a count, a byte count, or a line range. An activity event may
+also include one validated opaque provider tool-call ID of at most 256 ASCII
+bytes. Snapshots and metadata records must not expose raw goals, prompts,
+provider text or full responses, task or turn outcomes, workspace paths or
+contents, credentials, or secrets.
 
 This contract applies to read-only runtime snapshots and interfaces that
 consume them. It does not redefine the CLI's existing per-invocation output.
@@ -332,6 +334,27 @@ slices. Cursors belong to one task in one live session instance. A restored
 checkpoint may have the same session and task IDs but can branch, so older
 cursors expire and the client must rebuild its view from a fresh read. This
 is not a wire protocol, durable replay queue, or permission check.
+
+`streaming::emit_task_history_page` projects those existing lifecycle and
+activity records into versioned events. It emits the lifecycle slice before the
+activity slice for deterministic delivery, but that order does not combine the
+two histories. Event sequence numbers record successful delivery order only;
+consumers deduplicate using the task ID and the matching lifecycle or activity
+position. Retain the page cursor only after every event has been accepted. A
+partial sink failure may cause an already delivered prefix to repeat on retry.
+Activity events include task and turn IDs and a bounded action category, with
+the validated opaque provider tool-call ID when one was recorded on that
+activity. Event payloads exclude goals, results, paths, prompts, provider text
+and full responses, arguments, credentials, and secrets.
+
+The read-only `task-history` CLI uses a separate durable cursor. New version 2
+cursors bind the TaskSession/task IDs and hash the projected lifecycle and
+activity prefixes through the acknowledged positions. They can continue against
+a later checkpoint when those prefixes are unchanged, and expire if acknowledged
+history changes or is shortened. Version 1 cursors remain valid only for their
+original checkpoint bytes. This supports reconnecting to saved checkpoint
+history; it does not tail a running task or recover events that were never
+saved.
 
 ## Migration rules
 

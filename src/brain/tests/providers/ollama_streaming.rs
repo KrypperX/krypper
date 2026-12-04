@@ -29,6 +29,29 @@ fn complete_task_response(result: &str) -> String {
     .to_string()
 }
 
+fn streamed_tool_response(call_id: Option<Value>) -> String {
+    let mut call = json!({
+        "function": {
+            "name": "complete_task",
+            "arguments": {"result": "done"}
+        }
+    });
+    if let Some(call_id) = call_id {
+        call["id"] = call_id;
+    }
+    ndjson(&[
+        json!({
+            "message": {"role":"assistant","tool_calls":[call]},
+            "done": false
+        }),
+        json!({
+            "message": {"role":"assistant","content":""},
+            "done_reason":"stop",
+            "done": true
+        }),
+    ])
+}
+
 fn assert_stream_fails_closed(body: String) {
     let (address, server) = mock_server(vec![ok(body)]);
     let mut source = OllamaDecisionSource::with_streaming_endpoint("test-model", 1, address);
@@ -89,6 +112,42 @@ fn ollama_streaming_is_opt_in_and_validates_action_after_terminal_record() {
 
     assert_eq!(non_stream_action, action);
     assert_eq!(request_json(&requests[0])["stream"], false);
+}
+
+#[test]
+fn ollama_streaming_accepts_optional_call_ids_and_rejects_malformed_ids() {
+    for call_id in [Some(json!("ollama_A-09.:_")), None] {
+        let (address, server) = mock_server(vec![ok(streamed_tool_response(call_id))]);
+        let mut source = OllamaDecisionSource::with_streaming_endpoint("test-model", 1, address);
+        assert_eq!(
+            source.choose_action("Finish the requested task", &[]),
+            WorkspaceAction::Complete {
+                result: "done".to_owned()
+            }
+        );
+        assert_eq!(server.join().expect("join Ollama mock server").len(), 1);
+    }
+
+    for invalid_id in [
+        json!(""),
+        json!("a".repeat(257)),
+        json!("ollama/id"),
+        json!("é"),
+        Value::Null,
+        json!(17),
+    ] {
+        let (address, server) =
+            mock_server(vec![ok(streamed_tool_response(Some(invalid_id.clone())))]);
+        let mut source = OllamaDecisionSource::with_streaming_endpoint("test-model", 1, address);
+        assert!(
+            matches!(
+                source.choose_action("Finish the requested task", &[]),
+                WorkspaceAction::Unsupported { .. }
+            ),
+            "accepted malformed streamed call ID {invalid_id:?}"
+        );
+        assert_eq!(server.join().expect("join Ollama mock server").len(), 1);
+    }
 }
 
 #[test]

@@ -1,10 +1,23 @@
 use super::super::ExtensionApprovalGate;
 use super::{
-    cancel_turn, execute_with_extensions, finish_turn, summarize_observation_activity,
-    workspace_mutation_target, ActionExecution, ActionPermissionGate, BoundedDecisionSource,
-    GoalTurnError, GoalTurnResult, GoalTurnStopReason, TaskSession, TurnActivitySummary,
-    TurnCompletionData, TurnExtensions, TurnOutcome, Uuid,
+    cancel_turn_with_correlated_activity, execute_with_extensions, finish_turn,
+    summarize_observation_activity, workspace_mutation_target, ActionExecution,
+    ActionPermissionGate, BoundedDecisionSource, GoalTurnError, GoalTurnResult, GoalTurnStopReason,
+    TaskSession, TurnActivitySummary, TurnCompletionData, TurnExtensions, TurnOutcome, Uuid,
 };
+use crate::task_lifecycle::CorrelatedTurnActivity;
+
+fn append_action_activity(
+    activity: &mut Vec<CorrelatedTurnActivity>,
+    summaries: Vec<TurnActivitySummary>,
+    tool_call_id: Option<crate::ToolCallId>,
+) {
+    let mut tool_call_id = tool_call_id;
+    activity.extend(summaries.into_iter().map(|summary| CorrelatedTurnActivity {
+        summary,
+        tool_call_id: tool_call_id.take(),
+    }));
+}
 
 #[allow(clippy::too_many_arguments)] // Keeps the shared execution inputs visible at the dispatch boundary.
 pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Sized>(
@@ -23,7 +36,7 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
         .map_err(GoalTurnError::WorkspaceRead)?;
 
     let mut observations = Vec::new();
-    let mut activity = Vec::new();
+    let mut activity: Vec<CorrelatedTurnActivity> = Vec::new();
     let mut actions_taken = 0;
     let cancellation = session.task_cancellation_flag(task_id);
     let needs_root_project_guidance = decision_source.needs_root_project_guidance();
@@ -36,7 +49,7 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
     };
     while actions_taken < max_actions {
         if session.task_cancellation_requested(task_id) {
-            return cancel_turn(
+            return cancel_turn_with_correlated_activity(
                 session,
                 task_id,
                 turn_id,
@@ -46,8 +59,8 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
             );
         }
         let mut decision_guidance = root_project_guidance.clone();
-        let action = loop {
-            let action = decision_source.choose_action_with_cancellation(
+        let selection = loop {
+            let selection = decision_source.choose_action_with_metadata(
                 goal,
                 &observations,
                 decision_guidance.as_deref(),
@@ -56,28 +69,31 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
             actions_taken += 1;
 
             if needs_root_project_guidance {
-                if let Some(target) = workspace_mutation_target(&action) {
+                if let Some(target) = workspace_mutation_target(&selection.action) {
                     let applicable_guidance = match session
                         .read_project_guidance_for_targets(task_id, std::slice::from_ref(target))
                     {
                         Ok(guidance) => guidance,
                         Err(
                             crate::task_lifecycle::WorkspaceGuidanceReadError::InvalidTargetPath,
-                        ) => break action,
+                        ) => break selection,
                         Err(error) => {
                             return Err(GoalTurnError::RootProjectGuidance(error));
                         }
                     };
                     if applicable_guidance != decision_guidance {
-                        if !decision_source.discard_unexecuted_action(&action) {
+                        if !decision_source.discard_unexecuted_action(&selection.action) {
                             return Err(GoalTurnError::UnsupportedAction {
                                 action: "could not record discarded model proposal".to_owned(),
                             });
                         }
                         if actions_taken == max_actions {
-                            activity.push(TurnActivitySummary::BudgetExhausted {
-                                actions: actions_taken,
-                            });
+                            activity.push(
+                                TurnActivitySummary::BudgetExhausted {
+                                    actions: actions_taken,
+                                }
+                                .into(),
+                            );
                             return finish_turn(
                                 session,
                                 task_id,
@@ -100,10 +116,10 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
                     }
                 }
             }
-            break action;
+            break selection;
         };
         if session.task_cancellation_requested(task_id) {
-            return cancel_turn(
+            return cancel_turn_with_correlated_activity(
                 session,
                 task_id,
                 turn_id,
@@ -112,6 +128,8 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
                 actions_taken,
             );
         }
+        let action = selection.action;
+        let tool_call_id = selection.tool_call_id;
         let expected_revision = decision_source.expected_file_revision(&action);
         match execute_with_extensions(
             session,
@@ -124,7 +142,10 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
             extension_approval.as_deref_mut(),
         )? {
             ActionExecution::Complete(result) => {
-                activity.push(TurnActivitySummary::Completed);
+                activity.push(CorrelatedTurnActivity {
+                    summary: TurnActivitySummary::Completed,
+                    tool_call_id,
+                });
                 return finish_turn(
                     session,
                     task_id,
@@ -139,11 +160,17 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
                 );
             }
             ActionExecution::Continue => {
-                activity.push(TurnActivitySummary::Continued);
+                activity.push(CorrelatedTurnActivity {
+                    summary: TurnActivitySummary::Continued,
+                    tool_call_id,
+                });
                 if actions_taken == max_actions {
-                    activity.push(TurnActivitySummary::BudgetExhausted {
-                        actions: actions_taken,
-                    });
+                    activity.push(
+                        TurnActivitySummary::BudgetExhausted {
+                            actions: actions_taken,
+                        }
+                        .into(),
+                    );
                     return finish_turn(
                         session,
                         task_id,
@@ -177,7 +204,7 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
                 );
             }
             ActionExecution::Cancel => {
-                return cancel_turn(
+                return cancel_turn_with_correlated_activity(
                     session,
                     task_id,
                     turn_id,
@@ -187,10 +214,14 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
                 );
             }
             ActionExecution::Observation(observation) => {
-                activity.extend(summarize_observation_activity(&observation));
+                append_action_activity(
+                    &mut activity,
+                    summarize_observation_activity(&observation),
+                    tool_call_id,
+                );
                 observations.push(observation);
                 if session.task_cancellation_requested(task_id) {
-                    return cancel_turn(
+                    return cancel_turn_with_correlated_activity(
                         session,
                         task_id,
                         turn_id,
@@ -202,10 +233,14 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
             }
             ActionExecution::Failed { observation, error } => {
                 let detail = error.to_string();
-                activity.extend(summarize_observation_activity(&observation));
+                append_action_activity(
+                    &mut activity,
+                    summarize_observation_activity(&observation),
+                    tool_call_id,
+                );
                 observations.push(observation);
                 if session.task_cancellation_requested(task_id) {
-                    return cancel_turn(
+                    return cancel_turn_with_correlated_activity(
                         session,
                         task_id,
                         turn_id,
@@ -230,9 +265,12 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
         }
     }
 
-    activity.push(TurnActivitySummary::BudgetExhausted {
-        actions: actions_taken,
-    });
+    activity.push(
+        TurnActivitySummary::BudgetExhausted {
+            actions: actions_taken,
+        }
+        .into(),
+    );
     finish_turn(
         session,
         task_id,

@@ -7,7 +7,8 @@ use super::{
 use crate::agent_loop::{
     BoundedDecisionSource, DecisionFailureCode, WorkspaceAction, WorkspaceObservation,
 };
-use crate::contracts::goal_turn::task_cancellation_requested;
+use crate::contracts::goal_turn::{task_cancellation_requested, DecisionSelection};
+use crate::contracts::tool_call_id::ToolCallId;
 use crate::routing::{
     AutomaticRoutingRequest, DeterministicModelRouter, ModelRouter, RoutingCandidate,
     RoutingDecision, RoutingRequest, RoutingSelection, SelectionReasonCode,
@@ -19,6 +20,7 @@ use std::time::Duration;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FallbackProviderResponse {
     action: WorkspaceAction,
+    tool_call_id: Option<ToolCallId>,
     completion: ProviderCompletion,
 }
 
@@ -27,13 +29,35 @@ impl FallbackProviderResponse {
     pub const fn complete(action: WorkspaceAction) -> Self {
         Self {
             action,
+            tool_call_id: None,
             completion: ProviderCompletion::Complete,
+        }
+    }
+
+    /// A complete provider decision with its optional provider call ID.
+    pub fn complete_with_selection(selection: DecisionSelection) -> Self {
+        Self::with_selection_and_completion(selection, ProviderCompletion::Complete)
+    }
+
+    /// A provider decision paired with its transport completion evidence.
+    pub fn with_selection_and_completion(
+        selection: DecisionSelection,
+        completion: ProviderCompletion,
+    ) -> Self {
+        Self {
+            action: selection.action,
+            tool_call_id: selection.tool_call_id,
+            completion,
         }
     }
 
     /// An unsuccessful provider response and its transport/completion evidence.
     pub const fn failed(action: WorkspaceAction, completion: ProviderCompletion) -> Self {
-        Self { action, completion }
+        Self {
+            action,
+            tool_call_id: None,
+            completion,
+        }
     }
 
     /// The proposed action or typed provider failure.
@@ -465,19 +489,21 @@ where
         observations: &[WorkspaceObservation],
         root_project_guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
-    ) -> WorkspaceAction {
+    ) -> DecisionSelection {
         self.last_stop_reason = None;
         if self.task_cancelled(cancellation) {
-            return self.cancelled_action();
+            return selection_without_id(self.cancelled_action());
         }
 
         if self.checkpoint.state == FallbackCheckpointState::ActionPendingReconciliation {
             if let Err(reason) = self.reconcile_pending_action(observations) {
-                return self.stopped_action(reason);
+                return selection_without_id(self.stopped_action(reason));
             }
         }
         if self.checkpoint.state != FallbackCheckpointState::Ready {
-            return self.stopped_action(FallbackStopReason::UnresolvedProviderRequest);
+            return selection_without_id(
+                self.stopped_action(FallbackStopReason::UnresolvedProviderRequest),
+            );
         }
 
         let policy_enabled = self.policy.is_enabled();
@@ -485,16 +511,16 @@ where
             && self.checkpoint.current_selection.reason != SelectionReasonCode::ManualOverride;
         if policy_enabled {
             if let Err(reason) = self.reserve_request(&self.checkpoint.current_selection.clone()) {
-                return self.stopped_action(reason);
+                return selection_without_id(self.stopped_action(reason));
             }
         }
 
         if let Err(reason) = self.begin_provider_request(&self.checkpoint.current_selection.clone())
         {
-            return self.stopped_action(reason);
+            return selection_without_id(self.stopped_action(reason));
         }
         if self.task_cancelled(cancellation) {
-            return self.cancelled_before_provider_request();
+            return selection_without_id(self.cancelled_before_provider_request());
         }
 
         let mut response = self.runtime.decide_with_cancellation(
@@ -507,20 +533,20 @@ where
         let completion_result = self.finish_provider_request(&response);
         if self.task_cancelled(cancellation) {
             let action = self.cancelled_action();
-            return self.finish_decision(action);
+            return self.finish_decision(selection_without_id(action));
         }
         if let Err(reason) = completion_result {
-            return self.stopped_action(reason);
+            return selection_without_id(self.stopped_action(reason));
         }
         if response.completion == ProviderCompletion::ExplicitHttpError
             && (!matches!(response.action, WorkspaceAction::Unsupported { .. })
                 || response.action.decision_failure_code().is_none())
         {
             let action = self.stopped_action(FallbackStopReason::InvalidFailureEvidence);
-            return self.finish_decision(action);
+            return self.finish_decision(selection_without_id(action));
         }
         if !fallback_enabled {
-            return self.finish_decision(response.action);
+            return self.finish_provider_decision(&response);
         }
 
         let mut attempted_routes = vec![self.checkpoint.current_selection.clone()];
@@ -529,7 +555,7 @@ where
                 if response.action.decision_failure_code().is_some() {
                     self.last_stop_reason = Some(FallbackStopReason::InvalidFailureEvidence);
                 }
-                return self.finish_decision(response.action);
+                return self.finish_provider_decision(&response);
             }
             if !matches!(response.action, WorkspaceAction::Unsupported { .. })
                 || response.action.decision_failure_code().is_none()
@@ -542,13 +568,13 @@ where
                     }
                 };
                 let action = self.stopped_action(reason);
-                return self.finish_decision(action);
+                return self.finish_decision(selection_without_id(action));
             }
 
             let Some(failure) = FallbackFailure::from_action(&response.action, response.completion)
             else {
                 self.last_stop_reason = Some(FallbackStopReason::FailureNotRetryable);
-                return self.finish_decision(response.action);
+                return self.finish_decision(selection_without_id(response.action.clone()));
             };
             let context = FallbackContext {
                 request: &self.request,
@@ -564,33 +590,33 @@ where
                 FallbackDecision::Switch(plan) => plan,
                 FallbackDecision::Stop(reason) => {
                     self.last_stop_reason = Some(reason);
-                    return self.finish_decision(response.action);
+                    return self.finish_decision(selection_without_id(response.action.clone()));
                 }
             };
 
             if self.task_cancelled(cancellation) || !self.runtime.wait_cancellable(plan.backoff) {
                 let action = self.cancelled_action();
-                return self.finish_decision(action);
+                return self.finish_decision(selection_without_id(action));
             }
             if self.task_cancelled(cancellation) {
                 let action = self.cancelled_action();
-                return self.finish_decision(action);
+                return self.finish_decision(selection_without_id(action));
             }
             if let Err(reason) =
                 self.reserve_planned_request(&plan.selection, plan.estimated_cost_micro_usd)
             {
                 let action = self.stopped_action(reason);
-                return self.finish_decision(action);
+                return self.finish_decision(selection_without_id(action));
             }
 
             self.checkpoint.current_selection = plan.selection;
             if let Err(reason) =
                 self.begin_provider_request(&self.checkpoint.current_selection.clone())
             {
-                return self.stopped_action(reason);
+                return selection_without_id(self.stopped_action(reason));
             }
             if self.task_cancelled(cancellation) {
-                return self.cancelled_before_provider_request();
+                return selection_without_id(self.cancelled_before_provider_request());
             }
             attempted_routes.push(self.checkpoint.current_selection.clone());
             response = self.runtime.decide_with_cancellation(
@@ -603,10 +629,10 @@ where
             let completion_result = self.finish_provider_request(&response);
             if self.task_cancelled(cancellation) {
                 let action = self.cancelled_action();
-                return self.finish_decision(action);
+                return self.finish_decision(selection_without_id(action));
             }
             if let Err(reason) = completion_result {
-                return self.stopped_action(reason);
+                return selection_without_id(self.stopped_action(reason));
             }
         }
     }
@@ -722,18 +748,39 @@ where
         }
     }
 
-    fn finish_decision(&mut self, action: WorkspaceAction) -> WorkspaceAction {
+    fn finish_provider_decision(
+        &mut self,
+        response: &FallbackProviderResponse,
+    ) -> DecisionSelection {
+        let selection = DecisionSelection {
+            action: response.action.clone(),
+            tool_call_id: if response.completion == ProviderCompletion::Complete
+                && !matches!(
+                    response.action,
+                    WorkspaceAction::Cancel | WorkspaceAction::Unsupported { .. }
+                ) {
+                response.tool_call_id.clone()
+            } else {
+                None
+            },
+        };
+        self.finish_decision(selection)
+    }
+
+    fn finish_decision(&mut self, selection: DecisionSelection) -> DecisionSelection {
         if self.checkpoint.state == FallbackCheckpointState::DecisionInProgress {
             let mut pending_checkpoint = self.checkpoint.clone();
             pending_checkpoint.state = FallbackCheckpointState::ActionPendingReconciliation;
             if !self.runtime.persist_checkpoint(&pending_checkpoint) {
-                return self.stopped_action(FallbackStopReason::CheckpointPersistenceFailed);
+                return selection_without_id(
+                    self.stopped_action(FallbackStopReason::CheckpointPersistenceFailed),
+                );
             }
             self.last_persisted_checkpoint = pending_checkpoint.clone();
             self.checkpoint = pending_checkpoint;
-            self.pending_action = Some(action.clone());
+            self.pending_action = Some(selection.action.clone());
         }
-        action
+        selection
     }
 
     /// Only a dispatch owner that discarded the exact proposal before execution may call this.
@@ -882,6 +929,7 @@ where
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
         self.decide_with_context(goal, observations, None, None)
+            .action
     }
 
     fn discard_unexecuted_action(&mut self, action: &WorkspaceAction) -> bool {
@@ -899,6 +947,7 @@ where
         guidance: Option<&str>,
     ) -> WorkspaceAction {
         self.decide_with_context(goal, observations, guidance, None)
+            .action
     }
 
     fn choose_action_with_cancellation(
@@ -909,6 +958,24 @@ where
         cancellation: Option<&AtomicBool>,
     ) -> WorkspaceAction {
         self.decide_with_context(goal, observations, guidance, cancellation)
+            .action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        self.decide_with_context(goal, observations, guidance, cancellation)
+    }
+}
+
+fn selection_without_id(action: WorkspaceAction) -> DecisionSelection {
+    DecisionSelection {
+        action,
+        tool_call_id: None,
     }
 }
 

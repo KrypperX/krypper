@@ -11,7 +11,7 @@ use validation::validate_task_checkpoint;
 /// Maximum encoded size accepted for a TaskSession checkpoint.
 pub const MAX_TASK_SESSION_CHECKPOINT_BYTES: usize = 1024 * 1024;
 
-const TASK_SESSION_CHECKPOINT_VERSION: u32 = 2;
+const TASK_SESSION_CHECKPOINT_VERSION: u32 = 3;
 const MIN_SUPPORTED_TASK_SESSION_CHECKPOINT_VERSION: u32 = 1;
 
 /// A checkpoint could not be exported or did not describe a valid restorable session.
@@ -167,6 +167,8 @@ struct CheckpointTaskActivityEvent {
     turn_id: String,
     sequence: u64,
     summary: CheckpointActivitySummary,
+    #[serde(default)]
+    tool_call_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -713,6 +715,9 @@ fn checkpoint_task(
                 turn_id: event.turn_id.to_string(),
                 sequence: event.sequence,
                 summary: event.summary.into(),
+                tool_call_id: event
+                    .tool_call_id()
+                    .map(|tool_call_id| tool_call_id.as_str().to_owned()),
             })
             .collect(),
         turns: task
@@ -810,11 +815,18 @@ impl CheckpointTask {
             .activity_history
             .into_iter()
             .map(|event| {
+                let tool_call_id = event
+                    .tool_call_id
+                    .as_deref()
+                    .map(crate::ToolCallId::parse)
+                    .transpose()
+                    .map_err(|_| TaskSessionCheckpointError::InvalidCheckpoint)?;
                 Ok(TaskActivityEvent {
                     task_id: parse_checkpoint_id(&event.task_id)?,
                     turn_id: parse_checkpoint_id(&event.turn_id)?,
                     sequence: event.sequence,
                     summary: event.summary.into(),
+                    tool_call_id,
                 })
             })
             .collect::<Result<Vec<_>, TaskSessionCheckpointError>>()?;

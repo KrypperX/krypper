@@ -104,7 +104,7 @@ impl GeminiDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         let remaining = self.core.consume_decision_budget()?;
         let request = super::build_gemini_request_with_extensions(
             &self.core.model,
@@ -123,7 +123,23 @@ impl GeminiDecisionSource {
             None,
             &request,
         )?;
-        super::parse_gemini_response(&response, &advertised_tools)
+        super::parse_gemini_response_with_metadata(&response, &advertised_tools)
+    }
+
+    fn choose_with_cancellation(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        project_guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<DecisionSelection, ModelError> {
+        if task_cancellation_requested(cancellation) {
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
+        self.choose(goal, observations, project_guidance)
     }
 }
 

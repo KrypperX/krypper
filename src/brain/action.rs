@@ -1,6 +1,7 @@
 //! Translation of provider tool calls into workspace actions.
 
 use crate::contracts::goal_turn::{DecisionFailureCode, WorkspaceAction};
+use crate::contracts::tool_call_id::ToolCallId;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
@@ -33,6 +34,34 @@ pub(crate) fn action_from_provider_call(
 }
 
 pub(crate) use self::call::action_from_call;
+
+/// Parses an optional provider call ID without accepting malformed present values.
+pub(crate) fn parse_tool_call_id(
+    value: Option<&Value>,
+    provider: Option<ModelProvider>,
+) -> Result<Option<ToolCallId>, ModelError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(value) = value.as_str() else {
+        return Err(invalid_tool_call_id(provider));
+    };
+    validate_tool_call_id(value, provider).map(Some)
+}
+
+pub(crate) fn validate_tool_call_id(
+    value: &str,
+    provider: Option<ModelProvider>,
+) -> Result<ToolCallId, ModelError> {
+    ToolCallId::parse(value).map_err(|_| invalid_tool_call_id(provider))
+}
+
+fn invalid_tool_call_id(provider: Option<ModelProvider>) -> ModelError {
+    provider.map_or(
+        ModelError::InvalidToolCall("invalid provider tool call ID"),
+        |provider| ModelError::ProviderInvalidToolCall(provider, "invalid provider tool call ID"),
+    )
+}
 
 /// Map a provider decision error back to the bounded action vocabulary.
 ///

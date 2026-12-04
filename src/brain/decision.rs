@@ -2,7 +2,8 @@
 
 use crate::contracts::completion::CompletionVerification;
 use crate::contracts::goal_turn::{
-    BoundedDecisionSource, GoalTurnResult, WorkspaceAction, WorkspaceObservation,
+    task_cancellation_requested, BoundedDecisionSource, DecisionSelection, GoalTurnResult,
+    WorkspaceAction, WorkspaceObservation,
 };
 use crate::contracts::impact::ImpactReport;
 use crate::task_lifecycle::TaskSession;
@@ -533,7 +534,7 @@ impl OllamaDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
         project_guidance: Option<&str>,
-    ) -> Result<WorkspaceAction, ModelError> {
+    ) -> Result<DecisionSelection, ModelError> {
         if self.remaining_decisions == 0 {
             return Err(ModelError::DecisionBudgetExhausted);
         }
@@ -634,13 +635,13 @@ impl OllamaDecisionSource {
                 }
             });
             let response = serde_json::to_vec(&response).map_err(|_| ModelError::InvalidJson)?;
-            return parse_model_response(&response, &advertised_tools);
+            return parse_model_response_with_metadata(&response, &advertised_tools);
         }
         let response = match self.profile_endpoint.as_deref() {
             Some(endpoint) => post_chat_at_endpoint(&self.agent, endpoint, &request)?,
             None => post_chat(&self.agent, self.address, &request)?,
         };
-        parse_model_response(&response, &advertised_tools)
+        parse_model_response_with_metadata(&response, &advertised_tools)
     }
 }
 
@@ -650,8 +651,8 @@ impl BoundedDecisionSource for OllamaDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
-        self.choose(goal, observations, None)
-            .unwrap_or_else(action_from_error)
+        self.choose_action_with_metadata(goal, observations, None, None)
+            .action
     }
 
     fn needs_root_project_guidance(&self) -> bool {
@@ -664,8 +665,37 @@ impl BoundedDecisionSource for OllamaDecisionSource {
         observations: &[WorkspaceObservation],
         guidance: Option<&str>,
     ) -> WorkspaceAction {
-        self.choose(goal, observations, guidance)
-            .unwrap_or_else(action_from_error)
+        self.choose_action_with_metadata(goal, observations, guidance, None)
+            .action
+    }
+
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&std::sync::atomic::AtomicBool>,
+    ) -> DecisionSelection {
+        if task_cancellation_requested(cancellation) {
+            return DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            };
+        }
+        let selection = self
+            .choose(goal, observations, guidance)
+            .unwrap_or_else(|error| DecisionSelection {
+                action: action_from_error(error),
+                tool_call_id: None,
+            });
+        if task_cancellation_requested(cancellation) {
+            DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            }
+        } else {
+            selection
+        }
     }
 }
 

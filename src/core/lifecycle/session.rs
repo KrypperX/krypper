@@ -9,8 +9,8 @@ use super::process_authorization::{
     GrantScope, ProcessGrant, ProcessGrantState, ProcessIntent, ProcessStartError,
 };
 use crate::core::task::{
-    Task, TaskActivityEvent, TaskHistoryEvent, TaskState, TransitionError, TurnActivitySummary,
-    TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
+    CorrelatedTurnActivity, Task, TaskActivityEvent, TaskHistoryEvent, TaskState, TransitionError,
+    TurnActivitySummary, TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
 };
 use crate::tools::{capture_workspace_root, capture_workspace_root_at_with_error, WorkspaceRoot};
 use krypper_sandbox::{SpawnAuthorizationGate, SpawnGateError};
@@ -431,6 +431,21 @@ impl TaskSession {
         outcome: TurnOutcome,
         activity: &[TurnActivitySummary],
     ) -> Result<(), TurnCompletionError> {
+        let activity: Vec<_> = activity
+            .iter()
+            .copied()
+            .map(CorrelatedTurnActivity::from)
+            .collect();
+        self.complete_turn_with_correlated_activity(task_id, turn_id, outcome, &activity)
+    }
+
+    pub(crate) fn complete_turn_with_correlated_activity(
+        &mut self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        outcome: TurnOutcome,
+        activity: &[CorrelatedTurnActivity],
+    ) -> Result<(), TurnCompletionError> {
         let task = self
             .get_task(task_id)
             .ok_or(TurnCompletionError::TaskNotFound { task_id })?;
@@ -452,7 +467,7 @@ impl TaskSession {
 
         self.get_task_mut(task_id)
             .ok_or(TurnCompletionError::TaskNotFound { task_id })?
-            .complete_turn_with_activity(turn_id, outcome, activity)
+            .complete_turn_with_correlated_activity(turn_id, outcome, activity)
     }
 
     /// Records metadata-only activity and cancels a running task-owned turn and its task.
@@ -464,6 +479,20 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         activity: &[TurnActivitySummary],
+    ) -> Result<(), TurnCompletionError> {
+        let activity: Vec<_> = activity
+            .iter()
+            .copied()
+            .map(CorrelatedTurnActivity::from)
+            .collect();
+        self.cancel_turn_with_correlated_activity(task_id, turn_id, &activity)
+    }
+
+    pub(crate) fn cancel_turn_with_correlated_activity(
+        &mut self,
+        task_id: Uuid,
+        turn_id: Uuid,
+        activity: &[CorrelatedTurnActivity],
     ) -> Result<(), TurnCompletionError> {
         let Some(task_index) = self.tasks.iter().position(|task| task.id == task_id) else {
             return Err(TurnCompletionError::TaskNotFound { task_id });

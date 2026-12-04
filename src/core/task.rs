@@ -1,4 +1,6 @@
 use crate::tools::{capture_workspace_root, CliError, FileIdentity, WorkspaceRoot};
+use crate::ToolCallId;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard,
 use uuid::Uuid;
 
 /// The lifecycle states supported by a task.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Pending,
     Running,
@@ -156,7 +159,8 @@ impl TaskEvent {
 }
 
 /// The lifecycle states supported by a task turn.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnState {
     Pending,
     Running,
@@ -300,6 +304,81 @@ pub enum TurnActivitySummary {
     Cancelled,
     /// A workspace or unsupported action failed.
     ActionFailed { action: TurnActivityAction },
+}
+
+/// A bounded category shared by read-only activity consumers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskActivityKind {
+    ProcessFinished,
+    OfflineCargoTestFinished,
+    OfflineReadOnlyExecFinished,
+    FileRead,
+    FileRangeRead,
+    DirectoryCreated,
+    FileCreated,
+    TextReplaced,
+    DirectoryListed,
+    TextSearched,
+    TreeTextSearched,
+    Completed,
+    ExtensionCompleted,
+    Continued,
+    BudgetExhausted,
+    Cancelled,
+    ActionFailed,
+}
+
+impl TaskActivityKind {
+    /// Returns the stable category name used by metadata-only consumers.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessFinished => "process_finished",
+            Self::OfflineCargoTestFinished => "offline_cargo_test_finished",
+            Self::OfflineReadOnlyExecFinished => "offline_read_only_exec_finished",
+            Self::FileRead => "file_read",
+            Self::FileRangeRead => "file_range_read",
+            Self::DirectoryCreated => "directory_created",
+            Self::FileCreated => "file_created",
+            Self::TextReplaced => "text_replaced",
+            Self::DirectoryListed => "directory_listed",
+            Self::TextSearched => "text_searched",
+            Self::TreeTextSearched => "tree_text_searched",
+            Self::Completed => "completed",
+            Self::ExtensionCompleted => "extension_completed",
+            Self::Continued => "continued",
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::Cancelled => "cancelled",
+            Self::ActionFailed => "action_failed",
+        }
+    }
+}
+
+impl TurnActivitySummary {
+    /// Returns the bounded category without exposing the summary's values.
+    pub fn kind(self) -> TaskActivityKind {
+        match self {
+            Self::ProcessFinished { .. } => TaskActivityKind::ProcessFinished,
+            Self::OfflineCargoTestFinished { .. } => TaskActivityKind::OfflineCargoTestFinished,
+            Self::OfflineReadOnlyExecFinished { .. } => {
+                TaskActivityKind::OfflineReadOnlyExecFinished
+            }
+            Self::FileRead { .. } => TaskActivityKind::FileRead,
+            Self::FileRangeRead { .. } => TaskActivityKind::FileRangeRead,
+            Self::DirectoryCreated => TaskActivityKind::DirectoryCreated,
+            Self::FileCreated { .. } => TaskActivityKind::FileCreated,
+            Self::TextReplaced { .. } => TaskActivityKind::TextReplaced,
+            Self::DirectoryListed { .. } => TaskActivityKind::DirectoryListed,
+            Self::TextSearched { .. } => TaskActivityKind::TextSearched,
+            Self::TreeTextSearched { .. } => TaskActivityKind::TreeTextSearched,
+            Self::Completed => TaskActivityKind::Completed,
+            Self::ExtensionCompleted => TaskActivityKind::ExtensionCompleted,
+            Self::Continued => TaskActivityKind::Continued,
+            Self::BudgetExhausted { .. } => TaskActivityKind::BudgetExhausted,
+            Self::Cancelled => TaskActivityKind::Cancelled,
+            Self::ActionFailed { .. } => TaskActivityKind::ActionFailed,
+        }
+    }
 }
 
 /// An attempted transition that is not valid for a turn's current state.
@@ -489,13 +568,30 @@ impl TaskHistoryEvent {
     }
 }
 
+/// Internal activity input that keeps provider correlation beside one summary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CorrelatedTurnActivity {
+    pub(crate) summary: TurnActivitySummary,
+    pub(crate) tool_call_id: Option<ToolCallId>,
+}
+
+impl From<TurnActivitySummary> for CorrelatedTurnActivity {
+    fn from(summary: TurnActivitySummary) -> Self {
+        Self {
+            summary,
+            tool_call_id: None,
+        }
+    }
+}
+
 /// An immutable metadata-only action summary in a task's activity history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskActivityEvent {
     pub(super) task_id: Uuid,
     pub(super) turn_id: Uuid,
     pub(super) sequence: u64,
     pub(super) summary: TurnActivitySummary,
+    pub(super) tool_call_id: Option<ToolCallId>,
 }
 
 impl TaskActivityEvent {
@@ -517,6 +613,11 @@ impl TaskActivityEvent {
     /// Returns the action or stop summary without workspace data or result text.
     pub fn summary(&self) -> TurnActivitySummary {
         self.summary
+    }
+
+    /// Returns the validated opaque provider call ID associated with this activity, if present.
+    pub fn tool_call_id(&self) -> Option<&ToolCallId> {
+        self.tool_call_id.as_ref()
     }
 }
 
@@ -942,14 +1043,14 @@ impl Task {
         turn_id: Uuid,
         outcome: TurnOutcome,
     ) -> Result<(), TurnCompletionError> {
-        self.complete_turn_with_activity(turn_id, outcome, &[])
+        self.complete_turn_with_correlated_activity(turn_id, outcome, &[])
     }
 
-    pub(super) fn complete_turn_with_activity(
+    pub(super) fn complete_turn_with_correlated_activity(
         &mut self,
         turn_id: Uuid,
         outcome: TurnOutcome,
-        activity: &[TurnActivitySummary],
+        activity: &[CorrelatedTurnActivity],
     ) -> Result<(), TurnCompletionError> {
         let turn_index = self
             .turns
@@ -983,19 +1084,26 @@ impl Task {
         Ok(())
     }
 
-    pub(super) fn record_activity(&mut self, turn_index: usize, activity: &[TurnActivitySummary]) {
+    pub(super) fn record_activity(
+        &mut self,
+        turn_index: usize,
+        activity: &[CorrelatedTurnActivity],
+    ) {
         self.activity_history.reserve(activity.len());
         self.turns[turn_index]
             .activity_history
             .reserve(activity.len());
         let turn_id = self.turns[turn_index].id;
-        for summary in activity.iter().copied() {
-            self.turns[turn_index].activity_history.push(summary);
+        for activity in activity {
+            self.turns[turn_index]
+                .activity_history
+                .push(activity.summary);
             self.activity_history.push(TaskActivityEvent {
                 task_id: self.id,
                 turn_id,
                 sequence: self.activity_history.len() as u64 + 1,
-                summary,
+                summary: activity.summary,
+                tool_call_id: activity.tool_call_id.clone(),
             });
         }
     }

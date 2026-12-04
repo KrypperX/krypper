@@ -1,5 +1,6 @@
 use super::arguments::{ArgumentsError, ResponsesArguments};
 use crate::contracts::sse::SseFrame;
+use crate::contracts::tool_call_id::ToolCallId;
 
 /// Collect interleaved Responses function-call fragments by output index.
 ///
@@ -10,7 +11,7 @@ pub struct ResponsesCallBatch {
     max_calls: usize,
     max_bytes_per_call: usize,
     completed: std::collections::BTreeSet<u64>,
-    pub(super) call_ids: std::collections::BTreeMap<u64, String>,
+    pub(super) call_ids: std::collections::BTreeMap<u64, Option<ToolCallId>>,
     function_names: std::collections::BTreeMap<u64, String>,
     output_items_done: std::collections::BTreeSet<u64>,
 }
@@ -60,6 +61,21 @@ impl ResponsesCallBatch {
     /// subsequent completion-event identity or the function name, so it is not
     /// sufficient to construct a trusted final action.
     pub fn register_call(&mut self, frame: &SseFrame) -> Result<bool, ArgumentsError> {
+        self.register_call_with_id_requirement(frame, true)
+    }
+
+    pub(super) fn register_call_with_optional_id(
+        &mut self,
+        frame: &SseFrame,
+    ) -> Result<bool, ArgumentsError> {
+        self.register_call_with_id_requirement(frame, false)
+    }
+
+    fn register_call_with_id_requirement(
+        &mut self,
+        frame: &SseFrame,
+        require_id: bool,
+    ) -> Result<bool, ArgumentsError> {
         if frame.event.as_deref() != Some("response.output_item.added") {
             return Ok(false);
         }
@@ -73,17 +89,18 @@ impl ResponsesCallBatch {
             .get("output_index")
             .and_then(serde_json::Value::as_u64)
             .ok_or(ArgumentsError::InvalidEvent)?;
-        let call_id = item
-            .get("call_id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or(ArgumentsError::InvalidEvent)?;
+        let call_id = parse_call_id(item.get("call_id"), require_id)?;
         let function_name = item
             .get("name")
             .and_then(serde_json::Value::as_str)
             .filter(|name| !name.is_empty())
             .ok_or(ArgumentsError::InvalidEvent)?;
-        if self.call_ids.values().any(|existing| existing == call_id) {
+        if call_id.as_ref().is_some_and(|call_id| {
+            self.call_ids
+                .values()
+                .flatten()
+                .any(|existing| existing == call_id)
+        }) {
             return Err(ArgumentsError::InvalidEvent);
         }
         if self.call_ids.contains_key(&index) {
@@ -92,7 +109,7 @@ impl ResponsesCallBatch {
         if self.call_ids.len() >= self.max_calls {
             return Err(ArgumentsError::TooLarge);
         }
-        self.call_ids.insert(index, call_id.to_owned());
+        self.call_ids.insert(index, call_id);
         self.function_names.insert(index, function_name.to_owned());
         Ok(true)
     }
@@ -160,8 +177,9 @@ impl ResponsesCallBatch {
                 let call_id = self
                     .call_ids
                     .get(index)
+                    .and_then(Option::as_ref)
                     .ok_or(ArgumentsError::UnexpectedIndex)?;
-                Ok((call_id.clone(), arguments.parse_completed()?))
+                Ok((call_id.as_str().to_owned(), arguments.parse_completed()?))
             })
             .collect()
     }
@@ -189,12 +207,46 @@ impl ResponsesCallBatch {
                 let call_id = self
                     .call_ids
                     .get(index)
+                    .and_then(Option::as_ref)
                     .ok_or(ArgumentsError::UnexpectedIndex)?;
                 let name = self
                     .function_names
                     .get(index)
                     .ok_or(ArgumentsError::UnexpectedIndex)?;
-                Ok((call_id.clone(), name.clone(), arguments.parse_completed()?))
+                Ok((
+                    call_id.as_str().to_owned(),
+                    name.clone(),
+                    arguments.parse_completed()?,
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn correlated_named_calls_with_optional_ids(
+        &self,
+    ) -> Result<Vec<(Option<ToolCallId>, String, serde_json::Value)>, ArgumentsError> {
+        if self.calls.len() != self.completed.len()
+            || self.calls.len() != self.call_ids.len()
+            || self.calls.len() != self.function_names.len()
+        {
+            return Err(ArgumentsError::InvalidEvent);
+        }
+        self.calls
+            .iter()
+            .map(|(index, arguments)| {
+                if !self.completed.contains(index) {
+                    return Err(ArgumentsError::InvalidEvent);
+                }
+                let call_id = self
+                    .call_ids
+                    .get(index)
+                    .ok_or(ArgumentsError::UnexpectedIndex)?
+                    .clone();
+                let name = self
+                    .function_names
+                    .get(index)
+                    .ok_or(ArgumentsError::UnexpectedIndex)?;
+                Ok((call_id, name.clone(), arguments.parse_completed()?))
             })
             .collect()
     }
@@ -223,12 +275,45 @@ impl ResponsesCallBatch {
         self.correlated_named_calls()
     }
 
+    pub(super) fn finalized_named_calls_with_optional_ids(
+        &self,
+        response_event: &SseFrame,
+    ) -> Result<Vec<(Option<ToolCallId>, String, serde_json::Value)>, ArgumentsError> {
+        if response_event.event.as_deref() != Some("response.completed") {
+            return Err(ArgumentsError::InvalidEvent);
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&response_event.data).map_err(|_| ArgumentsError::InvalidEvent)?;
+        let response = value.get("response").ok_or(ArgumentsError::InvalidEvent)?;
+        if response.get("status").and_then(serde_json::Value::as_str) != Some("completed")
+            || self.calls.len() != self.output_items_done.len()
+        {
+            return Err(ArgumentsError::InvalidEvent);
+        }
+        self.correlated_named_calls_with_optional_ids()
+    }
+
     /// Validate a provider function-call output item completion event.
     ///
     /// The output index, call ID and function name must match the registered
     /// item, and its argument-done event must already have been observed.
     /// This does not authorize execution or replace response-level completion.
     pub fn complete_output_item(&mut self, frame: &SseFrame) -> Result<bool, ArgumentsError> {
+        self.complete_output_item_with_id_requirement(frame, true)
+    }
+
+    pub(super) fn complete_output_item_with_optional_id(
+        &mut self,
+        frame: &SseFrame,
+    ) -> Result<bool, ArgumentsError> {
+        self.complete_output_item_with_id_requirement(frame, false)
+    }
+
+    fn complete_output_item_with_id_requirement(
+        &mut self,
+        frame: &SseFrame,
+        require_id: bool,
+    ) -> Result<bool, ArgumentsError> {
         if frame.event.as_deref() != Some("response.output_item.done") {
             return Ok(false);
         }
@@ -242,15 +327,12 @@ impl ResponsesCallBatch {
             .get("output_index")
             .and_then(serde_json::Value::as_u64)
             .ok_or(ArgumentsError::InvalidEvent)?;
-        let call_id = item
-            .get("call_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or(ArgumentsError::InvalidEvent)?;
+        let call_id = parse_call_id(item.get("call_id"), require_id)?;
         let name = item
             .get("name")
             .and_then(serde_json::Value::as_str)
             .ok_or(ArgumentsError::InvalidEvent)?;
-        if self.call_ids.get(&index).map(String::as_str) != Some(call_id)
+        if self.call_ids.get(&index) != Some(&call_id)
             || self.function_names.get(&index).map(String::as_str) != Some(name)
             || !self.completed.contains(&index)
             || self.output_items_done.contains(&index)
@@ -269,4 +351,23 @@ impl ResponsesCallBatch {
             .map(|(index, arguments)| Ok((*index, arguments.parse_completed()?)))
             .collect()
     }
+}
+
+fn parse_call_id(
+    value: Option<&serde_json::Value>,
+    required: bool,
+) -> Result<Option<ToolCallId>, ArgumentsError> {
+    let Some(value) = value else {
+        return if required {
+            Err(ArgumentsError::InvalidEvent)
+        } else {
+            Ok(None)
+        };
+    };
+    let Some(value) = value.as_str() else {
+        return Err(ArgumentsError::InvalidEvent);
+    };
+    ToolCallId::parse(value)
+        .map(Some)
+        .map_err(|_| ArgumentsError::InvalidEvent)
 }

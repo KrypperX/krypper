@@ -42,20 +42,104 @@ fn final_actions_require_full_ordered_completion_and_reject_replay() {
             event: Some((*event).into()),
             data: data.to_string(),
         };
-        let result = actions.consume(&frame).expect("valid stream event");
+        let result = actions
+            .consume_with_metadata(&frame)
+            .expect("valid stream event");
         if index == 4 {
             assert_eq!(
                 result,
                 Some(vec![(
-                    "call_a".to_owned(),
+                    Some(crate::agent_loop::ToolCallId::parse("call_a").unwrap()),
                     "run".to_owned(),
                     serde_json::json!({"path": "src"})
                 )])
             );
-            assert_eq!(actions.consume(&frame), Err(ArgumentsError::InvalidEvent));
+            assert_eq!(
+                actions.consume_with_metadata(&frame),
+                Err(ArgumentsError::InvalidEvent)
+            );
         } else {
             assert_eq!(result, None);
         }
+    }
+}
+
+#[test]
+fn final_actions_preserve_optional_call_ids_and_reject_invalid_ones() {
+    let mut actions = ResponsesFinalActions::new(1, 128);
+    let events = [
+        (
+            "response.output_item.added",
+            serde_json::json!({"output_index":0,"item":{"type":"function_call","name":"run"}}),
+        ),
+        (
+            "response.function_call_arguments.delta",
+            serde_json::json!({"output_index":0,"delta":"{}"}),
+        ),
+        (
+            "response.function_call_arguments.done",
+            serde_json::json!({"output_index":0}),
+        ),
+        (
+            "response.output_item.done",
+            serde_json::json!({"output_index":0,"item":{"type":"function_call","name":"run"}}),
+        ),
+        (
+            "response.completed",
+            serde_json::json!({"response":{"status":"completed"}}),
+        ),
+    ];
+    let mut result = None;
+    for (event, data) in &events {
+        result = actions
+            .consume_with_metadata(&SseFrame {
+                event: Some((*event).to_owned()),
+                data: data.to_string(),
+            })
+            .expect("complete call without ID");
+    }
+    assert_eq!(
+        result,
+        Some(vec![(None, "run".to_owned(), serde_json::json!({}))])
+    );
+
+    let mut legacy_actions = ResponsesFinalActions::new(1, 128);
+    for (event, data) in &events {
+        let frame = SseFrame {
+            event: Some((*event).to_owned()),
+            data: data.to_string(),
+        };
+        if *event == "response.completed" {
+            assert_eq!(
+                legacy_actions.consume(&frame),
+                Err(ArgumentsError::InvalidEvent),
+                "the legacy facade must keep requiring call IDs"
+            );
+        } else {
+            assert_eq!(legacy_actions.consume(&frame), Ok(None));
+        }
+    }
+
+    for call_id in [
+        serde_json::json!(""),
+        serde_json::json!("a".repeat(257)),
+        serde_json::json!("bad/id"),
+        serde_json::Value::Null,
+        serde_json::json!(17),
+    ] {
+        let mut batch = ResponsesCallBatch::new(1, 128);
+        let added = SseFrame {
+            event: Some("response.output_item.added".to_owned()),
+            data: serde_json::json!({
+                "output_index":0,
+                "item":{"type":"function_call","call_id":call_id,"name":"run"}
+            })
+            .to_string(),
+        };
+        assert_eq!(
+            batch.register_call(&added),
+            Err(ArgumentsError::InvalidEvent)
+        );
     }
 }
 

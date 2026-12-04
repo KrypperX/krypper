@@ -8,8 +8,10 @@ use krypper::task_lifecycle::{
 };
 #[path = "../src/test_support.rs"]
 mod test_support;
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use test_support::{with_current_dir, TempDir};
 use uuid::Uuid;
 
@@ -22,6 +24,29 @@ fn running_turn(session: &mut TaskSession, goal: &str) -> (Uuid, Uuid) {
     let turn_id = task.create_turn().unwrap();
     task.transition_turn(turn_id, TurnState::Running).unwrap();
     (task_id, turn_id)
+}
+
+#[test]
+fn legacy_decision_sources_return_no_tool_call_id_and_cancellation_does_not_dispatch() {
+    let calls = Cell::new(0);
+    let mut source = |_: &str, _: &[WorkspaceObservation]| {
+        calls.set(calls.get() + 1);
+        WorkspaceAction::Continue
+    };
+
+    let selected = source.choose_action_with_metadata("goal", &[], None, None);
+
+    assert_eq!(selected.action, WorkspaceAction::Continue);
+    assert!(selected.tool_call_id.is_none());
+    assert_eq!(calls.get(), 1);
+
+    let cancellation = AtomicBool::new(true);
+    let selected = source.choose_action_with_metadata("goal", &[], None, Some(&cancellation));
+
+    assert_eq!(selected.action, WorkspaceAction::Cancel);
+    assert!(selected.tool_call_id.is_none());
+    assert_eq!(calls.get(), 1);
+    assert!(cancellation.load(Ordering::SeqCst));
 }
 
 fn run_single_action(

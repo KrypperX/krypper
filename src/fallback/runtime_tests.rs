@@ -1,6 +1,8 @@
 use super::super::FallbackLimits;
 use super::*;
 use crate::agent_loop::{run_goal_turn_with_budget, GoalTurnStopReason};
+use crate::contracts::goal_turn::DecisionSelection;
+use crate::contracts::tool_call_id::ToolCallId;
 use crate::routing::{
     CapabilityAssertion, CapabilityEvidenceFreshness, CapabilityName, CapabilityProvenance,
     CapabilitySupport, CapabilityVerification, ProviderReadiness,
@@ -887,6 +889,45 @@ fn retries_only_the_decision_and_preserves_goal_observations_and_guidance() {
     assert_eq!(first.guidance.as_deref(), Some("project instructions"));
     assert_eq!(first.guidance, second.guidance);
     assert_eq!(second.selection.model, "model-2");
+}
+
+#[test]
+fn fallback_returns_only_the_winning_routes_call_id() {
+    let runtime = FakeRuntime {
+        responses: VecDeque::from([
+            FallbackProviderResponse::with_selection_and_completion(
+                DecisionSelection {
+                    action: WorkspaceAction::Unsupported {
+                        action: format!(
+                            "decision_failure:{}:429",
+                            DecisionFailureCode::ProviderRateLimited.as_code()
+                        ),
+                    },
+                    tool_call_id: Some(ToolCallId::parse("losing-route-call").unwrap()),
+                },
+                ProviderCompletion::ExplicitHttpError,
+            ),
+            FallbackProviderResponse::complete_with_selection(DecisionSelection {
+                action: WorkspaceAction::Continue,
+                tool_call_id: Some(ToolCallId::parse("winning-route-call").unwrap()),
+            }),
+        ]),
+        ..FakeRuntime::default()
+    };
+    let mut source = source(runtime, 3, 100);
+
+    let selection = source.choose_action_with_metadata("goal", &[], None, None);
+
+    assert_eq!(selection.action, WorkspaceAction::Continue);
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(ToolCallId::as_str),
+        Some("winning-route-call")
+    );
+    assert_eq!(source.runtime().calls.len(), 2);
+    let checkpoint = serde_json::to_string(source.persisted_checkpoint())
+        .expect("fallback checkpoint is serializable");
+    assert!(!checkpoint.contains("winning-route-call"));
+    assert!(!checkpoint.contains("losing-route-call"));
 }
 
 #[test]

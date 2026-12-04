@@ -1,8 +1,10 @@
 //! Compatibility facade for the relocated Core lifecycle implementation.
 
+pub(crate) use crate::core::task::CorrelatedTurnActivity;
+
 pub use crate::core::lifecycle::{
-    Task, TaskActivityEvent, TaskEvent, TaskHistoryEvent, TaskHistoryTransition, TaskSession,
-    TaskSessionCheckpointError, TaskSessionSnapshot, TaskSessionWorkspaceError,
+    Task, TaskActivityEvent, TaskActivityKind, TaskEvent, TaskHistoryEvent, TaskHistoryTransition,
+    TaskSession, TaskSessionCheckpointError, TaskSessionSnapshot, TaskSessionWorkspaceError,
     TaskSessionWorkspaceErrorKind, TaskSnapshot, TaskState, TransitionError, Turn,
     TurnActivityAction, TurnActivitySummary, TurnCompletionError, TurnCreationError, TurnEvent,
     TurnOutcome, TurnSnapshot, TurnState, TurnTransitionError, WorkspaceCreateDirectoryError,

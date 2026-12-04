@@ -625,10 +625,14 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
         2,
         endpoint,
     );
-    let action = source
-        .choose_with_streaming_for_test("read README", &[], None, true)
+    let selection = source
+        .stream_validated_action("read README", &[], None, None, |_| Ok(()))
         .expect("completed stream produces validated action");
-    assert!(matches!(action, WorkspaceAction::ReadFile { .. }));
+    assert!(matches!(selection.action, WorkspaceAction::ReadFile { .. }));
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("call_a")
+    );
     let response = serde_json::json!({
         "status": "completed",
         "output": [{
@@ -644,7 +648,7 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
         &super::super::AdvertisedToolNames::all_builtins(),
     )
     .expect("equivalent non-streaming decision");
-    assert_eq!(format!("{action:?}"), format!("{nonstreamed:?}"));
+    assert_eq!(selection.action, nonstreamed);
     server.join().expect("server completed");
 }
 
@@ -1043,7 +1047,7 @@ fn responses_stream_stops_processing_frames_after_task_cancellation() {
         })
         .expect("cancellation returns a task-control action");
 
-    assert_eq!(action, WorkspaceAction::Cancel);
+    assert_eq!(action.action, WorkspaceAction::Cancel);
     assert_eq!(forwarded_text, ["first"]);
     server.join().expect("server completed");
 }
@@ -1074,8 +1078,46 @@ fn anthropic_stream_stops_processing_frames_after_task_cancellation() {
         })
         .expect("cancellation returns a task-control action");
 
-    assert_eq!(action, WorkspaceAction::Cancel);
+    assert_eq!(action.action, WorkspaceAction::Cancel);
     assert_eq!(forwarded_text, ["first"]);
+    server.join().expect("server completed");
+}
+
+#[test]
+fn anthropic_stream_selection_preserves_the_provider_call_id() {
+    use super::AnthropicDecisionSource;
+    use crate::agent_loop::WorkspaceAction;
+
+    let body = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"anthropic-stream-call\",\"name\":\"complete_task\",\"input\":{}}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"result\\\":\\\"done\\\"}\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let (endpoint, server) = serve_local_sse(body);
+    let mut source =
+        AnthropicDecisionSource::with_endpoint("test-model", "local-test-key", 1, endpoint);
+
+    let selection = source
+        .stream_validated_action("goal", &[], None, None)
+        .expect("complete stream returns a validated selection");
+
+    assert_eq!(
+        selection.action,
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    assert_eq!(
+        selection.tool_call_id.as_ref().map(|id| id.as_str()),
+        Some("anthropic-stream-call")
+    );
     server.join().expect("server completed");
 }
 

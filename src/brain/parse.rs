@@ -1,6 +1,7 @@
 //! Parsing of native, plan and OpenAI Responses payloads.
 
-use crate::contracts::goal_turn::WorkspaceAction;
+use crate::contracts::goal_turn::{DecisionSelection, WorkspaceAction};
+use crate::contracts::tool_call_id::ToolCallId;
 use serde_json::Value;
 
 use super::action::*;
@@ -10,10 +11,18 @@ use super::plan::*;
 use super::providers::*;
 use super::tool_set::AdvertisedToolNames;
 
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_model_response(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<WorkspaceAction, ModelError> {
+    parse_model_response_with_metadata(response, advertised_tools).map(|selection| selection.action)
+}
+
+pub(crate) fn parse_model_response_with_metadata(
+    response: &[u8],
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<DecisionSelection, ModelError> {
     let response: OllamaChatResponse =
         serde_json::from_slice(response).map_err(|_| ModelError::InvalidJson)?;
     let message = response
@@ -33,11 +42,16 @@ pub(crate) fn parse_model_response(
     let call = calls.into_iter().next().ok_or(ModelError::InvalidToolCall(
         "expected exactly one tool call",
     ))?;
-    action_from_call(
+    let tool_call_id = parse_ollama_tool_call_id(call.id.as_deref())?;
+    let action = action_from_call(
         &call.function.name,
         &call.function.arguments,
         advertised_tools,
-    )
+    )?;
+    Ok(DecisionSelection {
+        action,
+        tool_call_id,
+    })
 }
 
 pub(crate) fn parse_model_plan_response(
@@ -62,11 +76,18 @@ pub(crate) fn parse_model_plan_response(
         });
     }
 
-    let actions = message
+    let selections = message
         .tool_calls
         .into_iter()
         .map(|call| {
-            action_from_call(
+            let tool_call_id =
+                parse_ollama_tool_call_id(call.id.as_deref()).map_err(|error| match error {
+                    ModelError::InvalidToolCall("invalid provider tool call ID") => {
+                        WorkspacePlanError::InvalidResponse
+                    }
+                    _ => WorkspacePlanError::InvalidResponse,
+                })?;
+            let action = action_from_call(
                 &call.function.name,
                 &call.function.arguments,
                 advertised_tools,
@@ -77,17 +98,35 @@ pub(crate) fn parse_model_plan_response(
                 }
                 ModelError::InvalidArguments(_) => WorkspacePlanError::InvalidOperation,
                 _ => WorkspacePlanError::InvalidResponse,
+            })?;
+            Ok(DecisionSelection {
+                action,
+                tool_call_id,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    WorkspacePlan::try_from_actions(actions, maximum_operations)
+    WorkspacePlan::try_from_selections(selections, maximum_operations)
 }
 
+fn parse_ollama_tool_call_id(id: Option<&str>) -> Result<Option<ToolCallId>, ModelError> {
+    id.map(|id| validate_tool_call_id(id, None)).transpose()
+}
+
+#[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_responses_response(
     response: &[u8],
     provider: ModelProvider,
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<WorkspaceAction, ModelError> {
+    parse_responses_response_with_metadata(response, provider, advertised_tools)
+        .map(|selection| selection.action)
+}
+
+pub(crate) fn parse_responses_response_with_metadata(
+    response: &[u8],
+    provider: ModelProvider,
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<DecisionSelection, ModelError> {
     let response: Value =
         serde_json::from_slice(response).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
     if response.get("choices").is_some() {
@@ -152,5 +191,10 @@ pub(crate) fn parse_responses_response(
     let arguments: Value = serde_json::from_str(arguments).map_err(|_| {
         ModelError::ProviderInvalidToolCall(provider, "tool arguments are invalid JSON")
     })?;
-    action_from_provider_call(provider, name, &arguments, advertised_tools)
+    let tool_call_id = parse_tool_call_id(call.get("call_id"), Some(provider))?;
+    let action = action_from_provider_call(provider, name, &arguments, advertised_tools)?;
+    Ok(DecisionSelection {
+        action,
+        tool_call_id,
+    })
 }

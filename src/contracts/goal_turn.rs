@@ -1,5 +1,6 @@
 //! Provider-independent action and observation contracts for one bounded task turn.
 
+use crate::contracts::tool_call_id::ToolCallId;
 use crate::task_lifecycle::{
     TurnActivityAction, TurnActivitySummary, TurnCompletionError, TurnOutcome,
     WorkspaceCreateDirectoryError, WorkspaceGuidanceReadError, WorkspaceListError,
@@ -337,6 +338,15 @@ pub trait DecisionSource {
     fn choose_action(&mut self, goal: &str) -> WorkspaceAction;
 }
 
+/// A selected action and the provider-supplied ID that identifies its call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecisionSelection {
+    /// Validated workspace action selected by the decision source.
+    pub action: WorkspaceAction,
+    /// Optional opaque provider call ID; this metadata does not grant authority.
+    pub tool_call_id: Option<ToolCallId>,
+}
+
 impl<F> DecisionSource for F
 where
     F: FnMut(&str) -> WorkspaceAction,
@@ -374,6 +384,29 @@ pub trait BoundedDecisionSource {
             self.choose_action_with_root_project_guidance(goal, observations, guidance)
         } else {
             self.choose_action(goal, observations)
+        }
+    }
+
+    /// Selects an action with its optional provider correlation ID.
+    ///
+    /// Legacy decision sources keep their existing behavior and return no ID.
+    /// Providers that receive a call ID override this method so the action and
+    /// its metadata come from one decision request.
+    fn choose_action_with_metadata(
+        &mut self,
+        goal: &str,
+        observations: &[WorkspaceObservation],
+        guidance: Option<&str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> DecisionSelection {
+        let action = if task_cancellation_requested(cancellation) {
+            WorkspaceAction::Cancel
+        } else {
+            self.choose_action_with_cancellation(goal, observations, guidance, cancellation)
+        };
+        DecisionSelection {
+            action,
+            tool_call_id: None,
         }
     }
 

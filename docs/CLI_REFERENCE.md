@@ -246,23 +246,36 @@ persistence, or output delivery fails, do not assume an outcome from a missing
 record; check the exit status and diagnostic output. Plain `--json` and the
 legacy stderr stream continue to emit only their existing event types.
 
-### Reconnect to a saved checkpoint (read-only)
+### Read and replay saved task history (read-only)
 
-Run `krypper task-history CHECKPOINT [--limit N] [--after CURSOR]` from the
-workspace that owns the checkpoint. The command reads only an existing,
-validated, single-task checkpoint; it does not start a turn, load a provider,
-ask for approval, or repeat any action. It returns one versioned JSON page
-with task ID/state, lifecycle transitions, and activity kinds. The two logs
-have independent positions; the response does not contain user text, paths,
-action arguments, or action results.
+Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]
+[--after CURSOR]` from the workspace that owns the checkpoint. The command
+reads only an existing, validated, single-task checkpoint; it does not start a
+turn, load a provider, ask for approval, or repeat any action. The default
+`snapshot` format returns a versioned JSON page with task ID/state, lifecycle
+transitions, and activity kinds. `--format events` returns those authoritative
+records projected as versioned `StreamEnvelope` entries in an `events` array.
+Both formats keep lifecycle and activity positions independent. Event pages
+remain metadata-only: they do not contain user text, workspace paths, action
+arguments, or action results; an activity may include its validated bounded
+tool-call ID.
 
-Keep `next_cursor` only after processing both page slices and pass it back as
-`--after` while `has_more` is true. A page has at most 128 items per log;
-a smaller limit can be selected (1–128). Retrying with the same input is
-read-only. The cursor is not an authorization token or a CLI JSONL sequence.
-It works across processes only for the **same checkpoint bytes**. For a new
-or changed checkpoint, discard the old view and start without a cursor.
-This is snapshot paging, not a live reconnect or a durable event log.
+Keep `next_cursor` only after processing the full page. Pass it back as
+`--after` while `has_more` is true, or retain it to continue when a later saved
+checkpoint appends to the same task history. New version 2 cursors bind the
+TaskSession/task IDs and the projected lifecycle/activity records through
+their independent positions. They remain valid across checkpoint updates only
+when that acknowledged prefix is unchanged; changed or truncated prefixes
+expire. Earlier version 1 cursors remain bound to the exact checkpoint bytes
+that created them. A page has at most 128 records per log; a smaller limit can
+be selected (1–128). In `events` format, envelope sequences start at 1 for each
+command invocation and describe delivery order within that page; they are not
+replay cursors or a combined chronology for the two logs. Deduplicate with
+task ID, event type, and that history's position:
+`history_position` for lifecycle events and `activity_position` for activity
+events. Retrying with the same input is read-only. The cursor is not an
+authorization token. This reads only saved checkpoint history; it does not
+tail a running task or recover events that were never saved in a checkpoint.
 
 ### Observation context compaction
 
