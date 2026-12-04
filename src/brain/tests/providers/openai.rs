@@ -16,6 +16,8 @@ pub(super) fn openai_function_call(name: &str, arguments: Value) -> Value {
 fn openai_responses_request_uses_fixed_contract_and_normalizes_one_action() {
     let (address, server) = mock_server(vec![ok(json!({
         "status":"completed",
+        "error":null,
+        "incomplete_details":null,
         "output":[openai_function_call(
             "create_file",
             json!({"path":"summary.txt", "contents":"from OpenAI"})
