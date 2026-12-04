@@ -1,7 +1,9 @@
 //! Ollama's native NDJSON decision stream.
 
 use super::super::*;
-use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+use crate::agent_loop::{
+    run_goal_turn_with_budget, BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction,
+};
 use serde_json::{json, Value};
 
 fn ndjson(records: &[Value]) -> String {
@@ -330,4 +332,65 @@ fn ollama_streaming_preserves_advertised_extension_actions() {
         .expect("tool definitions")
         .iter()
         .any(|tool| tool["function"]["name"] == "external_read"));
+}
+
+#[test]
+fn ollama_failure_markers_override_complete_looking_tool_calls() {
+    let call = json!({"function":{"name":"create_file","arguments":{
+        "path":"must-not-exist.txt","contents":"blocked"
+    }}});
+    let response = json!({
+        "done":true, "done_reason":"stop",
+        "message":{"role":"assistant","tool_calls":[call.clone()]}
+    });
+    let tools = all_advertised_tools();
+    let complete = response.to_string();
+    assert!(parse_model_response(complete.as_bytes(), &tools).is_ok());
+    assert!(parse_model_plan_response(complete.as_bytes(), 1, &tools).is_ok());
+    let streamed = ndjson(&[
+        json!({"done":false, "message":{"role":"assistant","tool_calls":[call]}}),
+        json!({"done":true,"done_reason":"stop","message":{"role":"assistant","tool_calls":[]},"error":"private-ollama-error"}),
+    ]);
+    let ordinary = [
+        ("error", json!("private-ollama-error")),
+        ("done", json!(false)),
+        ("done_reason", json!("length")),
+    ]
+    .map(|(field, value)| {
+        let mut rejected = response.clone();
+        rejected[field] = value;
+        let rejected = rejected.to_string();
+        assert!(parse_model_plan_response(rejected.as_bytes(), 1, &tools).is_err());
+        (false, rejected)
+    });
+    for (stream, body) in ordinary.into_iter().chain([(true, streamed)]) {
+        let (address, stop, server) = mock_server_recording_until_stopped(ok(body));
+        let workspace = TempDir::new();
+        let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
+            let (mut session, task_id, turn_id) = running_turn();
+            let mut source = if stream {
+                OllamaDecisionSource::with_streaming_endpoint("test-model", 2, address)
+            } else {
+                OllamaDecisionSource::with_endpoint("test-model", 2, address)
+            };
+            let result = run_goal_turn_with_budget(
+                &mut session,
+                task_id,
+                turn_id,
+                "Reject invalid Ollama completion",
+                2,
+                &mut source,
+            )
+            .expect("failure is recorded in the turn");
+            (result, session, task_id, turn_id)
+        });
+        stop.send(()).expect("stop request recorder");
+        let requests = server.join().expect("join Ollama fixture");
+        assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
+        assert_failed_turn(&result, &session, task_id, turn_id);
+        assert!(!workspace.path().join("must-not-exist.txt").exists());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(request_body(&requests[0])["stream"], stream);
+        assert!(!format!("{result:?}").contains("private-ollama-error"));
+    }
 }

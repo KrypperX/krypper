@@ -6,6 +6,20 @@ use serde_json::Value;
 #[derive(Deserialize)]
 pub(crate) struct OllamaChatResponse {
     pub(super) message: Option<OllamaMessage>,
+    pub(super) done: Option<bool>,
+    pub(super) done_reason: Option<String>,
+    pub(super) error: Option<Value>,
+}
+
+impl OllamaChatResponse {
+    pub(super) fn reports_unsuccessful_completion(&self) -> bool {
+        self.error.is_some()
+            || self.done == Some(false)
+            || self
+                .done_reason
+                .as_deref()
+                .is_some_and(|reason| reason != "stop")
+    }
 }
 
 #[derive(Deserialize)]

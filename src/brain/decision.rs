@@ -573,6 +573,11 @@ impl OllamaDecisionSource {
                 }
                 let chunk: serde_json::Value =
                     serde_json::from_slice(record).map_err(|_| ModelError::InvalidJson)?;
+                if chunk.get("error").is_some_and(|value| !value.is_null()) {
+                    return Err(ModelError::InvalidToolCall(
+                        "Ollama reported a stream error",
+                    ));
+                }
                 let message = chunk
                     .get("message")
                     .and_then(serde_json::Value::as_object)
