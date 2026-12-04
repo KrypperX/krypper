@@ -12,6 +12,7 @@ pub mod catalog_sources;
 pub mod cli;
 mod contracts;
 pub mod core;
+pub mod frontend;
 pub mod harness;
 pub mod memory;
 pub mod routing;

@@ -1,0 +1,85 @@
+//! Renderer-neutral, in-process frontend contract.
+//!
+//! Negotiation describes what a frontend can consume. It does not authenticate
+//! an actor, grant access to a task, or create an approval or execution route.
+
+use crate::streaming::{
+    prepare_live_task_history_page, LiveTaskHistoryPage, TaskHistoryCursor, TaskHistoryReadError,
+};
+use crate::task_lifecycle::TaskSession;
+use uuid::Uuid;
+
+/// Version of this frontend contract, independent of event envelope versions.
+pub const FRONTEND_PROTOCOL_VERSION: u16 = 1;
+
+/// Capability for bounded, metadata-only TaskSession history pages.
+pub const TASK_HISTORY_CAPABILITY: &str = "krypper.task-history.v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontendInitError {
+    UnsupportedVersion,
+    UnsupportedRequiredCapability,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontendHistoryError {
+    CapabilityNotNegotiated,
+    History(TaskHistoryReadError),
+}
+
+/// Selected presentation capabilities for a single frontend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontendProtocol {
+    task_history: bool,
+}
+
+impl FrontendProtocol {
+    /// Select capabilities for an explicitly requested protocol version.
+    /// Unknown optional names are ignored and unknown required names fail.
+    pub fn negotiate(
+        version: u16,
+        required: &[&str],
+        optional: &[&str],
+    ) -> Result<Self, FrontendInitError> {
+        if version != FRONTEND_PROTOCOL_VERSION {
+            return Err(FrontendInitError::UnsupportedVersion);
+        }
+        if required.iter().any(|name| *name != TASK_HISTORY_CAPABILITY) {
+            return Err(FrontendInitError::UnsupportedRequiredCapability);
+        }
+        Ok(Self {
+            task_history: required.contains(&TASK_HISTORY_CAPABILITY)
+                || optional.contains(&TASK_HISTORY_CAPABILITY),
+        })
+    }
+
+    pub fn version(&self) -> u16 {
+        FRONTEND_PROTOCOL_VERSION
+    }
+
+    pub fn supports_task_history(&self) -> bool {
+        self.task_history
+    }
+
+    /// Prepare an owned page for a task the host has already authorized this
+    /// caller to read. This method is not an access check. Do not expose a
+    /// session or task solely on the basis of a successful negotiation.
+    ///
+    /// TaskSession still owns identity, history and cursor validation. The
+    /// frontend must acknowledge only records it has accepted.
+    pub fn prepare_task_history(
+        &self,
+        session: &TaskSession,
+        task_id: Uuid,
+        after: Option<TaskHistoryCursor>,
+        limit_per_log: usize,
+    ) -> Result<LiveTaskHistoryPage, FrontendHistoryError> {
+        if !self.task_history {
+            return Err(FrontendHistoryError::CapabilityNotNegotiated);
+        }
+        prepare_live_task_history_page(session, task_id, after, limit_per_log)
+            .map_err(FrontendHistoryError::History)
+    }
+}
