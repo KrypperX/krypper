@@ -70,10 +70,10 @@ Run these commands from the cloned repository:
 ### 3. Run your first task
 
 ```sh
-./target/release/krypper task --goal "Inspect this workspace" --max-actions 3
+./target/release/krypper task --no-config --goal "Inspect this workspace" --max-actions 3
 ```
 
-This is a caller-directed task when no model is selected. When prompted, enter an action such as `list`, `read README.md`, or `complete Workspace inspected`. The goal is not automatically executed by a model in caller-directed mode.
+This is a caller-directed task: `--no-config` ignores saved model and permission settings, so the example makes no model request. When prompted, enter an action such as `list`, `read README.md`, or `complete Workspace inspected`. The goal is not automatically executed by a model in caller-directed mode.
 
 ### 4. Connect a model (optional)
 
