@@ -454,7 +454,9 @@ fixture proves a complete single call, correct terminal handling and
 non-execution on truncation. A future implementation must reuse the existing
 provider validation and must not retry a partial response as a new action.
 This evaluation uses source and offline fixtures only; it does not add an
-adapter or claim live support.
+adapter or claim live support. Provider-specific upstream evidence, route
+constraints, and remaining uncertainties are documented in the
+[provider streaming evaluation](docs/provider-streaming-evaluation.md).
 
 Offline local-HTTP integration fixtures exercise successful completion,
 truncated streams, and malformed events. Equivalent successful tool calls

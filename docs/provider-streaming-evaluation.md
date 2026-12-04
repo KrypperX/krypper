@@ -1,0 +1,222 @@
+# Provider streaming evaluation
+
+Checked 2026-12-04 against the Product provider catalog and current official
+provider documentation. This evaluates protocol claims for the built-in routes;
+it does not make live requests or establish account/model interoperability.
+
+## Current Krypper status
+
+Krypper currently declares native decision streaming for OpenAI Responses, xAI
+Responses, Anthropic Messages, and Ollama. Gemini and the seven built-in
+OpenAI-compatible chat-completions selectors declare it unsupported. Gemini
+uses the `:generateContent` endpoint; the chat-completions adapters send
+`stream: false`. No local streamed-action fixtures cover these adapters. See
+[`DEVELOPMENT.md`](../DEVELOPMENT.md#structured-streaming-foundation), the
+[provider descriptors](../src/brain/providers/provider_catalog.rs), and the
+[compatible request builder](../src/brain/providers/compatible.rs). Ollama is
+the delivered local NDJSON baseline; this note does not re-evaluate it.
+
+The provider docs below establish that a route or model family advertises a
+streaming API. They do not prove that every model, account, gateway policy, or
+Krypper response parser supports it. Keep declared, verified, and observed
+capabilities distinct as required by the
+[provider architecture contract](provider-architecture-contract.md#p6-implementation-capability-resolution-and-runtime-evidence).
+
+## Provider findings
+
+### `gemini`
+
+**Evidence.** The current adapter uses `models/{model}:generateContent`; Google
+documents the parallel `:streamGenerateContent` method. GenerateContent
+function calls are `functionCall` parts with structured `args`. Google’s
+first-party GenAI SDK types mark `streamFunctionCallArguments` / `partialArgs`
+unsupported in the Gemini API, so do not assume Vertex-style partial argument
+streaming. Google’s current streaming guide is for the newer Interactions API,
+which has a different step/event and function-result protocol; the API overview
+labels GenerateContent legacy.
+
+**Assessment.** Supportable on the existing GenerateContent route, with limited
+tool-call latency benefit. Use its stream method and accumulate candidate
+parts through a terminal candidate result; validate one complete
+`functionCall` with the existing action validator. Do not silently migrate to
+Interactions. Unverified in Krypper.
+
+**Sources:** [GenerateContent API](https://ai.google.dev/api/generate-content),
+[function calling](https://ai.google.dev/gemini-api/docs/function-calling),
+[SDK types](https://github.com/googleapis/js-genai/blob/main/src/types.ts),
+[streaming guide](https://ai.google.dev/gemini-api/docs/streaming),
+[API overview](https://ai.google.dev/gemini-api/docs).
+
+### `cloudflare` (Workers AI direct)
+
+**Evidence.** Cloudflare documents the account-scoped OpenAI Chat Completions
+endpoint and says **most** text-generation models support it. Its changelog
+records streaming chunk behavior and fixes for tool-call IDs and final
+`finish_reason: "tool_calls"`; Cloudflare separately marks function calling
+on individual models. This supports an endpoint-level stream path, not
+universal model/tool compatibility.
+
+**Assessment.** Supportable per model, gated by declared tool capability and
+verified fixtures. Keep the direct Workers AI descriptor URL. Assemble
+indexed `delta.tool_calls`, retain the original call ID, and accept only a
+terminal tool-call finish record. Unverified in Krypper.
+
+**Sources:** [OpenAI-compatible endpoint](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/),
+[tool calling](https://developers.cloudflare.com/workers-ai/features/function-calling/),
+[changelog](https://developers.cloudflare.com/workers-ai/changelog/).
+
+### `cloudflare-ai-gateway`
+
+**Evidence.** AI Gateway’s account REST `/ai/v1/chat/completions` endpoint
+documents the OpenAI Chat Completions shape and an explicit `stream: true`
+example. This differs from older Gateway compatibility routes. Gateway
+settings can enable multi-provider routing and provider fallback, so they
+affect the effective upstream route.
+
+**Assessment.** Supportable, but verify independently from direct Workers AI.
+Keep the Gateway selector, gateway ID header, model ID, and descriptor
+endpoint intact. Test tool-call chunks and configured Gateway behavior on
+that exact route; do not infer them from direct Workers AI. Unverified in
+Krypper.
+
+**Sources:** [AI Gateway REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/),
+[Gateway changelog](https://developers.cloudflare.com/ai-gateway/changelog/).
+
+### `groq`
+
+**Evidence.** Groq documents Chat Completions SSE with `stream: true`, and its
+local tool-use guide includes a streamed tool-use loop. The API supports only
+`n = 1`; models and tool features remain model-specific. Chunks may carry
+content and tool-call deltas.
+
+**Assessment.** Supportable on the fixed Groq Chat Completions endpoint.
+Assemble tool calls by index, preserve IDs/name and argument fragments, and
+validate only after `finish_reason: "tool_calls"` and clean stream completion.
+Treat mid-stream errors as failures. Unverified in Krypper.
+
+**Sources:** [Chat API reference](https://console.groq.com/docs/api-reference),
+[streaming tool use](https://console.groq.com/docs/tool-use/local-tool-calling).
+
+### `openrouter`
+
+**Evidence.** OpenRouter documents `stream: true` as SSE and standardizes
+client tool calling, while tool support is a model-level property. It
+documents comments/keepalives, `[DONE]`, and errors that may arrive after
+HTTP 200. Krypper sets `provider.allow_fallbacks: false`, which disables
+backup-provider fallback; OpenRouter can still choose an upstream provider for
+the model.
+
+**Assessment.** Supportable conditionally for the selected model and
+OpenRouter route. Handle SSE comments, data-only chunks, late error chunks,
+and terminal markers; aggregate by tool-call index and reject incomplete
+calls. Keep the existing fallback restriction without claiming a pinned
+upstream. Unverified in Krypper.
+
+**Sources:** [streaming](https://openrouter.ai/docs/api_reference/streaming),
+[client tool calling](https://openrouter.ai/docs/guides/features/tool-calling),
+[tool-call streaming guidance](https://openrouter.ai/docs/guides/features/tool-calling-best-practices),
+[provider selection](https://openrouter.ai/docs/guides/routing/provider-selection).
+
+### `deepseek`
+
+**Evidence.** DeepSeek’s Chat Completions API explicitly supports `stream: true`
+SSE and documents streamed `tool_calls`: the first tool-call chunk carries
+ID/type/function metadata and later chunks carry argument text. The final
+chunk carries usage and a finish reason; documented reasons include
+`tool_calls`, `length`, `aborted`, and resource interruption. `reasoning_content`
+may be present in thinking mode.
+
+**Assessment.** Supportable on the fixed DeepSeek endpoint. Preserve indexed
+call identity; concatenate argument strings; require complete JSON and a
+successful terminal reason. Do not expose or log `reasoning_content`. Test
+thinking and non-thinking model modes separately. Unverified in Krypper.
+
+**Sources:** [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/),
+[tool calls](https://api-docs.deepseek.com/guides/tool_calls/).
+
+### `zai` (Z.AI)
+
+**Evidence.** Z.AI documents Chat Completions streaming via `stream: true` and
+a separate `tool_stream: true` switch for streamed function-call output. Its
+current API reference lists model-family-specific `tool_stream` support; the
+dedicated guide has an older, narrower model list, so model coverage is not
+stable across docs. Chunks can include `reasoning_content`, `content`, and
+indexed `tool_calls`; the streaming example appends argument fragments.
+
+**Assessment.** Supportable only when the exact Z.AI model supports both flags.
+Send both flags only for an explicitly eligible model; assemble by index and
+preserve final JSON/action validation. Keep the built-in `/api/paas/v4` route.
+The model-list discrepancy requires fixtures and catalog evidence before a
+declared capability. Unverified in Krypper.
+
+**Sources:** [Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion),
+[Stream Tool Call](https://docs.z.ai/guides/tools/stream-tool).
+
+### `mistral`
+
+**Evidence.** Mistral documents streamed Chat Completions, function calling,
+model-dependent feature availability, and tool calls/citations interleaved
+with streamed tokens. It distinguishes its native `/v1/chat/completions`
+endpoint from the separate public-preview OpenAI-compatible
+`/openai/v1/chat/completions` endpoint. The docs do not fully specify
+incremental tool-call chunks for the current built-in native endpoint.
+
+**Assessment.** Supportable, with endpoint-dialect verification required.
+Keep the current fixed `/v1/chat/completions` endpoint and verify its exact
+streamed tool-call shape against the existing parser. Do not switch to the
+preview `/openai/v1` endpoint as an implicit compatibility fix. Gate by model
+tool support. Unverified in Krypper.
+
+**Sources:** [Chat Completions](https://docs.mistral.ai/inference/conversations/chat-completion),
+[function calling](https://docs.mistral.ai/inference/conversations/function-calling).
+
+## Recommendation and acceptance checks
+
+Add native streaming only as a provider-specific opt-in, retaining the current
+non-streaming request/parser as the ordinary path. “Fallback” should mean the
+explicitly selected non-streaming mode (`stream: false`, or Gemini’s existing
+`generateContent` URL), not an automatic second request after a partial stream.
+A stream can fail after the provider has received and charged the request; an
+automatic replay can duplicate cost and produce a different action. On a
+streaming error, cancellation, missing terminal marker, malformed event, or
+incomplete tool arguments, return a typed failure and leave reconciliation to
+the caller. This follows the existing no-replay guidance for ambiguous or
+partial provider results in the [architecture contract](provider-architecture-contract.md#acceptance-matrix-for-staged-work).
+
+Before setting any descriptor capability to true, add local HTTP fixtures for
+the exact built-in endpoint and request shape. Compare the resulting single
+validated action with the existing non-stream parser, and preserve provider-
+supplied tool-call IDs where that adapter exposes them. ID presence is
+provider-specific. Cover
+split SSE frames, keepalive comments, malformed and unknown events, EOF before
+terminal completion, provider errors after HTTP 200, cancellation, output
+limits, usage-only/final chunks, non-tool finish reasons, multiple calls or
+choices, duplicate/missing IDs, invalid/fragmented JSON, and extension calls.
+Check that reasoning/thinking, tool arguments, prompts, and tool results never
+enter presentation events or logs. For Cloudflare direct/Gateway, test each
+route separately; for OpenRouter, pin a model and record that the serving
+upstream may vary; for Z.AI and Mistral, pin the model and exact endpoint
+dialect. Do not use a successful non-streaming request as evidence that
+streaming or tool calling is verified.
+
+Profile endpoints remain on their existing non-streaming behavior unless an
+explicit profile capability and endpoint-specific verification are added.
+Manual provider/model selection remains authoritative, and adding a stream
+parser must not change provider metadata, endpoint, gateway ID, or model
+selection. Provider capability evidence should mark API-doc claims as declared;
+only fixtures or explicit per-configuration checks can raise them to verified.
+
+## Remaining uncertainty
+
+- Provider documentation and model matrices change. Refresh this evaluation
+  before implementation and verify the exact current model/tenant combination
+  locally without turning documentation claims into runtime support claims.
+- Google’s Developer API streams GenerateContent, but its streamed function
+  argument fragments are explicitly unsupported; the newer Interactions stream
+  is a different protocol and needs a separate adapter decision.
+- OpenRouter can choose among upstream providers even with its fallback setting
+  disabled, and capability/argument behavior may vary across those upstreams.
+- Cloudflare Gateway policies can affect retries or upstream selection; Z.AI
+  documentation disagrees on the `tool_stream` model set; Mistral’s fixed
+  built-in endpoint differs from its separately documented public-preview
+  OpenAI-compatible endpoint.
