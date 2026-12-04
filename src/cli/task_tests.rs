@@ -1804,6 +1804,108 @@ fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
 }
 
 #[test]
+fn task_history_stream_disconnect_preserves_accepted_pause_checkpoint() {
+    struct RejectHistory<'a> {
+        checkpoint: &'a Path,
+        delivered: Vec<u8>,
+        rejected: bool,
+    }
+
+    impl Write for RejectHistory<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let event: Value = serde_json::from_slice(bytes).expect("one JSONL record");
+            if event["type"] == "task_lifecycle_changed" {
+                assert!(
+                    self.checkpoint.is_file(),
+                    "save accepted pause before history output"
+                );
+                self.rejected = true;
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "history consumer disconnected",
+                ));
+            }
+            self.delivered.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = TempWorkspace::new();
+    let checkpoint = fixture.root.join("history-pause.json");
+    let endpoint = SocketAddr::from(([127, 0, 0, 1], 0));
+    let args = [
+        OsString::from("--json"),
+        OsString::from("--task-history-events"),
+        OsString::from("--task-outcome-events"),
+        OsString::from("--no-config"),
+        OsString::from("--goal"),
+        OsString::from("checkpoint after activity"),
+        OsString::from("--max-actions"),
+        OsString::from("3"),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--checkpoint-out"),
+        checkpoint.as_os_str().to_owned(),
+    ];
+    let mut writer = RejectHistory {
+        checkpoint: &checkpoint,
+        delivered: Vec::new(),
+        rejected: false,
+    };
+    let error = run_task_with_endpoint(
+        &args,
+        &mut Cursor::new(b"create first.txt original\ncontinue\n"),
+        &mut writer,
+        &mut Vec::new(),
+        endpoint,
+    )
+    .expect_err("history sink rejection reaches the caller");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert!(writer.rejected);
+    let delivered: Value = serde_json::from_slice(&writer.delivered).unwrap();
+    assert_eq!(delivered["type"], "activity_position_updated");
+
+    let saved: Value = serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+    let id = saved["tasks"][0]["id"].as_str().expect("saved task ID");
+    let first = fixture.path().join("first.txt");
+    assert_eq!(fs::read_to_string(&first).unwrap(), "original");
+    fs::write(&first, "modified before resume").unwrap();
+    let resume_args = [
+        OsString::from("--json"),
+        OsString::from("--task-history-events"),
+        OsString::from("--task-outcome-events"),
+        OsString::from("--no-config"),
+        OsString::from("--resume"),
+        checkpoint.as_os_str().to_owned(),
+        OsString::from("--workspace"),
+        fixture.path().as_os_str().to_owned(),
+        OsString::from("--max-actions"),
+        OsString::from("3"),
+    ];
+    let (code, resumed, diagnostics) = run(
+        &resume_args,
+        "create second.txt resumed\ncomplete done\n",
+        endpoint,
+    );
+    assert_eq!(code, 0, "{diagnostics}");
+    let outcome: Value = serde_json::from_str(resumed.lines().last().unwrap()).unwrap();
+    assert_eq!(outcome["type"], "task_outcome");
+    assert_eq!(outcome["task_id"], id);
+    assert_eq!(outcome["outcome"], "succeeded");
+    assert_eq!(
+        fs::read_to_string(&first).unwrap(),
+        "modified before resume"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("second.txt")).unwrap(),
+        "resumed"
+    );
+}
+
+#[test]
 fn task_parser_accepts_stream_text_jsonl_with_json() {
     let args = ["--json", "--stream-text-jsonl"].map(OsString::from);
 
