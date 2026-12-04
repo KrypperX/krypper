@@ -694,13 +694,7 @@ fn selection_without_id(action: WorkspaceAction) -> DecisionSelection {
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
-    use crate::brain::{AdapterId, ModelDecisionSource, ModelError, ProviderDecisionSource};
-    use crate::task_lifecycle::{TaskState, TurnOutcome};
-    use crate::tools::permission_policy::PermissionMode;
-    use serde_json::Value;
-    use std::cell::RefCell;
-    use std::io::Cursor;
-    use std::rc::Rc;
+    use crate::brain::{AdapterId, ModelDecisionSource, ProviderDecisionSource};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -881,6 +875,18 @@ mod cancellation_tests {
             Some("cli-source-call")
         );
     }
+}
+
+#[cfg(test)]
+mod text_stream_tests {
+    use super::*;
+    use crate::brain::{AdapterId, ModelDecisionSource, ModelError, ProviderDecisionSource};
+    use crate::task_lifecycle::{TaskState, TurnOutcome};
+    use crate::tools::permission_policy::PermissionMode;
+    use serde_json::Value;
+    use std::cell::RefCell;
+    use std::io::Cursor;
+    use std::rc::Rc;
 
     #[derive(Default)]
     struct TextDecisionCalls {
