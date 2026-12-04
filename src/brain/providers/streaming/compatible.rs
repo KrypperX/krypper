@@ -70,7 +70,7 @@ impl CompatibleStream {
                 return Err(invalid_call("unexpected usage-only stream chunk"));
             }
             let mut chunk_has_usage = chunk_has_groq_usage;
-            if let Some(usage) = object.get("usage") {
+            if let Some(usage) = object.get("usage").filter(|usage| !usage.is_null()) {
                 self.record_usage(usage)?;
                 chunk_has_usage = true;
             }
@@ -85,7 +85,7 @@ impl CompatibleStream {
                 "expected one choice and no choices after tool completion",
             ));
         }
-        if object.contains_key("usage") {
+        if object.get("usage").is_some_and(|usage| !usage.is_null()) {
             return Err(invalid_call("usage must arrive in a usage-only chunk"));
         }
 
@@ -99,6 +99,13 @@ impl CompatibleStream {
             .get("delta")
             .and_then(Value::as_object)
             .ok_or_else(|| invalid_call("missing streamed choice delta"))?;
+        if delta
+            .get("role")
+            .filter(|role| !role.is_null())
+            .is_some_and(|role| role.as_str() != Some("assistant"))
+        {
+            return Err(invalid_call("tool call delta has a non-assistant role"));
+        }
         if let Some(calls) = delta.get("tool_calls") {
             let calls = calls
                 .as_array()
@@ -355,6 +362,13 @@ mod tests {
             .expect_err("wrong choice index is rejected");
         assert_eq!(failure_code(error), DecisionFailureCode::InvalidModelOutput);
 
+        let mut wrong_role = call_delta(None, json!("{}"));
+        wrong_role["choices"][0]["delta"]["role"] = json!("user");
+        let error = CompatibleStream::default()
+            .push(frame(wrong_role))
+            .expect_err("non-assistant tool-call role is rejected before normalization");
+        assert_eq!(failure_code(error), DecisionFailureCode::InvalidModelOutput);
+
         let mut multiple_choices = CompatibleStream::default();
         let error = multiple_choices
             .push(frame(json!({
@@ -548,6 +562,47 @@ mod tests {
             .push(frame(json!({"choices":[],"usage":{"total_tokens":1}})))
             .expect_err("usage before tool completion is rejected");
         assert_eq!(failure_code(error), DecisionFailureCode::InvalidModelOutput);
+    }
+
+    #[test]
+    fn null_standard_usage_does_not_hide_nested_usage_on_usage_only_chunks() {
+        let mut stream = CompatibleStream::default();
+        stream
+            .push(frame(call_delta(None, json!("{}"))))
+            .expect("tool call accepted");
+        stream
+            .push(frame(finish_delta()))
+            .expect("tool finish accepted");
+        stream
+            .push(frame(json!({
+                "choices": [],
+                "usage": null,
+                "x_groq": {
+                    "usage": {
+                        "prompt_tokens": 321,
+                        "completion_tokens": 29,
+                        "total_tokens": 350
+                    }
+                }
+            })))
+            .expect("null standard usage is absent when nested Groq usage exists");
+        stream
+            .push(SseFrame {
+                event: None,
+                data: "[DONE]".to_owned(),
+            })
+            .expect("DONE accepted");
+
+        let response = stream.finish().expect("complete response synthesized");
+        let response: Value = serde_json::from_slice(&response).expect("decode response");
+        assert_eq!(
+            response["usage"],
+            json!({
+                "prompt_tokens": 321,
+                "completion_tokens": 29,
+                "total_tokens": 350
+            })
+        );
     }
 
     #[test]

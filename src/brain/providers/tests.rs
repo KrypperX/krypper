@@ -898,7 +898,7 @@ fn groq_opt_in_streaming_builds_one_validated_tool_action_and_propagates_usage()
     let frames = [
         format!(
             "data: {}\n\n",
-            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_groq_1","type":"function","function":{"name":"complete_","arguments":"{\"result\":\"done"}}]},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_groq_1","type":"function","function":{"name":"complete_","arguments":"{\"result\":\"done"}}]},"finish_reason":null}],"usage":null}),
         ),
         format!(
             "data: {}\n\n",

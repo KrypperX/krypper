@@ -96,11 +96,13 @@ content and tool-call deltas.
 fixed Groq Chat Completions endpoint using `KRYPPER_GROQ_STREAM=1` or `true`
 when the selected model is `openai/gpt-oss-120b`.
 It assembles one call at index zero, preserves an optional validated ID and
-name/argument fragments, and validates only after
-`finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It accepts a usage-only
-chunk or `x_groq.usage` attached to a choice chunk, rejects non-null
-`x_groq.error`, and does not request `stream_options`. Other Groq models,
-configured profiles, and custom compatible endpoints stay non-streaming.
+name/argument fragments, treats null standard usage as absent on choice and
+usage-only chunks, and rejects any supplied delta role other than `assistant`.
+It validates only after
+`finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It accepts usage-only
+metadata and nested `x_groq.usage` even when standard `usage` is null, rejects
+non-null `x_groq.error`, and does not request `stream_options`. Other Groq
+models, configured profiles, and custom compatible endpoints stay non-streaming.
 Mid-stream errors, late choices, truncation, and missing terminal markers
 fail without a second request or workspace action. Local fixtures verify the
 request, parser, failure mapping, and workspace action boundary; they do not
