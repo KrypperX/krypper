@@ -96,8 +96,8 @@ content and tool-call deltas.
 fixed Groq Chat Completions endpoint using `KRYPPER_GROQ_STREAM=1` or `true`
 when the selected model is `openai/gpt-oss-120b`.
 It assembles one call at index zero, preserves an optional validated ID and
-name/argument fragments, treats null standard usage as absent on choice and
-usage-only chunks, and rejects any supplied delta role other than `assistant`.
+name/argument fragments, treats null `tool_calls` and standard usage as absent,
+and rejects any supplied delta role other than `assistant`.
 It validates only after
 `finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It accepts usage-only
 metadata and nested `x_groq.usage` even when standard `usage` is null, rejects

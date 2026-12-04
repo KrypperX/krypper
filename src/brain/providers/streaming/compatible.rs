@@ -106,7 +106,7 @@ impl CompatibleStream {
         {
             return Err(invalid_call("tool call delta has a non-assistant role"));
         }
-        if let Some(calls) = delta.get("tool_calls") {
+        if let Some(calls) = delta.get("tool_calls").filter(|calls| !calls.is_null()) {
             let calls = calls
                 .as_array()
                 .ok_or_else(|| invalid_call("invalid streamed tool calls"))?;
@@ -562,6 +562,45 @@ mod tests {
             .push(frame(json!({"choices":[],"usage":{"total_tokens":1}})))
             .expect_err("usage before tool completion is rejected");
         assert_eq!(failure_code(error), DecisionFailureCode::InvalidModelOutput);
+    }
+
+    #[test]
+    fn null_tool_calls_are_absent_on_role_only_and_terminal_chunks() {
+        let mut stream = CompatibleStream::default();
+        stream
+            .push(frame(json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {"role": "assistant", "tool_calls": null},
+                    "finish_reason": null
+                }]
+            })))
+            .expect("role-only chunk with null tool calls is accepted");
+        stream
+            .push(frame(call_delta(None, json!("{}"))))
+            .expect("complete call is accepted");
+        stream
+            .push(frame(json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {"tool_calls": null},
+                    "finish_reason": "tool_calls"
+                }]
+            })))
+            .expect("terminal chunk with null tool calls is accepted");
+        stream
+            .push(SseFrame {
+                event: None,
+                data: "[DONE]".to_owned(),
+            })
+            .expect("DONE accepted");
+
+        let response = stream.finish().expect("complete response synthesized");
+        let response: Value = serde_json::from_slice(&response).expect("decode response");
+        assert_eq!(
+            response["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "complete_task"
+        );
     }
 
     #[test]
