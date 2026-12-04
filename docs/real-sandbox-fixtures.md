@@ -192,8 +192,9 @@ test. The host also needs a working Landlock ABI supported by the runner (curren
 and Bubblewrap support for pinned FD binds and sized tmpfs mounts. It must permit rootless user
 and network namespaces and Bubblewrap's loopback setup; the generic prerequisite probe does not
 check those capabilities. The kernel must report mount identity for pinned descriptors; the copy
-rejects entries outside the captured lower mount. No deployment is implied by building the test
-fixture.
+rejects entries outside the captured lower mount. The generated payload links through
+`/usr/bin/gcc` because the sandbox omits host `/etc/alternatives`; provision GCC at that path.
+No deployment is implied by building the test fixture.
 
 ```bash
 git rev-parse HEAD

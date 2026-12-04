@@ -123,6 +123,13 @@ fn real_bounded_workspace_writes_are_disposable_and_setup_fails_closed() {
         "version = 4\n\n[[package]]\nname = \"bounded_workspace_fixture\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
+    fs::create_dir_all(project.join(".cargo")).unwrap();
+    // The sandbox omits host /etc, where /usr/bin/cc may resolve through alternatives.
+    fs::write(
+        project.join(".cargo/config.toml"),
+        "[build]\nrustflags = [\"-C\", \"linker=/usr/bin/gcc\"]\n",
+    )
+    .unwrap();
     fs::write(project.join("tests/snapshot.rs"), PAYLOAD).unwrap();
     fs::write(project.join("canary.txt"), b"original").unwrap();
 
