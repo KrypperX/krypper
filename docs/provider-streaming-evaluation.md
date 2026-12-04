@@ -39,11 +39,22 @@ streaming. Google’s current streaming guide is for the newer Interactions API,
 which has a different step/event and function-result protocol; the API overview
 labels GenerateContent legacy.
 
-**Assessment.** Supportable on the existing GenerateContent route, with limited
-tool-call latency benefit. Use its stream method and accumulate candidate
-parts through a terminal candidate result; validate one complete
-`functionCall` with the existing action validator. Do not silently migrate to
-Interactions. Unverified in Krypper.
+**Krypper status.** For built-in Gemini action decisions, set
+`KRYPPER_GEMINI_STREAM=1` (or `true`) to use
+`:streamGenerateContent?alt=sse`. Without the flag, the adapter uses
+`:generateContent`; configured Gemini profiles stay non-streaming. This is
+not an Interactions adapter and does not enable CLI text previews or streamed
+argument fragments.
+
+**Verification.** Offline fixtures cover split frames and keepalives, action
+parity with the JSON response, and a single completed structured function call
+with a normal `STOP` finish. The adapter finishes the stream and validates the
+call before returning an action. Ambiguous candidates, incomplete calls, late
+errors and cancellation do not dispatch the buffered call or retry it through
+the ordinary route. The [Gemini adapter](../src/brain/providers/gemini.rs),
+[SSE parser](../src/brain/providers/streaming/gemini.rs) and
+[local fixtures](../src/brain/providers/tests.rs) establish these boundaries;
+live model and account compatibility remain unverified.
 
 **Sources:** [GenerateContent API](https://ai.google.dev/api/generate-content),
 [function calling](https://ai.google.dev/gemini-api/docs/function-calling),
