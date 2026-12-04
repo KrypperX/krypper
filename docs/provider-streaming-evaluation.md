@@ -98,15 +98,17 @@ when the selected model is `openai/gpt-oss-120b`.
 It assembles one call at index zero, preserves an optional validated ID and
 name/argument fragments, and validates only after
 `finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It accepts a usage-only
-chunk when supplied but does not request `stream_options`. Other Groq models,
+chunk or `x_groq.usage` attached to a choice chunk, rejects non-null
+`x_groq.error`, and does not request `stream_options`. Other Groq models,
 configured profiles, and custom compatible endpoints stay non-streaming.
 Mid-stream errors, late choices, truncation, and missing terminal markers
 fail without a second request or workspace action. Local fixtures verify the
-request, parser, failure mapping, and workspace action boundary; they do not prove live
-compatibility for any particular Groq model or account.
+request, parser, failure mapping, and workspace action boundary; they do not
+prove live compatibility for any particular Groq model or account.
 
 **Sources:** [Chat API reference](https://console.groq.com/docs/api-reference),
-[streaming tool use](https://console.groq.com/docs/tool-use/local-tool-calling).
+[streaming tool use](https://console.groq.com/docs/tool-use/local-tool-calling),
+[Groq streaming chunk schema](https://github.com/groq/groq-python/blob/main/src/groq/types/chat/chat_completion_chunk.py).
 
 ### `openrouter`
 

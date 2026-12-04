@@ -30,6 +30,7 @@ pub(in crate::brain::providers) struct CompatibleStream {
     finished: bool,
     done: bool,
     usage: Option<Value>,
+    saw_usage_only_chunk: bool,
 }
 
 impl CompatibleStream {
@@ -37,23 +38,13 @@ impl CompatibleStream {
         if frame.event.is_some() {
             return Err(invalid_json());
         }
-        if self.done {
-            if frame.data.is_empty() {
-                return Ok(());
-            }
-            if frame.data == "[DONE]" {
-                return Err(invalid_call("duplicate terminal marker"));
-            }
-            let response: Value = serde_json::from_str(&frame.data).map_err(|_| invalid_json())?;
-            if response
-                .as_object()
-                .is_some_and(|object| object.contains_key("error"))
-            {
-                return Err(invalid_json());
-            }
-            return Err(invalid_call("data arrived after the terminal marker"));
+        if self.done && frame.data.is_empty() {
+            return Ok(());
         }
         if frame.data == "[DONE]" {
+            if self.done {
+                return Err(invalid_call("duplicate terminal marker"));
+            }
             if !self.finished || !self.saw_call {
                 return Err(invalid_call("stream ended before one finished tool call"));
             }
@@ -66,19 +57,27 @@ impl CompatibleStream {
         if object.contains_key("error") {
             return Err(invalid_json());
         }
+        let chunk_has_groq_usage = self.consume_groq_metadata(object)?;
+        if self.done {
+            return Err(invalid_call("data arrived after the terminal marker"));
+        }
         let choices = object
             .get("choices")
             .and_then(Value::as_array)
             .ok_or_else(|| invalid_call("missing streamed chat choices"))?;
         if choices.is_empty() {
-            if !self.finished || self.usage.is_some() {
+            if !self.finished || self.saw_usage_only_chunk {
                 return Err(invalid_call("unexpected usage-only stream chunk"));
             }
-            let usage = object
-                .get("usage")
-                .filter(|value| value.is_object())
-                .ok_or_else(|| invalid_call("invalid usage-only stream chunk"))?;
-            self.usage = Some(usage.clone());
+            let mut chunk_has_usage = chunk_has_groq_usage;
+            if let Some(usage) = object.get("usage") {
+                self.record_usage(usage)?;
+                chunk_has_usage = true;
+            }
+            if !chunk_has_usage {
+                return Err(invalid_call("usage-only chunk has no usage data"));
+            }
+            self.saw_usage_only_chunk = true;
             return Ok(());
         }
         if self.finished || choices.len() != 1 {
@@ -118,6 +117,39 @@ impl CompatibleStream {
                 self.finished = true;
             }
         }
+        Ok(())
+    }
+
+    fn consume_groq_metadata(
+        &mut self,
+        chunk: &serde_json::Map<String, Value>,
+    ) -> Result<bool, ModelError> {
+        let Some(metadata) = chunk.get("x_groq").filter(|value| !value.is_null()) else {
+            return Ok(false);
+        };
+        let metadata = metadata.as_object().ok_or_else(invalid_json)?;
+        if metadata.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(invalid_json());
+        }
+        let Some(usage) = metadata.get("usage").filter(|value| !value.is_null()) else {
+            return Ok(false);
+        };
+        self.record_usage(usage)?;
+        Ok(true)
+    }
+
+    fn record_usage(&mut self, usage: &Value) -> Result<(), ModelError> {
+        if !usage.is_object() {
+            return Err(invalid_json());
+        }
+        if self
+            .usage
+            .as_ref()
+            .is_some_and(|previous| previous != usage)
+        {
+            return Err(invalid_call("conflicting streamed usage metadata"));
+        }
+        self.usage = Some(usage.clone());
         Ok(())
     }
 
@@ -283,6 +315,18 @@ mod tests {
         let error = late_provider_error
             .push(frame(json!({"error":{"message":"late provider error"}})))
             .expect_err("provider error after finish is rejected");
+        assert_eq!(
+            failure_code(error),
+            DecisionFailureCode::InvalidProviderResponse
+        );
+
+        let mut groq_stream_error = CompatibleStream::default();
+        let mut complete_looking_call = call_delta(None, json!("{}"));
+        complete_looking_call["choices"][0]["finish_reason"] = json!("tool_calls");
+        complete_looking_call["x_groq"] = json!({"error":"stream stopped early"});
+        let error = groq_stream_error
+            .push(frame(complete_looking_call))
+            .expect_err("Groq stream error rejects an otherwise complete-looking call");
         assert_eq!(
             failure_code(error),
             DecisionFailureCode::InvalidProviderResponse

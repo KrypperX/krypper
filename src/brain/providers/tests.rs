@@ -971,6 +971,56 @@ fn groq_opt_in_streaming_builds_one_validated_tool_action_and_propagates_usage()
 }
 
 #[test]
+fn groq_stream_preserves_x_groq_usage_on_the_terminal_choice_chunk() {
+    use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
+
+    let _environment_lock = lock_environment();
+    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let chunks = [
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_groq_usage","type":"function","function":{"name":"complete_task","arguments":"{\"result\":\"done\"}"}}]},"finish_reason":null}]}),
+        ),
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
+                "x_groq":{"usage":{"prompt_tokens":321,"completion_tokens":29,"total_tokens":350}}
+            }),
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    let chunk_refs = chunks.iter().map(String::as_str).collect::<Vec<_>>();
+    let (endpoint, server) = serve_local_sse_chunks(&chunk_refs, false);
+    let mut source = super::OpenAiCompatibleDecisionSource::new(
+        "openai/gpt-oss-120b",
+        OpenAiCompatibleCredentials::Groq {
+            api_key: "local-groq-test-key".to_owned(),
+        },
+        1,
+    )
+    .expect("build built-in Groq source");
+    source.core.endpoint = endpoint;
+
+    assert_eq!(
+        source.choose_action("complete this task", &[]),
+        WorkspaceAction::Complete {
+            result: "done".to_owned()
+        }
+    );
+    let _request = server.join().expect("Groq x_groq usage request");
+    assert_eq!(
+        source.take_token_usage(),
+        Some(super::ModelTokenUsage {
+            prompt_tokens: Some(321),
+            completion_tokens: Some(29),
+            total_tokens: Some(350),
+        })
+    );
+}
+
+#[test]
 fn groq_stream_rejects_a_tool_delta_after_the_terminal_finish_reason() {
     use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
     use crate::contracts::goal_turn::DecisionFailureCode;

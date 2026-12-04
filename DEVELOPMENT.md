@@ -455,8 +455,9 @@ only for the built-in route with `openai/gpt-oss-120b`, assembles one call at
 index zero, and runs the completed response through the existing compatible action validator after
 `finish_reason: "tool_calls"`, `[DONE]`, and clean EOF. It ignores content
 deltas, rejects later choice chunks and partial streams, and does not retry or
-fall back after streaming starts. The other compatible selectors remain
-non-streaming. Local Groq fixtures establish the request and parser contract,
+fall back after streaming starts. It rejects non-null `x_groq.error` metadata
+and captures `x_groq.usage` even when attached to a choice chunk. The other
+compatible selectors remain non-streaming. Local Groq fixtures establish the request and parser contract,
 not live compatibility for each Groq model.
 The Gemini opt-in uses `streamGenerateContent?alt=sse` with the existing
 request/validation path. It accepts one complete structured function call only
