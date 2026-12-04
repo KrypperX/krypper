@@ -4553,6 +4553,100 @@ fn task_history_event_flag_requires_json_and_rejects_duplicates() {
     }
 }
 
+#[test]
+fn task_history_reports_opt_in_cursor_errors_without_replaying_effects() {
+    let workspace = TempDir::new();
+    let saved = workspace.path().join("saved-checkpoint.json");
+    let other = workspace.path().join("unrelated-checkpoint.json");
+    let saved_path = saved.to_str().unwrap();
+    let other_path = other.to_str().unwrap();
+    for (goal, path, file) in [
+        ("private-first-task", saved_path, "first.txt"),
+        ("private-second-task", other_path, "second.txt"),
+    ] {
+        let pause = run_with_input(
+            workspace.path(),
+            &[
+                "task",
+                "--no-config",
+                "--goal",
+                goal,
+                "--max-actions",
+                "3",
+                "--checkpoint-out",
+                path,
+            ],
+            format!("create {file} original\ncontinue\n").as_bytes(),
+        );
+        assert!(pause.status.success(), "{}", stderr(&pause));
+    }
+
+    let original = run(Some(workspace.path()), &["task-history", saved_path]);
+    assert!(original.status.success(), "{}", stderr(&original));
+    let initial: serde_json::Value = serde_json::from_slice(&original.stdout).unwrap();
+    let cursor = initial["next_cursor"].as_str().unwrap();
+    let checkpoint_bytes = fs::read(&other).unwrap();
+    fs::write(workspace.path().join("second.txt"), "preserve this edit").unwrap();
+    for (candidate, code) in [
+        ("private-invalid-cursor", "invalid_cursor"),
+        (cursor, "expired_cursor"),
+    ] {
+        let output = run(
+            Some(workspace.path()),
+            &[
+                "task-history",
+                other_path,
+                "--after",
+                candidate,
+                "--cursor-errors",
+                "json",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let record: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            record,
+            serde_json::json!({
+                "version": 1,
+                "type": "task_history_cursor_error",
+                "code": code,
+                "recovery": "read_without_cursor",
+            })
+        );
+        let default = run(
+            Some(workspace.path()),
+            &["task-history", other_path, "--after", candidate],
+        );
+        assert_eq!(default.status.code(), Some(2));
+        assert!(default.stdout.is_empty());
+        let diagnostic = if code == "invalid_cursor" {
+            "invalid checkpoint history cursor"
+        } else {
+            "cursor expired"
+        };
+        assert!(stderr(&default).contains(diagnostic));
+    }
+    let rebuilt = run(
+        Some(workspace.path()),
+        &["task-history", other_path, "--cursor-errors", "json"],
+    );
+    let default = run(Some(workspace.path()), &["task-history", other_path]);
+    assert!(rebuilt.status.success());
+    assert!(rebuilt.stderr.is_empty());
+    assert_eq!(
+        rebuilt.stdout, default.stdout,
+        "success format is unchanged"
+    );
+    let rebuilt: serde_json::Value = serde_json::from_slice(&rebuilt.stdout).unwrap();
+    assert_ne!(rebuilt["task_id"], initial["task_id"]);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("second.txt")).unwrap(),
+        "preserve this edit"
+    );
+    assert_eq!(fs::read(other).unwrap(), checkpoint_bytes);
+}
+
 #[cfg(unix)]
 #[test]
 fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {

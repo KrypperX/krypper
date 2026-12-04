@@ -18,7 +18,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub(super) const USAGE: &str =
-    "usage: krypper task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR]";
+    "usage: krypper task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR] [--cursor-errors json]";
 
 // V1 binds a checkpoint digest and positions; v2 binds session/task IDs,
 // independent positions, and an acknowledged projected-history digest.
@@ -55,6 +55,10 @@ pub(super) fn run(
             output,
             "  --after CURSOR      continue from an acknowledged history cursor"
         )?;
+        writeln!(
+            output,
+            "  --cursor-errors json  write a typed cursor rejection to stderr"
+        )?;
         return Ok(0);
     }
     let Some((path, rest)) = arguments.split_first() else {
@@ -62,7 +66,8 @@ pub(super) fn run(
     };
     let mut format = None;
     let mut limit = None;
-    let mut after: Option<DecodedCursor> = None;
+    let mut after_arg = None;
+    let mut cursor_errors_json = false;
     for pair in rest.chunks(2) {
         match pair {
             [option, value] if option == "--format" && format.is_none() => {
@@ -91,25 +96,33 @@ pub(super) fn run(
                     );
                 }
             }
-            [option, value] if option == "--after" && after.is_none() => {
-                after = value.to_str().and_then(decode_cursor);
-                if after.is_none() {
+            [option, value] if option == "--after" && after_arg.is_none() => {
+                after_arg = Some(value);
+            }
+            [option, value] if option == "--cursor-errors" && !cursor_errors_json => {
+                if value != "json" {
                     return usage_error(
                         error,
                         Some("task-history"),
-                        "invalid checkpoint history cursor",
+                        "cursor errors format must be json",
                     );
                 }
+                cursor_errors_json = true;
             }
-            _ => {
-                return usage_error(
-                    error,
-                    Some("task-history"),
-                    "expected --format FORMAT, --limit N, or --after CURSOR once",
-                )
-            }
+            _ => return usage_error(
+                error,
+                Some("task-history"),
+                "expected --format FORMAT, --limit N, --after CURSOR, or --cursor-errors json once",
+            ),
         }
     }
+    let after = match after_arg {
+        Some(raw) => match raw.to_str().and_then(decode_cursor) {
+            Some(decoded) => Some(decoded),
+            None => return cursor_error(error, cursor_errors_json, CursorErrorCode::InvalidCursor),
+        },
+        None => None,
+    };
     let bytes = read_regular_task_checkpoint(Path::new(path))?;
     let session = TaskSession::restore_checkpoint(&bytes).map_err(io::Error::other)?;
     let [task] = session.list_tasks() else {
@@ -127,7 +140,7 @@ pub(super) fn run(
         }) => {
             let actual_digest = ring::digest::digest(&SHA256, &bytes);
             if actual_digest.as_ref() != expected_digest.as_ref() {
-                return expired_cursor(error);
+                return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
             }
             (lifecycle_position, activity_position)
         }
@@ -139,14 +152,14 @@ pub(super) fn run(
             prefix_digest,
         }) => {
             if session.id() != session_id || task.id() != task_id {
-                return expired_cursor(error);
+                return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
             }
             let positions = (lifecycle_position, activity_position);
             let Some(actual_digest) = history_prefix_digest(&session, task.id(), positions) else {
-                return expired_cursor(error);
+                return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
             };
             if actual_digest != prefix_digest {
-                return expired_cursor(error);
+                return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
             }
             positions
         }
@@ -160,7 +173,7 @@ pub(super) fn run(
     ) {
         Ok(page) => page,
         Err(TaskHistoryReadError::PositionAhead) if after.is_some() => {
-            return expired_cursor(error);
+            return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
         }
         Err(cause) => return Err(io::Error::other(cause)),
     };
@@ -432,12 +445,42 @@ fn update_event_digest(context: &mut Context, event: &StreamEvent) -> Option<()>
     Some(())
 }
 
-fn expired_cursor(error: &mut dyn Write) -> io::Result<i32> {
-    usage_error(
-        error,
-        Some("task-history"),
-        "cursor expired: acknowledged history changed or is unavailable; start without --after",
-    )
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CursorErrorCode {
+    InvalidCursor,
+    ExpiredCursor,
+}
+
+#[derive(Serialize)]
+struct CursorErrorRecord {
+    version: u8,
+    #[serde(rename = "type")]
+    record_type: &'static str,
+    code: CursorErrorCode,
+    recovery: &'static str,
+}
+
+fn cursor_error(output: &mut dyn Write, json: bool, code: CursorErrorCode) -> io::Result<i32> {
+    if json {
+        let record = CursorErrorRecord {
+            version: 1,
+            record_type: "task_history_cursor_error",
+            code,
+            recovery: "read_without_cursor",
+        };
+        serde_json::to_writer(&mut *output, &record).map_err(io::Error::other)?;
+        writeln!(output)?;
+        output.flush()?;
+        return Ok(2);
+    }
+    let message = match code {
+        CursorErrorCode::InvalidCursor => "invalid checkpoint history cursor",
+        CursorErrorCode::ExpiredCursor => {
+            "cursor expired: acknowledged history changed or is unavailable; start without --after"
+        }
+    };
+    usage_error(output, Some("task-history"), message)
 }
 
 #[derive(Serialize)]

@@ -318,7 +318,7 @@ Only local fixtures were run; live compatibility has not been verified.
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]
-[--after CURSOR]` from the workspace that owns the checkpoint. The command
+[--after CURSOR] [--cursor-errors json]` from the workspace that owns the checkpoint. The command
 reads only an existing, validated, single-task checkpoint; it does not start a
 turn, load a provider, ask for approval, or repeat any action. The default
 `snapshot` format returns a versioned JSON page with task ID/state, lifecycle
@@ -345,6 +345,21 @@ task ID, event type, and that history's position:
 events. Retrying with the same input is read-only. The cursor is not an
 authorization token. This reads only saved checkpoint history; it does not
 tail a running task or recover events that were never saved in a checkpoint.
+
+For a machine client, `--cursor-errors json` writes one versioned JSON record
+to stderr when `--after` cannot be used. Stdout remains empty and the exit
+code stays 2:
+
+```json
+{"version":1,"type":"task_history_cursor_error","code":"expired_cursor","recovery":"read_without_cursor"}
+```
+
+The code is `invalid_cursor` if the cursor cannot be decoded, or
+`expired_cursor` if its acknowledged prefix cannot be verified against this
+checkpoint. In either case the client can rebuild by reading `task-history`
+again without `--after`; this does not resume execution. The record does not
+include the provided cursor or checkpoint path. Other errors and the default
+human-readable diagnostics are unchanged.
 
 ### Observation context compaction
 
