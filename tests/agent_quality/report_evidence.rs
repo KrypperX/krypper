@@ -8,7 +8,7 @@ use krypper::harness::verification::{
     reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
     CompletionEvidenceSource, CompletionVerificationStatus, RequiredCompletionCheck,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+use krypper::task_lifecycle::{TaskActivityKind, TaskSession, TaskState, TurnState};
 use std::fs;
 use std::path::Path;
 
@@ -175,4 +175,100 @@ fn partial_report_evidence_stays_unknown_despite_completed_turn() {
         session.get_task(task_id).unwrap().state(),
         TaskState::Failed
     );
+}
+
+#[test]
+fn resumed_report_uses_current_facts_without_repeating_a_saved_write() {
+    let root = TempRoot::new("resumed-inventory-report").unwrap();
+    fs::write(root.path().join("south.txt"), "4\n").unwrap();
+    let goal = "Reconcile inventory from the latest two inputs";
+    let mut session = TaskSession::new_in_workspace(root.path()).unwrap();
+    let task = session.create_task(goal);
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let first_turn = task.create_turn().unwrap();
+    task.transition_turn(first_turn, TurnState::Running)
+        .unwrap();
+    let mut first = |_: &str, observations: &[WorkspaceObservation]| match observations {
+        [] => WorkspaceAction::CreateFile {
+            path: "north.txt".into(),
+            contents: "8\n".into(),
+        },
+        [WorkspaceObservation::FileCreated { .. }] => WorkspaceAction::Continue,
+        _ => panic!("unexpected first-turn observation"),
+    };
+    let prefix =
+        run_goal_turn_with_budget(&mut session, task_id, first_turn, goal, 3, &mut first).unwrap();
+    assert_eq!(prefix.stop_reason(), GoalTurnStopReason::Continued);
+    let checkpoint = session.export_checkpoint().unwrap();
+    drop(session);
+
+    let north = root.path().join("north.txt");
+    fs::write(&north, "9\n").unwrap();
+    let mut restored =
+        TaskSession::restore_checkpoint_in_workspace(&checkpoint, root.path()).unwrap();
+    let task = restored.get_task_mut(task_id).unwrap();
+    let next_turn = task.create_turn().unwrap();
+    assert_ne!(next_turn, first_turn);
+    task.transition_turn(next_turn, TurnState::Running).unwrap();
+
+    let mut next = |_: &str, observations: &[WorkspaceObservation]| match observations {
+        [] => WorkspaceAction::ReadFile {
+            path: "north.txt".into(),
+        },
+        [WorkspaceObservation::FileRead { .. }] => WorkspaceAction::ReadFile {
+            path: "south.txt".into(),
+        },
+        [WorkspaceObservation::FileRead {
+            contents: north, ..
+        }, WorkspaceObservation::FileRead {
+            contents: south, ..
+        }] => {
+            let total = north.trim().parse::<u32>().unwrap() + south.trim().parse::<u32>().unwrap();
+            WorkspaceAction::CreateFile {
+                path: "report.txt".into(),
+                contents: format!("Total items: {total}\n"),
+            }
+        }
+        [_, _, WorkspaceObservation::FileCreated { .. }] => WorkspaceAction::Complete {
+            result: "Report ready".into(),
+        },
+        _ => panic!("unexpected resumed-turn observation"),
+    };
+    let result =
+        run_goal_turn_with_budget(&mut restored, task_id, next_turn, goal, 4, &mut next).unwrap();
+    assert_eq!(result.stop_reason(), GoalTurnStopReason::Completed);
+    assert_eq!(fs::read_to_string(&north).unwrap(), "9\n");
+    let report = fs::read_to_string(root.path().join("report.txt")).unwrap();
+    let evidence = CompletionCheckEvidence {
+        check_id: "report_total_after_resume".into(),
+        status: if report == "Total items: 13\n" {
+            CompletionCheckEvidenceStatus::Passed
+        } else {
+            CompletionCheckEvidenceStatus::Failed
+        },
+        source: CompletionEvidenceSource::DeterministicLocalCheck,
+        summary: "Read back the expected count from the resumed report".into(),
+    };
+    let verification = reconcile_task_state_with_checks(
+        &mut restored,
+        task_id,
+        result.stop_reason(),
+        &[RequiredCompletionCheck {
+            id: "report_total_after_resume".into(),
+            description: "Resumed report includes the updated input".into(),
+        }],
+        &[evidence],
+    )
+    .unwrap();
+    assert_eq!(verification.status, CompletionVerificationStatus::Passed);
+    let task = restored.get_task(task_id).unwrap();
+    assert_eq!(task.state(), TaskState::Succeeded);
+    let write_turns: Vec<_> = task
+        .activity_history()
+        .iter()
+        .filter(|event| event.summary().kind() == TaskActivityKind::FileCreated)
+        .map(|event| event.turn_id())
+        .collect();
+    assert_eq!(write_turns, [first_turn, next_turn]);
 }
