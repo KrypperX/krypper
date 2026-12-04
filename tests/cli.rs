@@ -4889,6 +4889,110 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
 }
 
 #[test]
+fn task_history_resume_cancellation_is_terminal_without_replay() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("private-checkpoint.json");
+    let path = checkpoint.to_str().unwrap();
+    let common = [
+        "task",
+        "--json",
+        "--task-outcome-events",
+        "--task-history-events",
+        "--no-config",
+        "--max-actions",
+        "3",
+    ];
+    let paused = run_with_input_before_deadline(
+        &workspace,
+        &[
+            common.as_slice(),
+            &["--goal", "private-task", "--checkpoint-out", path],
+        ]
+        .concat(),
+        b"create first.txt private-content\ncontinue\n",
+    );
+    assert_eq!(paused.status.code(), Some(0), "{}", stderr(&paused));
+    let paused_outcome: serde_json::Value =
+        serde_json::from_str(stdout(&paused).lines().last().unwrap()).unwrap();
+    assert_eq!(paused_outcome["type"], "task_outcome");
+    assert_eq!(paused_outcome["outcome"], "paused");
+
+    let read = run(
+        Some(&workspace),
+        &["task-history", path, "--format", "events"],
+    );
+    assert!(read.status.success(), "{}", stderr(&read));
+    let page: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(page["task_id"], paused_outcome["task_id"]);
+    assert_eq!(page["has_more"], false);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let saved_position = |field: &str| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event[field].as_u64())
+            .max()
+            .unwrap()
+    };
+    let checkpoint_before = fs::read(&checkpoint).unwrap();
+    let first = workspace.join("first.txt");
+    fs::write(&first, "edited after pause").unwrap();
+
+    let cancelled = run_with_input_allowing_early_close(
+        &workspace,
+        &[
+            common.as_slice(),
+            &["--resume", path, "--task-history-after", cursor],
+        ]
+        .concat(),
+        b"cancel\ncreate after-cancel.txt should-not-run\n",
+    );
+    assert_eq!(cancelled.status.code(), Some(130), "{}", stderr(&cancelled));
+    let output = stdout(&cancelled);
+    assert!(!output.contains("private-"));
+    let events: Vec<serde_json::Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every resumed line is JSON"))
+        .collect();
+    assert!(events
+        .iter()
+        .all(|event| event["task_id"] == page["task_id"]));
+    for (kind, field) in [
+        ("task_lifecycle_changed", "history_position"),
+        ("task_activity_recorded", "activity_position"),
+    ] {
+        let positions: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .map(|event| event[field].as_u64().unwrap())
+            .collect();
+        assert!(!positions.is_empty(), "missing {kind}");
+        let start = saved_position(field) + 1;
+        assert_eq!(
+            positions,
+            (start..start + positions.len() as u64).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "task_outcome")
+            .count(),
+        1
+    );
+    let outcome = events.last().unwrap();
+    assert_eq!(outcome["type"], "task_outcome");
+    assert_eq!(outcome["outcome"], "cancelled");
+    assert_ne!(outcome["turn_id"], paused_outcome["turn_id"]);
+    assert_eq!(fs::read_to_string(first).unwrap(), "edited after pause");
+    assert!(!workspace.join("after-cancel.txt").exists());
+    assert_eq!(fs::read(checkpoint).unwrap(), checkpoint_before);
+}
+
+#[test]
 fn task_history_resume_starts_after_a_verified_saved_prefix() {
     let temporary = TempDir::new();
     let workspace = temporary.path().join("workspace");
