@@ -457,8 +457,9 @@ index zero, and runs the completed response through the existing compatible acti
 deltas, requires any supplied delta role to be `assistant`, rejects later
 choice chunks and partial streams, and does not retry or fall back after
 streaming starts. It rejects non-null `x_groq.error` metadata, treats null
-`tool_calls` and usage as absent, and captures `x_groq.usage` even when
-attached to a choice chunk. Other compatible selectors remain non-streaming. Local Groq
+optional tool-call metadata and usage as absent, and captures `x_groq.usage`
+even when attached to a choice chunk. Other compatible selectors remain
+non-streaming. Local Groq
 fixtures establish the request and parser contract, not live compatibility for
 each Groq model.
 The Gemini opt-in uses `streamGenerateContent?alt=sse` with the existing

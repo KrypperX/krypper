@@ -201,7 +201,7 @@ impl CompatibleStream {
         if call.get("index").and_then(Value::as_u64) != Some(0) {
             return Err(invalid_call("unexpected streamed tool call index"));
         }
-        if let Some(id) = call.get("id") {
+        if let Some(id) = call.get("id").filter(|id| !id.is_null()) {
             let id = id
                 .as_str()
                 .ok_or_else(|| invalid_call("invalid streamed tool call ID"))?;
@@ -215,35 +215,37 @@ impl CompatibleStream {
             }
             self.call_id = Some(id.to_owned());
         }
-        if let Some(call_type) = call.get("type") {
+        if let Some(call_type) = call.get("type").filter(|call_type| !call_type.is_null()) {
             if call_type.as_str() != Some("function") {
                 return Err(invalid_call("unsupported streamed tool call type"));
             }
             self.saw_function_type = true;
-        } else if !self.saw_call {
-            return Err(invalid_call("missing streamed tool call type"));
         }
 
-        let function = call
-            .get("function")
-            .and_then(Value::as_object)
-            .ok_or_else(|| invalid_call("missing streamed function details"))?;
-        if let Some(name) = function.get("name") {
-            let name = name
-                .as_str()
-                .ok_or_else(|| invalid_call("invalid streamed function name"))?;
-            self.name.push_str(name);
-        }
-        if let Some(arguments) = function.get("arguments") {
-            let arguments = arguments
-                .as_str()
-                .ok_or_else(|| invalid_call("invalid streamed function arguments"))?;
-            if self.arguments.len().saturating_add(arguments.len())
-                > MAX_STREAMED_TOOL_ARGUMENT_BYTES
-            {
-                return Err(ModelError::ProviderResponseTooLarge(provider()));
+        if let Some(function) = call.get("function").filter(|function| !function.is_null()) {
+            let function = function
+                .as_object()
+                .ok_or_else(|| invalid_call("invalid streamed function details"))?;
+            if let Some(name) = function.get("name").filter(|name| !name.is_null()) {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| invalid_call("invalid streamed function name"))?;
+                self.name.push_str(name);
             }
-            self.arguments.push_str(arguments);
+            if let Some(arguments) = function
+                .get("arguments")
+                .filter(|arguments| !arguments.is_null())
+            {
+                let arguments = arguments
+                    .as_str()
+                    .ok_or_else(|| invalid_call("invalid streamed function arguments"))?;
+                if self.arguments.len().saturating_add(arguments.len())
+                    > MAX_STREAMED_TOOL_ARGUMENT_BYTES
+                {
+                    return Err(ModelError::ProviderResponseTooLarge(provider()));
+                }
+                self.arguments.push_str(arguments);
+            }
         }
         self.saw_call = true;
         Ok(())
@@ -531,6 +533,98 @@ mod tests {
         assert_eq!(
             response["choices"][0]["message"]["tool_calls"][0]["id"],
             "call_repeat"
+        );
+        assert_eq!(
+            response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
+            "{\"result\":\"done\"}"
+        );
+    }
+
+    #[test]
+    fn null_optional_call_fragment_fields_are_absent() {
+        let mut stream = CompatibleStream::default();
+        stream
+            .push(frame(json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_nullable",
+                            "type": null,
+                            "function": {"name": "complete_task", "arguments": "{\"result\":"}
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })))
+            .expect("first fragment accepted");
+        stream
+            .push(frame(json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": null,
+                            "type": null,
+                            "function": null
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })))
+            .expect("null function object is absent");
+        stream
+            .push(frame(json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": null,
+                            "type": null,
+                            "function": {"name": null, "arguments": null}
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })))
+            .expect("null optional fragment fields are absent");
+        stream
+            .push(frame(json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "type": "function",
+                            "function": {"name": null, "arguments": "\"done\"}"}
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })))
+            .expect("remaining argument fragment accepted");
+        stream
+            .push(frame(finish_delta()))
+            .expect("tool finish accepted");
+        stream
+            .push(SseFrame {
+                event: None,
+                data: "[DONE]".to_owned(),
+            })
+            .expect("DONE accepted");
+
+        let response = stream.finish().expect("complete response synthesized");
+        let response: Value = serde_json::from_slice(&response).expect("decode response");
+        assert_eq!(
+            response["choices"][0]["message"]["tool_calls"][0]["id"],
+            "call_nullable"
+        );
+        assert_eq!(
+            response["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "complete_task"
         );
         assert_eq!(
             response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
