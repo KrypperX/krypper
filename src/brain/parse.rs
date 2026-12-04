@@ -25,6 +25,11 @@ pub(crate) fn parse_model_response_with_metadata(
 ) -> Result<DecisionSelection, ModelError> {
     let response: OllamaChatResponse =
         serde_json::from_slice(response).map_err(|_| ModelError::InvalidJson)?;
+    if response.reports_unsuccessful_completion() {
+        return Err(ModelError::InvalidToolCall(
+            "Ollama response did not complete successfully",
+        ));
+    }
     let message = response
         .message
         .ok_or(ModelError::InvalidToolCall("missing assistant message"))?;
@@ -61,6 +66,9 @@ pub(crate) fn parse_model_plan_response(
 ) -> Result<WorkspacePlan, WorkspacePlanError> {
     let response: OllamaChatResponse =
         serde_json::from_slice(response).map_err(|_| WorkspacePlanError::InvalidResponse)?;
+    if response.reports_unsuccessful_completion() {
+        return Err(WorkspacePlanError::InvalidResponse);
+    }
     let message = response
         .message
         .ok_or(WorkspacePlanError::InvalidResponse)?;
