@@ -4657,6 +4657,7 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
         ],
     );
     assert!(last.status.success(), "{}", stderr(&last));
+    assert!(!stdout(&last).contains("private-"));
     let last: serde_json::Value = serde_json::from_slice(&last.stdout).unwrap();
     assert_eq!(last["has_more"], false);
     assert!(
