@@ -391,7 +391,7 @@ impl BoundedDecisionSource for StreamingGeminiTestSource {
 
 #[test]
 fn gemini_stream_does_not_execute_a_call_before_terminal_validation() {
-    let response = format!(
+    let call = format!(
         "data: {}\n\n",
         json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{
             "functionCall":{"name":"create_file","args":{
@@ -399,32 +399,60 @@ fn gemini_stream_does_not_execute_a_call_before_terminal_validation() {
             }}
         }]}}]})
     );
-    let (address, server) = mock_server(vec![ok(response)]);
-    let workspace = TempDir::new();
-    let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
-        let (mut session, task_id, turn_id) = running_turn();
-        let source = GeminiDecisionSource::with_stream_endpoint_for_test(
-            format!("http://{address}/v1beta/models/test-model:generateContent"),
-            format!("http://{address}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
-        );
-        let mut source = StreamingGeminiTestSource(source);
-        let result = run_goal_turn_with_budget(
-            &mut session,
-            task_id,
-            turn_id,
-            "Do not execute a streamed action before terminal validation",
-            2,
-            &mut source,
-        );
-        (result, session, task_id, turn_id)
-    });
-    let requests = server.join().expect("join Gemini stream server");
-    let result = result.expect("incomplete stream failure is recorded in the turn");
+    let terminal = format!(
+        "data: {}\n\n",
+        json!({"candidates":[{"index":0,"finishReason":"STOP"}]})
+    );
+    let provider_error = format!(
+        "data: {}\n\n",
+        json!({"error":{"code":503,"status":"UNAVAILABLE"}})
+    );
 
-    assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
-    assert_failed_turn(&result, &session, task_id, turn_id);
-    assert!(!workspace.path().join("must-not-exist.txt").exists());
-    assert_eq!(requests.len(), 1, "unexpected repeated Gemini request");
+    for (scenario, response) in [
+        ("missing terminal", call.clone()),
+        (
+            "error after STOP",
+            format!("{call}{terminal}{provider_error}"),
+        ),
+    ] {
+        let (address, stop_server, server) = mock_server_recording_until_stopped(ok(response));
+        let workspace = TempDir::new();
+        let (result, session, task_id, turn_id) = in_workspace(workspace.path(), || {
+            let (mut session, task_id, turn_id) = running_turn();
+            let source = GeminiDecisionSource::with_stream_endpoint_for_test(
+                format!("http://{address}/v1beta/models/test-model:generateContent"),
+                format!("http://{address}/v1beta/models/test-model:streamGenerateContent?alt=sse"),
+            );
+            let mut source = StreamingGeminiTestSource(source);
+            let result = run_goal_turn_with_budget(
+                &mut session,
+                task_id,
+                turn_id,
+                "Do not execute a streamed action before terminal validation",
+                2,
+                &mut source,
+            );
+            (result, session, task_id, turn_id)
+        });
+        stop_server
+            .send(())
+            .expect("stop Gemini request recording server");
+        let requests = server.join().expect("join Gemini stream server");
+        let result = result.expect("incomplete stream failure is recorded in the turn");
+
+        assert_eq!(
+            result.stop_reason(),
+            GoalTurnStopReason::ActionFailed,
+            "{scenario}"
+        );
+        assert_failed_turn(&result, &session, task_id, turn_id);
+        assert!(!workspace.path().join("must-not-exist.txt").exists());
+        assert_eq!(
+            requests.len(),
+            1,
+            "unexpected repeated Gemini request after {scenario}"
+        );
+    }
 }
 
 #[test]
