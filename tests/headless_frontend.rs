@@ -216,3 +216,30 @@ fn snapshot_rebases_a_current_view_without_replaying_old_history() {
         }
     ));
 }
+
+#[test]
+fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
+    use std::error::Error;
+
+    let unsupported =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &["PRIVATE_CAPABILITY_NAME"], &[])
+            .unwrap_err();
+    assert_eq!(
+        unsupported.to_string(),
+        "unsupported required frontend capability"
+    );
+
+    let history = FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor);
+    let boxed: Box<dyn Error> = history.into();
+    assert!(boxed.to_string().contains("history cursor"));
+    assert_eq!(
+        boxed
+            .source()
+            .and_then(|source| source.downcast_ref::<TaskHistoryReadError>()),
+        Some(&TaskHistoryReadError::ExpiredCursor)
+    );
+    assert_eq!(
+        FrontendSnapshotError::TaskNotFound.to_string(),
+        "task does not exist in this session"
+    );
+}

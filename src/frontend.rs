@@ -8,6 +8,7 @@ use crate::streaming::{
     TaskHistoryCursor, TaskHistoryReadError,
 };
 use crate::task_lifecycle::{TaskSession, TaskState};
+use std::{error::Error, fmt};
 use uuid::Uuid;
 
 /// Version of this frontend contract, independent of event envelope versions.
@@ -39,6 +40,48 @@ pub enum FrontendSnapshotError {
     CapabilityNotNegotiated,
     TaskNotFound,
 }
+
+impl fmt::Display for FrontendInitError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::UnsupportedVersion => "unsupported frontend protocol version",
+            Self::UnsupportedRequiredCapability => "unsupported required frontend capability",
+        })
+    }
+}
+
+impl Error for FrontendInitError {}
+
+impl fmt::Display for FrontendHistoryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CapabilityNotNegotiated => {
+                formatter.write_str("frontend task history capability was not negotiated")
+            }
+            Self::History(cause) => write!(formatter, "frontend task history: {cause}"),
+        }
+    }
+}
+
+impl Error for FrontendHistoryError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::CapabilityNotNegotiated => None,
+            Self::History(cause) => Some(cause),
+        }
+    }
+}
+
+impl fmt::Display for FrontendSnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::CapabilityNotNegotiated => "frontend task snapshot capability was not negotiated",
+            Self::TaskNotFound => "task does not exist in this session",
+        })
+    }
+}
+
+impl Error for FrontendSnapshotError {}
 
 /// A compact view of current task state, without task content or permissions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
