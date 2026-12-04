@@ -347,6 +347,16 @@ the validated opaque provider tool-call ID when one was recorded on that
 activity. Event payloads exclude goals, results, paths, prompts, provider text
 and full responses, arguments, credentials, and secrets.
 
+The in-process reconnect adapter, `streaming::prepare_live_task_history_page`,
+owns one bounded projection so the task owner can release its TaskSession borrow
+before delivering to a consumer. Delivery advances each history position only
+after its event is accepted. On disconnection, prepare the next page using the
+returned acknowledgement; no workspace action is rerun. A sink with ambiguous
+delivery can repeat its last unacknowledged event, so deduplicate by the
+corresponding history position. A restored session rejects the old live cursor
+and requires an explicit view rebuild. The adapter does not attach the CLI or
+a remote client to a running process and does not recover unsaved output.
+
 The read-only `task-history` CLI uses a separate durable cursor. New version 2
 cursors bind the TaskSession/task IDs and hash the projected lifecycle and
 activity prefixes through the acknowledged positions. They can continue against

@@ -436,3 +436,164 @@ fn changed_projection_failure_does_not_mutate_authoritative_snapshot() {
     );
     assert_eq!(session.snapshot(), before);
 }
+
+#[test]
+fn live_reconnect_resumes_after_acknowledged_records_without_replaying_actions() {
+    use crate::streaming::prepare_live_task_history_page;
+
+    let (workspace, session, task_id, _) = session_with_correlated_history_records();
+    let before = session.snapshot();
+    let all = prepare_live_task_history_page(&session, task_id, None, 128).unwrap();
+    let mut first = StreamEmitter::new(FailOnSecondRecord {
+        attempts: 0,
+        delivered: Vec::new(),
+    });
+    let interrupted = all.deliver(&mut first).unwrap_err();
+    assert_eq!(interrupted.cause, EmitError::Sink("disconnected"));
+    assert_eq!(interrupted.acknowledged.lifecycle_position(), 1);
+    assert_eq!(interrupted.acknowledged.activity_position(), 0);
+
+    // A new transport restarts its delivery sequence, but not history.
+    let mut reconnected = StreamEmitter::new(RecordingSink::default());
+    let progress =
+        prepare_live_task_history_page(&session, task_id, Some(interrupted.acknowledged), 1)
+            .unwrap()
+            .deliver(&mut reconnected)
+            .unwrap();
+    assert!(progress.has_more);
+    assert_eq!(progress.acknowledged.lifecycle_position(), 2);
+    assert_eq!(progress.acknowledged.activity_position(), 1);
+    let second = reconnected.into_inner();
+    assert_eq!(second.0[0].sequence, 1);
+    assert!(matches!(
+        second.0[0].event,
+        StreamEvent::TaskLifecycleChanged {
+            history_position: 2,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &second.0[1].event,
+        StreamEvent::TaskActivityRecorded { activity_position: 1, tool_call_id: Some(id), .. }
+            if id == "call-create-file"
+    ));
+
+    let mut tail = StreamEmitter::new(RecordingSink::default());
+    let exhausted =
+        prepare_live_task_history_page(&session, task_id, Some(progress.acknowledged), 128)
+            .unwrap()
+            .deliver(&mut tail)
+            .unwrap();
+    assert!(!exhausted.has_more);
+    let original = read_task_history_page(&session, task_id, None, 128).unwrap();
+    assert_eq!(exhausted.acknowledged, original.next);
+    assert!(tail
+        .into_inner()
+        .0
+        .iter()
+        .all(|envelope| match envelope.event {
+            StreamEvent::TaskLifecycleChanged {
+                history_position, ..
+            } => history_position > 2,
+            StreamEvent::TaskActivityRecorded {
+                activity_position, ..
+            } => activity_position > 1,
+            _ => false,
+        }));
+    assert_eq!(session.snapshot(), before);
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("PRIVATE_PATH_SENTINEL.txt")).unwrap(),
+        "PRIVATE_ARGUMENT_SENTINEL"
+    );
+}
+
+#[test]
+fn live_reconnect_reads_new_records_after_a_prepared_page_and_rejects_foreign_epochs() {
+    use crate::streaming::{prepare_live_task_history_page, TaskHistoryReadError};
+
+    let mut session = crate::task_lifecycle::TaskSession::new();
+    let task_id = session.create_task("not part of the stream").id();
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .transition(TaskState::Running)
+        .unwrap();
+    let prepared = prepare_live_task_history_page(&session, task_id, None, 128).unwrap();
+    // Preparing a page does not keep the live session borrowed during delivery.
+    let turn_id = session
+        .get_task_mut(task_id)
+        .unwrap()
+        .create_turn()
+        .unwrap();
+
+    let mut first = StreamEmitter::new(RecordingSink::default());
+    let progress = prepared.deliver(&mut first).unwrap();
+    assert!(!progress.has_more);
+    assert_eq!(progress.acknowledged.lifecycle_position(), 1);
+
+    let mut reconnected = StreamEmitter::new(RecordingSink::default());
+    let read = prepare_live_task_history_page(&session, task_id, Some(progress.acknowledged), 128)
+        .unwrap()
+        .deliver(&mut reconnected)
+        .unwrap();
+    assert_eq!(read.acknowledged.lifecycle_position(), 2);
+    let events = reconnected.into_inner().0;
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0].event,
+        StreamEvent::TaskLifecycleChanged {
+            history_position: 2,
+            transition: TaskLifecycleTransition::TurnCreated { turn_id: actual, .. },
+            ..
+        } if actual == &turn_id.to_string()
+    ));
+
+    let checkpoint = session.export_checkpoint().unwrap();
+    let restored = crate::task_lifecycle::TaskSession::restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(
+        prepare_live_task_history_page(&restored, task_id, Some(read.acknowledged), 128)
+            .unwrap_err(),
+        TaskHistoryReadError::ExpiredCursor
+    );
+
+    let other_id = session.create_task("different task").id();
+    assert_eq!(
+        prepare_live_task_history_page(&session, other_id, Some(read.acknowledged), 128)
+            .unwrap_err(),
+        TaskHistoryReadError::CursorForDifferentTask
+    );
+}
+
+#[test]
+fn live_reconnect_preserves_the_other_log_position_on_activity_failure() {
+    use crate::streaming::prepare_live_task_history_page;
+
+    let (session, task_id, _) = session_with_history_records();
+    let mut first = StreamEmitter::new(FailOnSecondRecord {
+        attempts: 0,
+        delivered: Vec::new(),
+    });
+    let failed = prepare_live_task_history_page(&session, task_id, None, 1)
+        .unwrap()
+        .deliver(&mut first)
+        .unwrap_err();
+    assert_eq!(failed.acknowledged.lifecycle_position(), 1);
+    assert_eq!(failed.acknowledged.activity_position(), 0);
+
+    let mut second = StreamEmitter::new(RecordingSink::default());
+    let next = prepare_live_task_history_page(&session, task_id, Some(failed.acknowledged), 1)
+        .unwrap()
+        .deliver(&mut second)
+        .unwrap();
+    let events = second.into_inner().0;
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        events[1].event,
+        StreamEvent::TaskActivityRecorded {
+            activity_position: 1,
+            ..
+        }
+    ));
+    assert_eq!(next.acknowledged.lifecycle_position(), 2);
+    assert_eq!(next.acknowledged.activity_position(), 1);
+}
