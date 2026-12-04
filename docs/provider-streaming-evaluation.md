@@ -8,12 +8,13 @@ it does not make live requests or establish account/model interoperability.
 
 Krypper currently declares native decision streaming for OpenAI Responses, xAI
 Responses, Anthropic Messages, Ollama, Gemini, and the built-in Groq route for
-`openai/gpt-oss-120b`.
-The other six built-in OpenAI-compatible chat-completions selectors declare it
-unsupported. Gemini uses the `:generateContent` endpoint; other compatible
-chat adapters default to `stream: false`. Groq streaming is opt-in and limited
-to the fixture-validated model; local streamed-action fixtures do not verify
-hosted interoperability. See
+`openai/gpt-oss-120b`, plus the built-in DeepSeek route for `deepseek-flash`
+with explicit `thinking.type: disabled`.
+The other five built-in OpenAI-compatible chat-completions selectors declare
+it unsupported. Gemini uses the `:generateContent` endpoint; other compatible
+chat adapters default to `stream: false`. Groq and DeepSeek streaming are
+opt-in and limited to their fixture-validated models; local streamed-action
+fixtures do not verify hosted interoperability. See
 [`DEVELOPMENT.md`](../DEVELOPMENT.md#structured-streaming-foundation), the
 [provider descriptors](../src/brain/providers/provider_catalog.rs), and the
 [compatible request builder](../src/brain/providers/compatible.rs). Ollama is
