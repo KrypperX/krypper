@@ -266,6 +266,30 @@ and the acknowledged prefixes must still match. Invalid, expired, or legacy v1
 cursors are rejected before any resumed action runs. Omit the flag to rebuild.
 This cursor selects event output; it does not grant task or tool permissions.
 
+Add `--stream-text-jsonl` with `--json` to receive provider text while a model
+decision is in progress:
+
+```sh
+krypper task --goal "Summarize the brief" --max-actions 3 \
+  --json --stream-text-jsonl
+```
+
+This opt-in is supported only for built-in Responses and Anthropic Messages
+endpoints. Configured profile endpoints reject `--stream-text-jsonl` before a
+provider request and keep their existing non-streaming request path. The CLI
+forwards recognized text deltas from the same provider request used to choose
+the next task action. Text records use the existing
+version 1 JSONL envelope and share its invocation-local sequence with other
+events. Without the flag, `--json` continues to emit only its existing event
+types.
+
+These deltas are previews, not action authorization or a completion claim. A
+partial text stream may be followed by a provider or task failure, and text
+events are not saved to task history or replayed after resume. Tool arguments,
+Anthropic thinking and signature deltas, prompts, and tool results are not
+included. Unsupported providers, verified mode, and automatic fallback are
+rejected before a provider request.
+
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]

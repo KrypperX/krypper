@@ -28,10 +28,15 @@ impl ResponsesProvider {
 /// Bounded OpenAI-compatible Responses decision source with extensions.
 pub struct ResponsesDecisionSource {
     provider: ResponsesProvider,
+    text_deltas_supported: bool,
     pub(super) core: HostedSourceCore,
 }
 
 impl ResponsesDecisionSource {
+    pub(super) fn supports_cli_text_deltas(&self) -> bool {
+        self.text_deltas_supported
+    }
+
     /// Opt-in provider SSE text delivery. No action is selected or executed here.
     /// The normal bounded decision path remains authoritative.
     #[allow(dead_code)] // reserved for an opt-in text-only SSE caller; no CLI surface yet
@@ -191,6 +196,7 @@ impl ResponsesDecisionSource {
             action_budget,
             provider.endpoint().to_owned(),
             &[],
+            true,
         )
     }
 
@@ -207,6 +213,7 @@ impl ResponsesDecisionSource {
             action_budget,
             endpoint,
             &[],
+            false,
         )
     }
 
@@ -218,7 +225,7 @@ impl ResponsesDecisionSource {
         action_budget: usize,
         endpoint: String,
     ) -> Self {
-        Self::with_url(model, provider, api_key, action_budget, endpoint, &[])
+        Self::with_url(model, provider, api_key, action_budget, endpoint, &[], true)
     }
 
     /// Create a source that advertises host-authorized extension declarations.
@@ -237,6 +244,7 @@ impl ResponsesDecisionSource {
             action_budget,
             endpoint,
             extension_declarations,
+            true,
         )
     }
 
@@ -247,9 +255,11 @@ impl ResponsesDecisionSource {
         action_budget: usize,
         endpoint: String,
         extension_declarations: &[Value],
+        text_deltas_supported: bool,
     ) -> Self {
         Self {
             provider,
+            text_deltas_supported,
             core: HostedSourceCore::new(
                 model,
                 api_key,

@@ -33,7 +33,7 @@ use selection::{
 #[path = "verified_task.rs"]
 mod verified_task;
 use crate::agent_loop::WorkspaceAction;
-use crate::brain::OLLAMA_ADDRESS;
+use crate::brain::{ModelDecisionSource, OLLAMA_ADDRESS};
 use crate::harness::execution::{ActionPermissionGate, ProcessInterruptRegistrar};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use crate::tools::permission_policy::PermissionMode;
@@ -150,10 +150,30 @@ where
         false
     };
 
+    let stream_text_jsonl = resolved.arguments.stream_text_jsonl;
+    let verified = resolved.arguments.verified;
     let mut model_source = match prepare_model_source(&resolved, model_endpoint) {
         Ok(source) => source,
         Err(cause) => return report_task_option_error(cause, error),
     };
+    let bounded_fallback_enabled = !verified
+        && model_source.is_some()
+        && resolved.automatic_resolution.is_some()
+        && resolved
+            .configured_defaults
+            .as_ref()
+            .and_then(|defaults| defaults.fallback_budget_micro_usd)
+            .is_some();
+    if let Some(message) = stream_text_preflight_error(
+        stream_text_jsonl,
+        verified,
+        bounded_fallback_enabled,
+        model_source
+            .as_ref()
+            .map(ModelDecisionSource::supports_text_deltas),
+    ) {
+        return usage_error(error, Some("task"), message);
+    }
     let ResolvedTaskOptions {
         arguments:
             TaskArguments {
@@ -163,6 +183,7 @@ where
                 resume,
                 activity_jsonl,
                 stream_events_jsonl,
+                stream_text_jsonl: _,
                 json,
                 task_outcome_events,
                 task_history_events,
@@ -236,13 +257,6 @@ where
         .set_task_permission_mode(task_id, permission_mode, full_access_confirmed)
         .map_err(io::Error::other)?;
     let task_cancellation = session.task_cancellation_flag(task_id);
-    let bounded_fallback_enabled = !verified
-        && model_source.is_some()
-        && automatic_resolution.is_some()
-        && configured_defaults
-            .as_ref()
-            .and_then(|defaults| defaults.fallback_budget_micro_usd)
-            .is_some();
     let _task_cancellation_signal = if full_access_confirmed
         || offline_process_configuration.is_some()
         || bounded_fallback_enabled
@@ -411,6 +425,7 @@ where
             checkpoint_out: checkpoint_out.as_deref(),
             activity_jsonl,
             stream_events_jsonl: stream_events_jsonl || json,
+            stream_text_jsonl,
             task_outcome_events,
             task_history_events,
             history_start,
@@ -456,6 +471,28 @@ where
     } else {
         1
     })
+}
+
+fn stream_text_preflight_error(
+    requested: bool,
+    verified: bool,
+    automatic_fallback: bool,
+    supports_text_deltas: Option<bool>,
+) -> Option<&'static str> {
+    if !requested {
+        return None;
+    }
+    if verified {
+        return Some("--stream-text-jsonl is not supported with --verified");
+    }
+    if automatic_fallback {
+        return Some("--stream-text-jsonl is not supported with automatic fallback");
+    }
+    match supports_text_deltas {
+        Some(true) => None,
+        Some(false) => Some("selected provider does not support --stream-text-jsonl"),
+        None => Some("--stream-text-jsonl requires a model-backed task with a supported provider"),
+    }
 }
 
 struct TaskCancellationSignal {

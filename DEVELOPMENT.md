@@ -380,7 +380,7 @@ storage until a concrete consumer and approved scope require them. This guide
 does not introduce runtime behavior, dependencies, or a new state or event
 system.
 
-## Structured streaming foundation (draft, opt-in)
+## Structured streaming foundation
 
 The `src/streaming.rs` module defines a versioned presentation envelope,
 fallible synchronous event sink, stream-local sequence counter, and JSONL
@@ -395,8 +395,9 @@ event parsing and action assembly live under `src/brain/providers/streaming/`.
 The presentation module keeps compatibility re-exports for existing SSE and
 provider-streaming APIs.
 Brain uses Contracts and its own provider parsers directly, without depending
-on the presentation module. This does **not** subscribe to the runtime or
-expose a CLI flag.
+on the presentation module. The opt-in `task --json --stream-text-jsonl` CLI
+path forwards recognized text callbacks through the existing versioned event
+envelope; it does not subscribe to runtime events or change provider ownership.
 OpenAI Responses, xAI Responses, Anthropic Messages, and local Ollama have
 opt-in native decision-streaming paths. OpenAI/xAI use SSE through
 `KRYPPER_RESPONSES_STREAM`, Anthropic uses SSE through
@@ -407,10 +408,17 @@ values disable it. These paths assemble and validate one complete tool action
 before returning it; they do not execute the action. Ollama streaming is
 limited to ordinary action decisions on the built-in endpoint. Planning,
 review, correction, and configured profile-endpoint requests remain
-non-streaming. Model thinking, streamed text, and tool arguments are not
-written to logs or presentation events. The hosted providers' text-delta
-callbacks are internal, and the normal `choose` entry point does not expose
-them. Therefore these provider paths are **not** end-to-end CLI streaming.
+non-streaming. Model thinking and tool arguments are not written to logs or
+presentation events by default. The normal `choose` entry point remains
+metadata-only. The opt-in `--stream-text-jsonl` path accepts recognized text
+deltas only from built-in Responses and Anthropic decision requests; configured
+profile endpoints keep their non-streaming path. It emits accepted deltas as
+`TextDelta` records on JSON stdout. Tool arguments, Anthropic thinking and
+signature deltas, prompts, and tool results are not forwarded. Partial text is
+a preview and cannot authorize an action; the adapter still returns only a
+complete validated tool call. Unsupported providers, verified mode, and
+automatic fallback are rejected before a provider request. Text events are not
+saved to task history or replayed after resume.
 
 Gemini and the OpenAI-compatible chat-completions providers Cloudflare Workers
 AI, Groq, OpenRouter, DeepSeek, Z.AI, and Mistral continue using their existing
@@ -424,10 +432,9 @@ Offline local-HTTP integration fixtures exercise successful completion,
 truncated streams, and malformed events. Equivalent successful tool calls
 are checked against the non-streaming action parsers for OpenAI, xAI, and
 Anthropic. Ollama local-HTTP fixtures also compare the streamed action path to
-its existing parser and reject incomplete streams. These fixtures do not prove
-live provider interoperability or CLI rendering. Keep end-to-end streaming
-claims deferred until runtime integration and provider smoke tests are
-completed.
+its existing parser and reject incomplete streams. CLI turn fixtures verify
+the opt-in JSONL projection and unchanged validated action result. None of
+these fixtures prove live provider interoperability.
 
 Stream sequence numbers are scoped to a single emitter, not to the persisted
 TaskSession lifecycle or activity histories. The independent lifecycle and
