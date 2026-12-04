@@ -158,21 +158,13 @@ impl FrontendProtocol {
         let task = session
             .get_task(task_id)
             .ok_or(FrontendSnapshotError::TaskNotFound)?;
-        let lifecycle = task.history().last().map_or(0, |event| event.sequence());
-        let activity = task
-            .activity_history()
-            .last()
-            .map_or(0, |event| event.sequence());
+        let positions = task.history_high_water_marks();
         Ok(FrontendTaskSnapshot {
             session_id: session.id(),
             task_id,
             state: task.state(),
             latest_turn: task.turns().last().map(TurnSnapshot::from_turn),
-            history_baseline: history_cursor_at_validated_positions(
-                session,
-                task_id,
-                (lifecycle, activity),
-            ),
+            history_baseline: history_cursor_at_validated_positions(session, task_id, positions),
         })
     }
 

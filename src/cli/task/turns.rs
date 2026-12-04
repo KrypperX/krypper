@@ -442,7 +442,7 @@ pub(super) fn run_task_turns(
             }
         }
         if stream_events_jsonl {
-            // Reuse the authoritative metadata-only snapshot. Do not project
+            // Reuse the authoritative metadata-only positions. Do not project
             // raw model deltas, tool arguments, or workspace observations.
             let positions = crate::streaming::snapshot_positions(session);
             for position in &positions {

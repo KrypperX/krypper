@@ -9,8 +9,8 @@ use super::process_authorization::{
     GrantScope, ProcessGrant, ProcessGrantState, ProcessIntent, ProcessStartError,
 };
 use crate::core::task::{
-    CorrelatedTurnActivity, Task, TaskActivityEvent, TaskHistoryEvent, TaskState, TransitionError,
-    Turn, TurnActivitySummary, TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
+    CorrelatedTurnActivity, Task, TaskState, TransitionError, Turn, TurnActivitySummary,
+    TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
 };
 use crate::tools::{capture_workspace_root, capture_workspace_root_at_with_error, WorkspaceRoot};
 use krypper_sandbox::{SpawnAuthorizationGate, SpawnGateError};
@@ -361,18 +361,15 @@ impl TaskSession {
             tasks: self
                 .tasks
                 .iter()
-                .map(|task| TaskSnapshot {
-                    id: task.id,
-                    state: task.state,
-                    lifecycle_sequence_high_water: task
-                        .history
-                        .last()
-                        .map_or(0, TaskHistoryEvent::sequence),
-                    activity_sequence_high_water: task
-                        .activity_history
-                        .last()
-                        .map_or(0, TaskActivityEvent::sequence),
-                    turns: task.turns.iter().map(TurnSnapshot::from_turn).collect(),
+                .map(|task| {
+                    let (lifecycle, activity) = task.history_high_water_marks();
+                    TaskSnapshot {
+                        id: task.id(),
+                        state: task.state(),
+                        lifecycle_sequence_high_water: lifecycle,
+                        activity_sequence_high_water: activity,
+                        turns: task.turns.iter().map(TurnSnapshot::from_turn).collect(),
+                    }
                 })
                 .collect(),
         }
