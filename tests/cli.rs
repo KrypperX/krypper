@@ -4552,3 +4552,251 @@ fn task_history_event_flag_requires_json_and_rejects_duplicates() {
         assert!(stdout(&output).is_empty());
     }
 }
+
+#[test]
+fn task_history_resume_starts_after_a_verified_saved_prefix() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("saved.json");
+    let path = checkpoint.to_str().unwrap();
+    let paused = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--goal",
+            "saved prefix",
+            "--max-actions",
+            "3",
+            "--checkpoint-out",
+            path,
+        ],
+        b"create first.txt original\ncontinue\n",
+    );
+    assert!(paused.status.success(), "{}", stderr(&paused));
+    let history = run(
+        Some(&workspace),
+        &["task-history", path, "--format", "events"],
+    );
+    assert!(history.status.success(), "{}", stderr(&history));
+    let page: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let positions = |field: &str| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event[field].as_u64())
+            .max()
+            .unwrap()
+    };
+    let expected_lifecycle = positions("history_position");
+    let expected_activity = positions("activity_position");
+    let checkpoint_bytes = fs::read(&checkpoint).unwrap();
+    let checkpoint_digest = ring::digest::digest(&ring::digest::SHA256, &checkpoint_bytes);
+    let mut legacy_cursor_bytes = Vec::with_capacity(49);
+    legacy_cursor_bytes.push(1);
+    legacy_cursor_bytes.extend_from_slice(checkpoint_digest.as_ref());
+    legacy_cursor_bytes.extend_from_slice(&expected_lifecycle.to_be_bytes());
+    legacy_cursor_bytes.extend_from_slice(&expected_activity.to_be_bytes());
+    let legacy_cursor = URL_SAFE_NO_PAD.encode(legacy_cursor_bytes);
+    let legacy_page = run(
+        Some(&workspace),
+        &[
+            "task-history",
+            path,
+            "--format",
+            "events",
+            "--after",
+            &legacy_cursor,
+        ],
+    );
+    assert!(legacy_page.status.success(), "{}", stderr(&legacy_page));
+    let legacy_page: serde_json::Value = serde_json::from_slice(&legacy_page.stdout).unwrap();
+    assert!(legacy_page["events"].as_array().unwrap().is_empty());
+    assert_eq!(legacy_page["has_more"], false);
+
+    let args = [
+        "task",
+        "--json",
+        "--task-history-events",
+        "--no-config",
+        "--resume",
+        path,
+        "--max-actions",
+        "3",
+        "--task-history-after",
+    ];
+    let mut invalid_cursors = vec![legacy_cursor];
+    invalid_cursors.push("not-a-cursor".to_owned());
+    for index in [17, 80] {
+        let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+        invalid[index] ^= 1;
+        invalid_cursors.push(URL_SAFE_NO_PAD.encode(invalid));
+    }
+    let mut ahead_of_checkpoint = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+    ahead_of_checkpoint[33..41]
+        .copy_from_slice(&expected_lifecycle.saturating_add(1).to_be_bytes());
+    invalid_cursors.push(URL_SAFE_NO_PAD.encode(ahead_of_checkpoint));
+    let mut activity_ahead_of_checkpoint = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+    activity_ahead_of_checkpoint[41..49]
+        .copy_from_slice(&expected_activity.saturating_add(1).to_be_bytes());
+    invalid_cursors.push(URL_SAFE_NO_PAD.encode(activity_ahead_of_checkpoint));
+    for invalid in invalid_cursors {
+        let denied = run_with_input_allowing_early_close(
+            &workspace,
+            &[args.as_slice(), &[&invalid]].concat(),
+            b"create denied.txt unexpected\ncomplete done\n",
+        );
+        assert!(!denied.status.success());
+        assert!(stderr(&denied).contains("invalid or expired"));
+        assert!(denied.stdout.is_empty());
+        assert!(!workspace.join("denied.txt").exists());
+    }
+
+    if cfg!(target_os = "linux") {
+        let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+        invalid[80] ^= 1;
+        let invalid = URL_SAFE_NO_PAD.encode(invalid);
+        let full_access = run_with_input_allowing_early_close(
+            &workspace,
+            &[
+                "task",
+                "--permission-mode",
+                "full-access",
+                "--json",
+                "--task-history-events",
+                "--no-config",
+                "--resume",
+                path,
+                "--max-actions",
+                "3",
+                "--task-history-after",
+                &invalid,
+            ],
+            b"create full-access-denied.txt unexpected\ncomplete done\n",
+        );
+        assert!(!full_access.status.success());
+        assert!(stderr(&full_access).contains("invalid or expired"));
+        assert!(!stderr(&full_access).contains("controlling-terminal"));
+        assert!(full_access.stdout.is_empty());
+        assert!(!workspace.join("full-access-denied.txt").exists());
+    }
+
+    let mut changed_checkpoint: serde_json::Value =
+        serde_json::from_slice(&checkpoint_bytes).unwrap();
+    let stale_summary = serde_json::json!({"kind": "file_read", "bytes_read": 1});
+    changed_checkpoint["tasks"][0]["activity_history"][0]["summary"] = stale_summary.clone();
+    changed_checkpoint["tasks"][0]["turns"][0]["activity_history"][0] = stale_summary;
+    let changed_checkpoint_path = temporary.path().join("changed.json");
+    fs::write(
+        &changed_checkpoint_path,
+        serde_json::to_vec(&changed_checkpoint).unwrap(),
+    )
+    .unwrap();
+    let changed_path = changed_checkpoint_path.to_str().unwrap();
+    let mut changed_args = args;
+    changed_args[5] = changed_path;
+    let stale = run_with_input_allowing_early_close(
+        &workspace,
+        &[changed_args.as_slice(), &[cursor]].concat(),
+        b"create stale.txt unexpected\ncomplete done\n",
+    );
+    assert!(!stale.status.success());
+    assert!(stderr(&stale).contains("invalid or expired"));
+    assert!(stale.stdout.is_empty());
+    assert!(!workspace.join("stale.txt").exists());
+
+    let changed_checkpoint = run(
+        Some(&workspace),
+        &["task-history", changed_path, "--format", "snapshot"],
+    );
+    assert!(
+        changed_checkpoint.status.success(),
+        "{}",
+        stderr(&changed_checkpoint)
+    );
+
+    let mut lifecycle_changed_checkpoint: serde_json::Value =
+        serde_json::from_slice(&checkpoint_bytes).unwrap();
+    {
+        let history = lifecycle_changed_checkpoint["tasks"][0]["history"]
+            .as_array_mut()
+            .unwrap();
+        let transition = &mut history.last_mut().unwrap()["transition"];
+        assert_eq!(transition["kind"], "turn");
+        assert_eq!(transition["previous_state"], "running");
+        assert_eq!(transition["new_state"], "succeeded");
+        transition["new_state"] = serde_json::json!("cancelled");
+    }
+    {
+        let turn = &mut lifecycle_changed_checkpoint["tasks"][0]["turns"][0];
+        let last_event = turn["events"].as_array_mut().unwrap().last_mut().unwrap();
+        assert_eq!(last_event["previous_state"], "running");
+        assert_eq!(last_event["new_state"], "succeeded");
+        last_event["new_state"] = serde_json::json!("cancelled");
+        turn["state"] = serde_json::json!("cancelled");
+        turn["outcome"] = serde_json::Value::Null;
+    }
+    let lifecycle_changed_path = temporary.path().join("lifecycle-changed.json");
+    fs::write(
+        &lifecycle_changed_path,
+        serde_json::to_vec(&lifecycle_changed_checkpoint).unwrap(),
+    )
+    .unwrap();
+    let lifecycle_path = lifecycle_changed_path.to_str().unwrap();
+    let lifecycle_checkpoint = run(
+        Some(&workspace),
+        &["task-history", lifecycle_path, "--format", "snapshot"],
+    );
+    assert!(
+        lifecycle_checkpoint.status.success(),
+        "{}",
+        stderr(&lifecycle_checkpoint)
+    );
+    let mut lifecycle_changed_args = args;
+    lifecycle_changed_args[5] = lifecycle_path;
+    let stale_lifecycle = run_with_input_allowing_early_close(
+        &workspace,
+        &[lifecycle_changed_args.as_slice(), &[cursor]].concat(),
+        b"create stale-lifecycle.txt unexpected\ncomplete done\n",
+    );
+    assert!(!stale_lifecycle.status.success());
+    assert!(stderr(&stale_lifecycle).contains("invalid or expired"));
+    assert!(stale_lifecycle.stdout.is_empty());
+    assert!(!workspace.join("stale-lifecycle.txt").exists());
+
+    fs::write(workspace.join("first.txt"), "unchanged on resume").unwrap();
+    let resumed = run_with_input(
+        &workspace,
+        &[args.as_slice(), &[cursor]].concat(),
+        b"create second.txt new\ncomplete done\n",
+    );
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    let events: Vec<serde_json::Value> = stdout(&resumed)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .find_map(|event| event["history_position"].as_u64()),
+        Some(expected_lifecycle + 1)
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "task_activity_recorded")
+            .find_map(|event| event["activity_position"].as_u64()),
+        Some(expected_activity + 1)
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("first.txt")).unwrap(),
+        "unchanged on resume"
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("second.txt")).unwrap(),
+        "new"
+    );
+}

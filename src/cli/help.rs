@@ -36,7 +36,7 @@ pub(super) fn usage_error(
         Some("models") => "usage: krypper models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]",
         Some("setup") => "usage: krypper setup [--status [--json] | --reset | --routing-mode manual|automatic [--allow-cross-provider] [--fallback-budget-usd USD] | --permission-mode ask|risk-based|full-access | --offline-process --toolchain-root PATH --registry-root PATH]",
         Some("task") => {
-            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events] [--task-history-events] [--stream-text-jsonl]] [--model-usage-jsonl] [--repository-context-json PATH]"
+            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events] [--task-history-events [--task-history-after CURSOR]] [--stream-text-jsonl]] [--model-usage-jsonl] [--repository-context-json PATH]"
         }
         Some("task-history") => super::task_history::USAGE,
         Some("context") => {
@@ -71,7 +71,7 @@ pub(super) fn write_context_help(output: &mut dyn Write) -> io::Result<()> {
 pub(super) fn write_task_help(output: &mut dyn Write) -> io::Result<()> {
     output.write_all(
         concat!(
-            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events] [--task-history-events] [--stream-text-jsonl]] [--model-usage-jsonl] [--repository-context-json PATH] [--observation-context-budget-bytes N]\n\n",
+            "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events] [--task-history-events [--task-history-after CURSOR]] [--stream-text-jsonl]] [--model-usage-jsonl] [--repository-context-json PATH] [--observation-context-budget-bytes N]\n\n",
             "run a bounded task in the selected workspace or current directory\n\n",
             "options:\n  --goal GOAL          task goal (required unless --resume is used)\n",
             "  --permission-mode MODE use ask, risk-based, or full-access for this task; defaults to this user's saved mode\n",
@@ -100,6 +100,7 @@ pub(super) fn write_task_help(output: &mut dyn Write) -> io::Result<()> {
             "                       not saved or replayable)\n",
             "  --task-outcome-events  with --json, append a typed task outcome when known\n",
             "  --task-history-events  with --json, emit lifecycle and activity at turn boundaries\n",
+            "  --task-history-after CURSOR  with --resume and history events, omit an acknowledged saved prefix\n",
             "  --model-usage-jsonl emit provider token counts and decision latency as prefixed JSON records to stderr\n",
             "  --repository-context-json PATH add bounded JSON from \x60krypper context\x60 as untrusted advisory data (OpenAI-compatible providers only)\n",
             "  --observation-context-budget-bytes N cap model-facing observation JSON and report any text compaction (1..2097152; model-backed tasks only)\n",
