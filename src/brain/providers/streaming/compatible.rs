@@ -1,27 +1,47 @@
-//! Bounded assembly of Groq's OpenAI-compatible chat-completion SSE stream.
+//! Bounded assembly of OpenAI-compatible chat-completion SSE with provider-specific framing.
 
 use crate::brain::limits::MAX_STREAMED_TOOL_ARGUMENT_BYTES;
-use crate::brain::{ModelError, ModelProvider};
+use crate::brain::{ModelError, ModelProvider, OpenAiCompatibleProvider};
 use crate::contracts::sse::SseFrame;
 use crate::contracts::tool_call_id::ToolCallId;
 use serde_json::{json, Value};
 
-fn provider() -> ModelProvider {
-    ModelProvider::OpenAiCompatible(crate::brain::OpenAiCompatibleProvider::Groq)
+#[derive(Clone, Copy, Default)]
+enum Framing {
+    #[default]
+    Groq,
+    // Until the exact route and model are verified, only offline fixtures can select this.
+    #[cfg(test)]
+    DeepSeek,
 }
 
-fn invalid_json() -> ModelError {
-    ModelError::ProviderInvalidJson(provider())
+impl Framing {
+    fn provider(self) -> ModelProvider {
+        ModelProvider::OpenAiCompatible(match self {
+            Self::Groq => OpenAiCompatibleProvider::Groq,
+            #[cfg(test)]
+            Self::DeepSeek => OpenAiCompatibleProvider::DeepSeek,
+        })
+    }
+
+    fn invalid_json(self) -> ModelError {
+        ModelError::ProviderInvalidJson(self.provider())
+    }
+
+    fn invalid_call(self, message: &'static str) -> ModelError {
+        ModelError::ProviderInvalidToolCall(self.provider(), message)
+    }
+
+    fn terminal_choice_usage(self) -> bool {
+        !matches!(self, Self::Groq)
+    }
 }
 
-fn invalid_call(message: &'static str) -> ModelError {
-    ModelError::ProviderInvalidToolCall(provider(), message)
-}
-
-/// Stateful, fail-closed assembler for one Groq Chat Completions tool call.
-/// It returns a normal compatible response only after `[DONE]` and clean EOF.
+/// Stateful, fail-closed assembler for one Chat Completions tool call.
+/// The caller must confirm clean EOF before taking the assembled response.
 #[derive(Default)]
 pub(in crate::brain::providers) struct CompatibleStream {
+    framing: Framing,
     name: String,
     arguments: String,
     call_id: Option<String>,
@@ -35,39 +55,42 @@ pub(in crate::brain::providers) struct CompatibleStream {
 
 impl CompatibleStream {
     pub(in crate::brain::providers) fn push(&mut self, frame: SseFrame) -> Result<(), ModelError> {
+        let framing = self.framing;
         if frame.event.is_some() {
-            return Err(invalid_json());
+            return Err(framing.invalid_json());
         }
         if self.done && frame.data.is_empty() {
             return Ok(());
         }
         if frame.data == "[DONE]" {
             if self.done {
-                return Err(invalid_call("duplicate terminal marker"));
+                return Err(framing.invalid_call("duplicate terminal marker"));
             }
             if !self.finished || !self.saw_call {
-                return Err(invalid_call("stream ended before one finished tool call"));
+                return Err(framing.invalid_call("stream ended before one finished tool call"));
             }
             self.done = true;
             return Ok(());
         }
 
-        let response: Value = serde_json::from_str(&frame.data).map_err(|_| invalid_json())?;
-        let object = response.as_object().ok_or_else(invalid_json)?;
+        let response: Value =
+            serde_json::from_str(&frame.data).map_err(|_| framing.invalid_json())?;
+        let object = response.as_object().ok_or_else(|| framing.invalid_json())?;
         if object.contains_key("error") {
-            return Err(invalid_json());
+            return Err(framing.invalid_json());
         }
-        let chunk_has_groq_usage = self.consume_groq_metadata(object)?;
+        let chunk_has_groq_usage =
+            !framing.terminal_choice_usage() && self.consume_groq_metadata(object)?;
         if self.done {
-            return Err(invalid_call("data arrived after the terminal marker"));
+            return Err(framing.invalid_call("data arrived after the terminal marker"));
         }
         let choices = object
             .get("choices")
             .and_then(Value::as_array)
-            .ok_or_else(|| invalid_call("missing streamed chat choices"))?;
+            .ok_or_else(|| framing.invalid_call("missing streamed chat choices"))?;
         if choices.is_empty() {
-            if !self.finished || self.saw_usage_only_chunk {
-                return Err(invalid_call("unexpected usage-only stream chunk"));
+            if framing.terminal_choice_usage() || !self.finished || self.saw_usage_only_chunk {
+                return Err(framing.invalid_call("unexpected usage-only stream chunk"));
             }
             let mut chunk_has_usage = chunk_has_groq_usage;
             if let Some(usage) = object.get("usage").filter(|usage| !usage.is_null()) {
@@ -75,54 +98,64 @@ impl CompatibleStream {
                 chunk_has_usage = true;
             }
             if !chunk_has_usage {
-                return Err(invalid_call("usage-only chunk has no usage data"));
+                return Err(framing.invalid_call("usage-only chunk has no usage data"));
             }
             self.saw_usage_only_chunk = true;
             return Ok(());
         }
         if self.finished || choices.len() != 1 {
-            return Err(invalid_call(
-                "expected one choice and no choices after tool completion",
-            ));
+            return Err(
+                framing.invalid_call("expected one choice and no choices after tool completion")
+            );
         }
-        if object.get("usage").is_some_and(|usage| !usage.is_null()) {
-            return Err(invalid_call("usage must arrive in a usage-only chunk"));
+        let standard_usage = object.get("usage").filter(|usage| !usage.is_null());
+        if !framing.terminal_choice_usage() && standard_usage.is_some() {
+            return Err(framing.invalid_call("usage must arrive in a usage-only chunk"));
         }
 
         let choice = choices[0]
             .as_object()
-            .ok_or_else(|| invalid_call("invalid streamed choice"))?;
+            .ok_or_else(|| framing.invalid_call("invalid streamed choice"))?;
         if choice.get("index").and_then(Value::as_u64) != Some(0) {
-            return Err(invalid_call("unexpected streamed choice index"));
+            return Err(framing.invalid_call("unexpected streamed choice index"));
         }
         let delta = choice
             .get("delta")
             .and_then(Value::as_object)
-            .ok_or_else(|| invalid_call("missing streamed choice delta"))?;
+            .ok_or_else(|| framing.invalid_call("missing streamed choice delta"))?;
         if delta
             .get("role")
             .filter(|role| !role.is_null())
             .is_some_and(|role| role.as_str() != Some("assistant"))
         {
-            return Err(invalid_call("tool call delta has a non-assistant role"));
+            return Err(framing.invalid_call("tool call delta has a non-assistant role"));
         }
         if let Some(calls) = delta.get("tool_calls").filter(|calls| !calls.is_null()) {
             let calls = calls
                 .as_array()
-                .ok_or_else(|| invalid_call("invalid streamed tool calls"))?;
+                .ok_or_else(|| framing.invalid_call("invalid streamed tool calls"))?;
             if calls.len() != 1 {
-                return Err(invalid_call("expected exactly one streamed tool call"));
+                return Err(framing.invalid_call("expected exactly one streamed tool call"));
             }
             self.push_call_delta(&calls[0])?;
         }
 
-        if let Some(reason) = choice.get("finish_reason") {
-            if !reason.is_null() {
-                if reason.as_str() != Some("tool_calls") || self.finished || !self.saw_call {
-                    return Err(invalid_call("stream did not finish with one tool call"));
-                }
-                self.finished = true;
+        let reason = choice
+            .get("finish_reason")
+            .filter(|reason| !reason.is_null());
+        if let Some(reason) = reason {
+            if reason.as_str() != Some("tool_calls") || self.finished || !self.saw_call {
+                return Err(framing.invalid_call("stream did not finish with one tool call"));
             }
+            if framing.terminal_choice_usage() {
+                let usage = standard_usage.ok_or_else(|| {
+                    framing.invalid_call("terminal DeepSeek choice has no usage data")
+                })?;
+                self.record_usage(usage)?;
+            }
+            self.finished = true;
+        } else if framing.terminal_choice_usage() && standard_usage.is_some() {
+            return Err(framing.invalid_call("DeepSeek usage arrived before the terminal choice"));
         }
         Ok(())
     }
@@ -131,12 +164,13 @@ impl CompatibleStream {
         &mut self,
         chunk: &serde_json::Map<String, Value>,
     ) -> Result<bool, ModelError> {
+        let framing = self.framing;
         let Some(metadata) = chunk.get("x_groq").filter(|value| !value.is_null()) else {
             return Ok(false);
         };
-        let metadata = metadata.as_object().ok_or_else(invalid_json)?;
+        let metadata = metadata.as_object().ok_or_else(|| framing.invalid_json())?;
         if metadata.get("error").is_some_and(|error| !error.is_null()) {
-            return Err(invalid_json());
+            return Err(framing.invalid_json());
         }
         let Some(usage) = metadata.get("usage").filter(|value| !value.is_null()) else {
             return Ok(false);
@@ -146,28 +180,28 @@ impl CompatibleStream {
     }
 
     fn record_usage(&mut self, usage: &Value) -> Result<(), ModelError> {
+        let framing = self.framing;
         if !usage.is_object() {
-            return Err(invalid_json());
+            return Err(framing.invalid_json());
         }
         if self
             .usage
             .as_ref()
             .is_some_and(|previous| previous != usage)
         {
-            return Err(invalid_call("conflicting streamed usage metadata"));
+            return Err(framing.invalid_call("conflicting streamed usage metadata"));
         }
         self.usage = Some(usage.clone());
         Ok(())
     }
 
     pub(in crate::brain::providers) fn finish(self) -> Result<Vec<u8>, ModelError> {
+        let framing = self.framing;
         if !self.done || !self.finished || !self.saw_call || !self.saw_function_type {
-            return Err(invalid_call(
-                "missing complete tool call or terminal marker",
-            ));
+            return Err(framing.invalid_call("missing complete tool call or terminal marker"));
         }
         if self.name.is_empty() {
-            return Err(invalid_call("streamed tool call has no function name"));
+            return Err(framing.invalid_call("streamed tool call has no function name"));
         }
         let mut response = json!({
             "choices": [{
@@ -191,33 +225,35 @@ impl CompatibleStream {
         if let Some(usage) = self.usage {
             response["usage"] = usage;
         }
-        serde_json::to_vec(&response).map_err(|_| invalid_json())
+        serde_json::to_vec(&response).map_err(|_| framing.invalid_json())
     }
 
     fn push_call_delta(&mut self, value: &Value) -> Result<(), ModelError> {
+        let framing = self.framing;
         let call = value
             .as_object()
-            .ok_or_else(|| invalid_call("invalid streamed tool call"))?;
+            .ok_or_else(|| framing.invalid_call("invalid streamed tool call"))?;
         if call.get("index").and_then(Value::as_u64) != Some(0) {
-            return Err(invalid_call("unexpected streamed tool call index"));
+            return Err(framing.invalid_call("unexpected streamed tool call index"));
         }
         if let Some(id) = call.get("id").filter(|id| !id.is_null()) {
             let id = id
                 .as_str()
-                .ok_or_else(|| invalid_call("invalid streamed tool call ID"))?;
-            ToolCallId::parse(id).map_err(|_| invalid_call("invalid streamed tool call ID"))?;
+                .ok_or_else(|| framing.invalid_call("invalid streamed tool call ID"))?;
+            ToolCallId::parse(id)
+                .map_err(|_| framing.invalid_call("invalid streamed tool call ID"))?;
             if self
                 .call_id
                 .as_deref()
                 .is_some_and(|previous| previous != id)
             {
-                return Err(invalid_call("conflicting streamed tool call IDs"));
+                return Err(framing.invalid_call("conflicting streamed tool call IDs"));
             }
             self.call_id = Some(id.to_owned());
         }
         if let Some(call_type) = call.get("type").filter(|call_type| !call_type.is_null()) {
             if call_type.as_str() != Some("function") {
-                return Err(invalid_call("unsupported streamed tool call type"));
+                return Err(framing.invalid_call("unsupported streamed tool call type"));
             }
             self.saw_function_type = true;
         }
@@ -225,11 +261,11 @@ impl CompatibleStream {
         if let Some(function) = call.get("function").filter(|function| !function.is_null()) {
             let function = function
                 .as_object()
-                .ok_or_else(|| invalid_call("invalid streamed function details"))?;
+                .ok_or_else(|| framing.invalid_call("invalid streamed function details"))?;
             if let Some(name) = function.get("name").filter(|name| !name.is_null()) {
                 let name = name
                     .as_str()
-                    .ok_or_else(|| invalid_call("invalid streamed function name"))?;
+                    .ok_or_else(|| framing.invalid_call("invalid streamed function name"))?;
                 self.name.push_str(name);
             }
             if let Some(arguments) = function
@@ -238,11 +274,11 @@ impl CompatibleStream {
             {
                 let arguments = arguments
                     .as_str()
-                    .ok_or_else(|| invalid_call("invalid streamed function arguments"))?;
+                    .ok_or_else(|| framing.invalid_call("invalid streamed function arguments"))?;
                 if self.arguments.len().saturating_add(arguments.len())
                     > MAX_STREAMED_TOOL_ARGUMENT_BYTES
                 {
-                    return Err(ModelError::ProviderResponseTooLarge(provider()));
+                    return Err(ModelError::ProviderResponseTooLarge(framing.provider()));
                 }
                 self.arguments.push_str(arguments);
             }
@@ -254,7 +290,7 @@ impl CompatibleStream {
 
 #[cfg(test)]
 mod tests {
-    use super::CompatibleStream;
+    use super::{CompatibleStream, Framing};
     use crate::brain::limits::MAX_STREAMED_TOOL_ARGUMENT_BYTES;
     use crate::contracts::goal_turn::DecisionFailureCode;
     use crate::contracts::sse::SseFrame;
@@ -677,6 +713,110 @@ mod tests {
             .push(frame(terminal))
             .expect_err("Groq assembler rejects top-level usage on the terminal choice");
         assert_eq!(failure_code(error), DecisionFailureCode::InvalidModelOutput);
+    }
+
+    fn deepseek_terminal(usage: Value) -> Value {
+        let mut terminal = finish_delta();
+        terminal["usage"] = usage;
+        terminal
+    }
+
+    fn deepseek_stream() -> CompatibleStream {
+        CompatibleStream {
+            framing: Framing::DeepSeek,
+            ..CompatibleStream::default()
+        }
+    }
+
+    #[test]
+    fn offline_deepseek_framing_preserves_terminal_usage_and_validates_the_call() {
+        use crate::agent_loop::WorkspaceAction;
+        use crate::brain::parse_compatible_chat_response_with_metadata;
+        use crate::brain::AdvertisedToolNames;
+
+        let mut stream = deepseek_stream();
+        stream
+            .push(frame(call_delta(
+                Some("call_example"),
+                json!("{\"result\":"),
+            )))
+            .unwrap();
+        stream
+            .push(frame(json!({
+                "choices": [{"index": 0, "delta": {
+                    "reasoning_content": "not part of the normalized response",
+                    "tool_calls": [{"index": 0, "function": {"arguments": "\"done\"}"}}]
+                }, "finish_reason": null}],
+                "usage": null
+            })))
+            .unwrap();
+        let usage = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
+        stream
+            .push(frame(deepseek_terminal(usage.clone())))
+            .unwrap();
+        stream
+            .push(SseFrame {
+                event: None,
+                data: "[DONE]".to_owned(),
+            })
+            .unwrap();
+        let response = stream.finish().unwrap();
+        let normalized: Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(normalized["usage"], usage);
+        assert_eq!(
+            normalized["choices"][0]["message"]["tool_calls"][0]["id"],
+            "call_example"
+        );
+        assert!(!String::from_utf8_lossy(&response).contains("not part of the normalized response"));
+        let selection = parse_compatible_chat_response_with_metadata(
+            &response,
+            Framing::DeepSeek.provider(),
+            &AdvertisedToolNames::all_builtins(),
+        )
+        .unwrap();
+        assert_eq!(
+            selection.action,
+            WorkspaceAction::Complete {
+                result: "done".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn offline_deepseek_framing_rejects_early_missing_or_invalid_terminal_usage() {
+        let mut early = call_delta(None, json!("{}"));
+        early["usage"] = json!({"total_tokens": 5});
+        let mut interrupted = deepseek_terminal(json!({"total_tokens": 5}));
+        interrupted["choices"][0]["finish_reason"] = json!("length");
+        for invalid in [
+            early,
+            deepseek_terminal(Value::Null),
+            deepseek_terminal(json!("bad usage")),
+            json!({"choices": [], "usage": {"total_tokens": 5}}),
+            interrupted,
+        ] {
+            let mut stream = deepseek_stream();
+            stream.push(frame(call_delta(None, json!("{}")))).unwrap();
+            let err = stream
+                .push(frame(invalid))
+                .expect_err("invalid DeepSeek frame");
+            assert!(matches!(
+                err,
+                crate::brain::ModelError::ProviderInvalidToolCall(provider, _)
+                | crate::brain::ModelError::ProviderInvalidJson(provider)
+                if provider == Framing::DeepSeek.provider()
+            ));
+            assert!(stream.finish().is_err());
+        }
+
+        let mut truncated = deepseek_stream();
+        truncated
+            .push(frame(call_delta(None, json!("{}"))))
+            .unwrap();
+        truncated
+            .push(frame(deepseek_terminal(json!({"total_tokens": 5}))))
+            .unwrap();
+        assert!(truncated.finish().is_err(), "[DONE] is still required");
     }
 
     #[test]
