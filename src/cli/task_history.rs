@@ -5,7 +5,7 @@ use super::help::usage_error;
 use crate::streaming::{
     emit_task_history_page, history_cursor_at_validated_positions, project_task_activity_event,
     project_task_lifecycle_event, read_checkpoint_history_page, EventSink, StreamEmitter,
-    StreamEnvelope, StreamEvent, TaskHistoryReadError, MAX_HISTORY_PAGE_PER_LOG,
+    StreamEnvelope, StreamEvent, TaskHistoryCursor, TaskHistoryReadError, MAX_HISTORY_PAGE_PER_LOG,
 };
 use crate::task_lifecycle::{TaskHistoryTransition, TaskSession, TurnActivitySummary};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -326,7 +326,7 @@ pub(super) fn live_cursor_from_saved_prefix(
     value: &str,
     session: &TaskSession,
     expected_task: Uuid,
-    saved_positions: (u64, u64),
+    saved_cursor: TaskHistoryCursor,
 ) -> Result<crate::streaming::TaskHistoryCursor, &'static str> {
     const ERROR: &str = "history cursor is invalid or expired for this saved checkpoint; retry without --task-history-after to rebuild";
     let Some(DecodedCursor::HistoryPrefixV2 {
@@ -339,18 +339,20 @@ pub(super) fn live_cursor_from_saved_prefix(
     else {
         return Err(ERROR);
     };
-    let positions = (lifecycle_position, activity_position);
     // Never acknowledge records from the fresh turn created during resume.
     if session.id() != session_id
         || expected_task != task_id
-        || positions.0 > saved_positions.0
-        || positions.1 > saved_positions.1
-        || history_prefix_digest(session, task_id, positions) != Some(prefix_digest)
+        || lifecycle_position > saved_cursor.lifecycle_position()
+        || activity_position > saved_cursor.activity_position()
+        || history_prefix_digest(session, task_id, (lifecycle_position, activity_position))
+            != Some(prefix_digest)
     {
         return Err(ERROR);
     }
     Ok(history_cursor_at_validated_positions(
-        session, task_id, positions,
+        session,
+        task_id,
+        (lifecycle_position, activity_position),
     ))
 }
 

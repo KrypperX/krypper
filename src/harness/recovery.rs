@@ -1,3 +1,4 @@
+use crate::streaming::{history_cursor_at_validated_positions, TaskHistoryCursor};
 use crate::task_lifecycle::{TaskSession, TaskSessionCheckpointError, TaskState, TurnState};
 use std::fmt;
 use std::io;
@@ -11,7 +12,7 @@ pub(crate) struct PreparedResume {
     pub(crate) task_id: Uuid,
     pub(crate) turn_id: Uuid,
     pub(crate) goal: String,
-    pub(crate) saved_history_positions: (u64, u64),
+    pub(crate) saved_history_cursor: TaskHistoryCursor,
 }
 
 /// A checkpoint could not be prepared for the next task turn.
@@ -100,6 +101,8 @@ pub(crate) fn prepare_resumed_session(
             ),
         )
     };
+    let saved_history_cursor =
+        history_cursor_at_validated_positions(&session, task_id, saved_history_positions);
 
     let turn_id = {
         let task = session.get_task_mut(task_id).ok_or_else(|| {
@@ -122,7 +125,7 @@ pub(crate) fn prepare_resumed_session(
         task_id,
         turn_id,
         goal,
-        saved_history_positions,
+        saved_history_cursor,
     })
 }
 

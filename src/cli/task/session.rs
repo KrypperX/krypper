@@ -59,7 +59,7 @@ pub(super) fn prepare_task_session(
                     value,
                     &prepared.session,
                     prepared.task_id,
-                    prepared.saved_history_positions,
+                    prepared.saved_history_cursor,
                 )
             })
             .transpose()
