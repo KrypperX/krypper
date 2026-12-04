@@ -597,3 +597,107 @@ fn live_reconnect_preserves_the_other_log_position_on_activity_failure() {
     assert_eq!(next.acknowledged.lifecycle_position(), 2);
     assert_eq!(next.acknowledged.activity_position(), 1);
 }
+
+#[test]
+fn headless_clients_reconcile_lost_history_acknowledgement_without_replaying_effects() {
+    use crate::streaming::prepare_live_task_history_page;
+    use std::collections::BTreeMap;
+
+    struct LoseActivityAck(Vec<StreamEnvelope>);
+
+    impl EventSink for LoseActivityAck {
+        type Error = &'static str;
+
+        fn send(&mut self, envelope: &StreamEnvelope) -> Result<(), Self::Error> {
+            self.0.push(envelope.clone());
+            if matches!(envelope.event, StreamEvent::TaskActivityRecorded { .. }) {
+                return Err("activity received but not acknowledged");
+            }
+            Ok(())
+        }
+    }
+
+    fn history_key(envelope: &StreamEnvelope) -> (&str, bool, u64) {
+        match &envelope.event {
+            StreamEvent::TaskLifecycleChanged {
+                task_id,
+                history_position,
+                ..
+            } => (task_id, false, *history_position),
+            StreamEvent::TaskActivityRecorded {
+                task_id,
+                activity_position,
+                ..
+            } => (task_id, true, *activity_position),
+            other => panic!("unexpected history record: {other:?}"),
+        }
+    }
+
+    let (workspace, session, task_id, _) = session_with_correlated_history_records();
+    let before = session.export_checkpoint().unwrap();
+    let mut first = StreamEmitter::new(LoseActivityAck(Vec::new()));
+    let interrupted = prepare_live_task_history_page(&session, task_id, None, 1)
+        .unwrap()
+        .deliver(&mut first)
+        .unwrap_err();
+    assert_eq!(
+        interrupted.cause,
+        EmitError::Sink("activity received but not acknowledged")
+    );
+    assert_eq!(interrupted.acknowledged.lifecycle_position(), 1);
+    assert_eq!(interrupted.acknowledged.activity_position(), 0);
+    let initial = first.into_inner().0;
+    assert_eq!(initial.len(), 2);
+    assert_ne!(history_key(&initial[0]), history_key(&initial[1]));
+
+    let mut clean = StreamEmitter::new(RecordingSink::default());
+    let expected = prepare_live_task_history_page(&session, task_id, None, 128)
+        .unwrap()
+        .deliver(&mut clean)
+        .unwrap();
+    assert!(!expected.has_more);
+
+    let mut reconnect = StreamEmitter::new(RecordingSink::default());
+    let mut cursor = interrupted.acknowledged;
+    for _ in 0..2 {
+        let progress = prepare_live_task_history_page(&session, task_id, Some(cursor), 1)
+            .unwrap()
+            .deliver(&mut reconnect)
+            .unwrap();
+        assert!(progress.has_more);
+        cursor = progress.acknowledged;
+    }
+    let final_page = prepare_live_task_history_page(&session, task_id, Some(cursor), 128)
+        .unwrap()
+        .deliver(&mut reconnect)
+        .unwrap();
+    assert_eq!(final_page, expected);
+    let resumed = reconnect.into_inner().0;
+
+    // Transport sequences restart. Only the unacknowledged activity should repeat.
+    assert_eq!(resumed[0].sequence, initial[0].sequence);
+    assert_ne!(resumed[0].event, initial[0].event);
+    assert_eq!(resumed[1].event, initial[1].event);
+    let mut combined = BTreeMap::new();
+    let mut repeats = 0;
+    for envelope in initial.iter().chain(&resumed) {
+        if let Some(previous) = combined.insert(history_key(envelope), &envelope.event) {
+            assert_eq!(previous, &envelope.event);
+            repeats += 1;
+        }
+    }
+    let clean = clean.into_inner().0;
+    let clean_view = clean
+        .iter()
+        .map(|record| (history_key(record), &record.event))
+        .collect();
+    assert_eq!(repeats, 1);
+    assert_eq!(combined, clean_view);
+    let json = serde_json::to_string(&resumed).unwrap();
+    assert!(!json.contains("PRIVATE_"));
+    assert_eq!(session.export_checkpoint().unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("PRIVATE_PATH_SENTINEL.txt")).unwrap(),
+        "PRIVATE_ARGUMENT_SENTINEL"
+    );
+}
