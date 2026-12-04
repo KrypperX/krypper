@@ -5,21 +5,17 @@ use super::events::{StreamEvent, TaskLifecycleTransition};
 use super::replay::TaskHistoryPage;
 use crate::task_lifecycle::{TaskActivityEvent, TaskHistoryEvent, TaskHistoryTransition};
 
-/// Read-only projection of the authoritative TaskSession snapshot.
+/// Read-only projection of authoritative task positions in creation order.
 ///
 /// Lifecycle and activity positions are independent. This function does not
-/// synthesize a total ordering or copy any workspace or model payloads.
+/// synthesize a total ordering, copy payloads, or build per-turn snapshots.
 pub fn snapshot_positions(session: &crate::task_lifecycle::TaskSession) -> Vec<ActivityPosition> {
     session
-        .snapshot()
-        .tasks()
+        .list_tasks()
         .iter()
         .map(|task| {
-            ActivityPosition::new(
-                task.id().to_string(),
-                task.lifecycle_sequence_high_water(),
-                task.activity_sequence_high_water(),
-            )
+            let (lifecycle, activity) = task.history_high_water_marks();
+            ActivityPosition::new(task.id().to_string(), lifecycle, activity)
         })
         .collect()
 }
@@ -27,7 +23,7 @@ pub fn snapshot_positions(session: &crate::task_lifecycle::TaskSession) -> Vec<A
 /// Projects existing metadata-only task positions into versioned stream events.
 ///
 /// # Invariants
-/// - Only reads the authoritative TaskSession snapshot.
+/// - Only reads authoritative positions from the TaskSession.
 /// - Lifecycle and activity high-water marks are independent.
 /// - Does not emit goals, prompts, tool arguments, paths, or secrets.
 /// - Sink failure stops projection without changing task or checkpoint state.

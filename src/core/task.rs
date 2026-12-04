@@ -934,6 +934,16 @@ impl Task {
         &self.activity_history
     }
 
+    /// Current (lifecycle, activity) positions; the two logs are independent.
+    pub(crate) fn history_high_water_marks(&self) -> (u64, u64) {
+        (
+            self.history.last().map_or(0, TaskHistoryEvent::sequence),
+            self.activity_history
+                .last()
+                .map_or(0, TaskActivityEvent::sequence),
+        )
+    }
+
     fn record_transition(&mut self, next: TaskState) {
         let previous_state = self.state;
         self.events.push(TaskEvent {

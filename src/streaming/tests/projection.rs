@@ -360,11 +360,27 @@ fn partial_task_history_projection_keeps_authoritative_state_and_page_cursor_unc
 
 #[test]
 fn activity_projection_reuses_snapshot_positions_without_mutating_session() {
-    let mut session = crate::task_lifecycle::TaskSession::new();
-    session.create_task("private goal never emitted");
-    session.create_task("another private goal");
+    let (mut session, first, _) = session_with_history_records();
+    let second = session.create_task("PRIVATE_SECOND_GOAL").id();
     let before = session.snapshot();
     let positions = snapshot_positions(&session);
+    assert_eq!(
+        positions,
+        [
+            ActivityPosition::new(first.to_string(), 4, 2),
+            ActivityPosition::new(second.to_string(), 0, 0),
+        ]
+    );
+    for (task, position) in before.tasks().iter().zip(&positions) {
+        assert_eq!(
+            position.lifecycle_position,
+            task.lifecycle_sequence_high_water()
+        );
+        assert_eq!(
+            position.activity_position,
+            task.activity_sequence_high_water()
+        );
+    }
     let mut emitter = StreamEmitter::new(RecordingSink::default());
     emit_activity_positions(&session, &mut emitter).unwrap();
     let events = emitter.into_inner().0;
@@ -381,7 +397,7 @@ fn activity_projection_reuses_snapshot_positions_without_mutating_session() {
             }
         );
         let serialized = serde_json::to_string(event).unwrap();
-        assert!(!serialized.contains("private goal"));
+        assert!(!serialized.contains("PRIVATE_"));
     }
     assert_eq!(session.snapshot(), before);
 }
