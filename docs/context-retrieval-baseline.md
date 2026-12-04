@@ -67,10 +67,12 @@ only when the selected provider returns them.
 - Repository lines containing one of five known instruction-like markers are replaced with a
   neutralized placeholder and counted. Empty results are rendered explicitly as “no bounded matches
   were available”; the prompt does not invent replacement content.
-- If adding a snippet would push the encoded snippets array above 4 KiB, the collector removes that
-  snippet and sets `truncated`. Reaching the separate four-snippet count limit stops collection but
-  does **not** set `truncated`; callers must not interpret that flag as a complete account of all
-  omitted matches. More than 10,000 search result locations is an error, not a truncated result.
+- At the pinned baseline, exceeding the 4 KiB encoded-snippet budget removed the last candidate and
+  set `truncated`, while reaching the four-snippet cap did not set it. The collector now also sets
+  it when the snippet cap leaves an unexamined file hit or an unrun selected query. Filling exactly
+  four slots does not set the flag when no such work remains. The flag is not a count of valid
+  omitted matches or a statement that the entire repository was covered. More than 10,000 search
+  result locations is still an error, not a truncated result.
 - The module map independently reports stale, oversized and truncated sources. It parses only
   bounded Rust module declarations and remains opt-in; its path-candidate output does not show that
   a model will select the right file.
