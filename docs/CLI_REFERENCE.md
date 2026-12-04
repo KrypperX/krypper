@@ -290,13 +290,6 @@ Anthropic thinking and signature deltas, prompts, and tool results are not
 included. Unsupported providers, verified mode, and automatic fallback are
 rejected before a provider request.
 
-To avoid re-emitting an acknowledged saved prefix on `task --resume`, pass
-`--task-history-after CURSOR` with `--json --task-history-events`. Use a version 2
-`next_cursor` from `task-history`. Positions must be within the saved checkpoint
-and the acknowledged prefixes must still match. Invalid, expired, or legacy v1
-cursors are rejected before any resumed action runs. Omit the flag to rebuild.
-This cursor selects event output; it does not grant task or tool permissions.
-
 ### Read and replay saved task history (read-only)
 
 Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]
