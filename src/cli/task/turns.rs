@@ -1019,6 +1019,7 @@ mod text_stream_tests {
                     activity_jsonl: false,
                     stream_events_jsonl: true,
                     task_history_events: false,
+                    history_start: None,
                     stream_text_jsonl,
                     task_outcome_events: false,
                     model_usage_jsonl: false,

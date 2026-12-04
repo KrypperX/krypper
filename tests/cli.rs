@@ -4593,6 +4593,30 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
     };
     let expected_lifecycle = positions("history_position");
     let expected_activity = positions("activity_position");
+    let checkpoint_bytes = fs::read(&checkpoint).unwrap();
+    let checkpoint_digest = ring::digest::digest(&ring::digest::SHA256, &checkpoint_bytes);
+    let mut legacy_cursor_bytes = Vec::with_capacity(49);
+    legacy_cursor_bytes.push(1);
+    legacy_cursor_bytes.extend_from_slice(checkpoint_digest.as_ref());
+    legacy_cursor_bytes.extend_from_slice(&expected_lifecycle.to_be_bytes());
+    legacy_cursor_bytes.extend_from_slice(&expected_activity.to_be_bytes());
+    let legacy_cursor = URL_SAFE_NO_PAD.encode(legacy_cursor_bytes);
+    let legacy_page = run(
+        Some(&workspace),
+        &[
+            "task-history",
+            path,
+            "--format",
+            "events",
+            "--after",
+            &legacy_cursor,
+        ],
+    );
+    assert!(legacy_page.status.success(), "{}", stderr(&legacy_page));
+    let legacy_page: serde_json::Value = serde_json::from_slice(&legacy_page.stdout).unwrap();
+    assert!(legacy_page["events"].as_array().unwrap().is_empty());
+    assert_eq!(legacy_page["has_more"], false);
+
     let args = [
         "task",
         "--json",
@@ -4604,10 +4628,21 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
         "3",
         "--task-history-after",
     ];
+    let mut invalid_cursors = vec![legacy_cursor];
     for index in [17, 80] {
         let mut invalid = URL_SAFE_NO_PAD.decode(cursor).unwrap();
         invalid[index] ^= 1;
-        let invalid = URL_SAFE_NO_PAD.encode(invalid);
+        invalid_cursors.push(URL_SAFE_NO_PAD.encode(invalid));
+    }
+    let mut ahead_of_checkpoint = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+    ahead_of_checkpoint[33..41]
+        .copy_from_slice(&expected_lifecycle.saturating_add(1).to_be_bytes());
+    invalid_cursors.push(URL_SAFE_NO_PAD.encode(ahead_of_checkpoint));
+    let mut activity_ahead_of_checkpoint = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+    activity_ahead_of_checkpoint[41..49]
+        .copy_from_slice(&expected_activity.saturating_add(1).to_be_bytes());
+    invalid_cursors.push(URL_SAFE_NO_PAD.encode(activity_ahead_of_checkpoint));
+    for invalid in invalid_cursors {
         let denied = run_with_input_allowing_early_close(
             &workspace,
             &[args.as_slice(), &[&invalid]].concat(),
@@ -4618,6 +4653,41 @@ fn task_history_resume_starts_after_a_verified_saved_prefix() {
         assert!(denied.stdout.is_empty());
         assert!(!workspace.join("denied.txt").exists());
     }
+
+    let mut changed_checkpoint: serde_json::Value =
+        serde_json::from_slice(&checkpoint_bytes).unwrap();
+    let stale_summary = serde_json::json!({"kind": "file_read", "bytes_read": 1});
+    changed_checkpoint["tasks"][0]["activity_history"][0]["summary"] = stale_summary.clone();
+    changed_checkpoint["tasks"][0]["turns"][0]["activity_history"][0] = stale_summary;
+    let changed_checkpoint_path = temporary.path().join("changed.json");
+    fs::write(
+        &changed_checkpoint_path,
+        serde_json::to_vec(&changed_checkpoint).unwrap(),
+    )
+    .unwrap();
+    let changed_path = changed_checkpoint_path.to_str().unwrap();
+    let mut changed_args = args;
+    changed_args[5] = changed_path;
+    let stale = run_with_input_allowing_early_close(
+        &workspace,
+        &[changed_args.as_slice(), &[cursor]].concat(),
+        b"create stale.txt unexpected\ncomplete done\n",
+    );
+    assert!(!stale.status.success());
+    assert!(stderr(&stale).contains("invalid or expired"));
+    assert!(stale.stdout.is_empty());
+    assert!(!workspace.join("stale.txt").exists());
+
+    let changed_checkpoint = run(
+        Some(&workspace),
+        &["task-history", changed_path, "--format", "snapshot"],
+    );
+    assert!(
+        changed_checkpoint.status.success(),
+        "{}",
+        stderr(&changed_checkpoint)
+    );
+
     fs::write(workspace.join("first.txt"), "unchanged on resume").unwrap();
     let resumed = run_with_input(
         &workspace,
