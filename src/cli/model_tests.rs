@@ -921,6 +921,86 @@ fn caller_directed_cli_reports_the_final_turn_state_after_multiple_turns() {
 }
 
 #[test]
+fn model_cli_reports_a_provider_refusal_after_a_committed_action() {
+    let first = json!({
+        "done": true,
+        "done_reason": "stop",
+        "message": {
+            "role": "assistant",
+            "tool_calls": [{"function": {
+                "name": "create_file",
+                "arguments": {"path": "accepted.txt", "contents": "accepted"}
+            }}]
+        }
+    });
+    let refused = json!({
+        "done": true,
+        "done_reason": "stop",
+        "error": "synthetic-provider-refusal-detail",
+        "message": {
+            "role": "assistant",
+            "tool_calls": [{"function": {
+                "name": "create_file",
+                "arguments": {"path": "refused.txt", "contents": "not accepted"}
+            }}]
+        }
+    });
+    let (endpoint, server) = mock_server(
+        [first, refused]
+            .into_iter()
+            .map(|record| MockResponse {
+                status: 200,
+                body: format!("{record}\n"),
+            })
+            .collect(),
+    );
+    let workspace = TempDir::new();
+    let mut args = task_args("4");
+    args.extend(
+        [
+            "--provider",
+            "ollama",
+            "--json",
+            "--task-outcome-events",
+            "--workspace",
+        ]
+        .map(OsString::from),
+    );
+    args.push(workspace.path().as_os_str().to_owned());
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+    let code = run_task_with_endpoint(
+        &args,
+        &mut Cursor::new(b""),
+        &mut output,
+        &mut error,
+        endpoint,
+    )
+    .expect("report the refused model action through the CLI");
+    let output = String::from_utf8(output).expect("UTF-8 task output");
+    let error = String::from_utf8(error).expect("UTF-8 diagnostics");
+    let outcomes: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("valid JSONL event"))
+        .filter(|event| event["type"] == "task_outcome")
+        .collect();
+
+    assert_eq!(code, 1, "{error}");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0]["outcome"], "failed");
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("accepted.txt")).expect("read accepted action"),
+        "accepted"
+    );
+    assert!(!workspace.path().join("refused.txt").exists());
+    assert!(error.contains("model decision 2/4"));
+    assert!(!error.contains("model decision 3/4"));
+    assert!(!output.contains("synthetic-provider-refusal-detail"));
+    assert!(!error.contains("synthetic-provider-refusal-detail"));
+    assert_eq!(server.join().expect("join local Ollama mock").len(), 2);
+}
+
+#[test]
 fn explicit_ollama_provider_keeps_the_local_model_path() {
     let (endpoint, server) = mock_server(vec![MockResponse {
         status: 200,
