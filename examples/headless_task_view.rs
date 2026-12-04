@@ -18,8 +18,7 @@ fn run_example(output: &mut impl Write) -> Result<(), Box<dyn Error>> {
         FRONTEND_PROTOCOL_VERSION,
         &[TASK_SNAPSHOT_CAPABILITY, TASK_HISTORY_CAPABILITY],
         &[],
-    )
-    .map_err(|err| io::Error::other(format!("frontend negotiation failed: {err:?}")))?;
+    )?;
 
     // Host side: the sample owns this in-memory task. A real host must grant
     // read access independently of the frontend's negotiated capabilities.
@@ -28,18 +27,16 @@ fn run_example(output: &mut impl Write) -> Result<(), Box<dyn Error>> {
     task.transition(TaskState::Running)?;
     let task_id = task.id();
 
-    let before = client
-        .task_snapshot(&original, task_id)
-        .map_err(|err| io::Error::other(format!("initial snapshot failed: {err:?}")))?;
+    let before = client.task_snapshot(&original, task_id)?;
     let mut restored = TaskSession::restore_checkpoint(&original.export_checkpoint()?)?;
 
     // Observer side: start a new current-state view only for a typed expired
     // cursor. Other errors are not a reason to discard the existing view.
     let fresh =
         match client.prepare_task_history(&restored, task_id, Some(before.history_baseline), 1) {
-            Err(FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)) => client
-                .task_snapshot(&restored, task_id)
-                .map_err(|err| io::Error::other(format!("replacement snapshot failed: {err:?}")))?,
+            Err(FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)) => {
+                client.task_snapshot(&restored, task_id)?
+            }
             Err(err) => {
                 return Err(io::Error::other(format!("history read failed: {err:?}")).into())
             }
@@ -72,9 +69,7 @@ fn run_example(output: &mut impl Write) -> Result<(), Box<dyn Error>> {
     let mut after = fresh.history_baseline;
     let mut emitter = StreamEmitter::new(JsonlSink::new(output));
     loop {
-        let page = client
-            .prepare_task_history(&restored, task_id, Some(after), 1)
-            .map_err(|err| io::Error::other(format!("history read failed: {err:?}")))?;
+        let page = client.prepare_task_history(&restored, task_id, Some(after), 1)?;
         let progress = page
             .deliver(&mut emitter)
             .map_err(|err| io::Error::other(format!("history delivery failed: {:?}", err.cause)))?;
