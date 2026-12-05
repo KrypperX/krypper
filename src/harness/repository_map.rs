@@ -5,6 +5,7 @@ use super::context::{
 };
 use crate::task_lifecycle::{TaskSession, WorkspaceSearchLocation};
 use serde::Serialize;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
@@ -90,7 +91,7 @@ where
         Err(error) => return Err(error),
     };
 
-    let mut locations_by_path = BTreeMap::<PathBuf, Vec<usize>>::new();
+    let mut locations_by_path = BTreeMap::<PathBuf, (String, Vec<usize>)>::new();
     for location in locations {
         if location.path.is_absolute()
             || location.path.components().any(|component| {
@@ -108,10 +109,16 @@ where
             map.stale_skipped += 1;
             continue;
         }
-        locations_by_path
-            .entry(location.path)
-            .or_default()
-            .push(location.line);
+        match locations_by_path.entry(location.path) {
+            Entry::Vacant(entry) => {
+                let Some(display_path) = entry.key().to_str().map(str::to_owned) else {
+                    map.stale_skipped += 1;
+                    continue;
+                };
+                entry.insert((display_path, vec![location.line]));
+            }
+            Entry::Occupied(mut entry) => entry.get_mut().1.push(location.line),
+        }
     }
     if locations_by_path.len() > MAX_REPOSITORY_MAP_FILES {
         map.truncated = true;
@@ -119,7 +126,9 @@ where
 
     let mut source_bytes = 0_usize;
     let mut entries = Vec::new();
-    for (path, matched_lines) in locations_by_path.into_iter().take(MAX_REPOSITORY_MAP_FILES) {
+    for (path, (display_path, matched_lines)) in
+        locations_by_path.into_iter().take(MAX_REPOSITORY_MAP_FILES)
+    {
         map.files_examined += 1;
         let contents = match read(&path) {
             Ok(contents) => contents,
@@ -174,7 +183,7 @@ where
                 if current_matches.contains(&line_number) {
                     entries.push(RepositoryModuleEntry {
                         name: name.clone(),
-                        declared_in: path.to_string_lossy().into_owned(),
+                        declared_in: display_path.clone(),
                         line: line_number,
                         revision: revision.clone(),
                         conventional_path_candidates: if custom_path_attribute {
@@ -472,7 +481,7 @@ fn conventional_module_paths(declared_in: &Path, name: &str) -> Vec<String> {
         base.join(name).join("mod.rs"),
     ]
     .into_iter()
-    .map(|path| path.to_string_lossy().into_owned())
+    .filter_map(|path| path.into_os_string().into_string().ok())
     .collect()
 }
 
@@ -526,6 +535,43 @@ mod tests {
         assert!(!map.modules.iter().any(|entry| entry.name == "comment_only"));
         assert!(map.bytes <= MAX_REPOSITORY_MAP_CONTEXT_BYTES);
         assert!(!map.truncated);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn module_map_does_not_merge_a_native_path_with_a_distinct_utf8_path() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let native = PathBuf::from(OsString::from_vec(b"src/part-\xff.rs".to_vec()));
+        let valid = PathBuf::from("src/part-�.rs");
+        assert_eq!(native.to_string_lossy(), valid.to_str().unwrap());
+        let map = collect_repository_module_map_with_sources(
+            "Find parser",
+            |_| {
+                Ok(vec![
+                    WorkspaceSearchLocation {
+                        path: native.clone(),
+                        line: 1,
+                    },
+                    WorkspaceSearchLocation {
+                        path: valid.clone(),
+                        line: 1,
+                    },
+                ])
+            },
+            |path| {
+                assert_eq!(path, valid);
+                Ok("mod parser;\n".into())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(map.stale_skipped, 1);
+        assert_eq!(map.files_examined, 1);
+        assert_eq!(map.modules.len(), 1);
+        assert_eq!(map.modules[0].declared_in, valid.to_str().unwrap());
+        assert_eq!(map.modules[0].name, "parser");
     }
 
     #[test]
