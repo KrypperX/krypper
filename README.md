@@ -49,12 +49,12 @@ See the [CLI and runtime reference](docs/CLI_REFERENCE.md) for scope, prerequisi
 
 ### 1. Build from source
 
-Requires Rust and Cargo. The [contributing guide](CONTRIBUTING.md) describes the supported toolchain.
+Requires Rust and Cargo. The [contributing guide](CONTRIBUTING.md) describes the supported toolchain. Build from a source checkout; the Cargo package is not configured for registry publication. Use the same Git revision and the checked-in lockfile when repeating a build.
 
 ```sh
 git clone https://github.com/KrypperX/krypper.git
 cd krypper
-cargo build --release
+cargo build --release --locked
 ```
 
 The executable is `target/release/krypper`. To work in another directory, change to that workspace and invoke the executable using its absolute path, or add its directory to your PATH.
