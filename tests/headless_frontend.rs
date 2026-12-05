@@ -5,6 +5,7 @@ use krypper::frontend::{
 use krypper::harness::execution::{self, WorkspaceAction, WorkspaceObservation};
 use krypper::streaming::{
     EventSink, StreamEmitter, StreamEnvelope, StreamEvent, TaskHistoryReadError,
+    MAX_HISTORY_PAGE_PER_LOG,
 };
 use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
 use std::convert::Infallible;
@@ -484,6 +485,69 @@ fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
             .unwrap_err(),
         FrontendHistoryError::History(TaskHistoryReadError::TaskNotFound)
     );
+}
+
+#[test]
+fn invalid_history_page_limits_leave_the_start_cursor_reusable() {
+    let viewer = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let task_id = session.create_task("Synthetic page limit fixture").id();
+    let before = viewer.task_snapshot(&session, task_id).unwrap();
+
+    let task = session.get_task_mut(task_id).unwrap();
+    task.create_turn().unwrap();
+    task.create_turn().unwrap();
+    let after = viewer.task_snapshot(&session, task_id).unwrap();
+    let checkpoint = session.export_checkpoint().unwrap();
+
+    for invalid in [0, MAX_HISTORY_PAGE_PER_LOG + 1] {
+        assert_eq!(
+            viewer
+                .prepare_task_history(&session, task_id, Some(before.history_baseline), invalid)
+                .unwrap_err(),
+            FrontendHistoryError::History(TaskHistoryReadError::InvalidLimit)
+        );
+    }
+
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let first = viewer
+        .prepare_task_history(&session, task_id, Some(before.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(first.has_more);
+    assert_eq!(
+        first.acknowledged.lifecycle_position(),
+        before.history_baseline.lifecycle_position() + 1
+    );
+    let second = viewer
+        .prepare_task_history(
+            &session,
+            task_id,
+            Some(first.acknowledged),
+            MAX_HISTORY_PAGE_PER_LOG,
+        )
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(!second.has_more);
+    assert_eq!(second.acknowledged, after.history_baseline);
+    let records = sink.into_inner().0;
+    assert_eq!(records.len(), 2);
+    for (index, record) in records.iter().enumerate() {
+        assert!(matches!(
+            record.event,
+            StreamEvent::TaskLifecycleChanged { history_position, .. }
+                if history_position == before.history_baseline.lifecycle_position()
+                    + 1 + index as u64
+        ));
+    }
+    assert_eq!(session.export_checkpoint().unwrap(), checkpoint);
 }
 
 #[test]
