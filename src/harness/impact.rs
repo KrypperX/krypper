@@ -45,6 +45,7 @@ struct OmittedReference {
     start_column: usize,
     end_column: usize,
     kind: ImpactReferenceKind,
+    confidence: ImpactEvidenceConfidence,
     may_remain_after_plan: bool,
 }
 
@@ -359,7 +360,13 @@ fn reference_kind(path: &Path, line: &str) -> ImpactReferenceKind {
     }
 }
 
-fn identifier_ranges(line: &str, symbol: &str) -> Vec<(usize, usize)> {
+struct IdentifierRange {
+    start_column: usize,
+    end_column: usize,
+    confidence: ImpactEvidenceConfidence,
+}
+
+fn identifier_ranges(line: &str, symbol: &str) -> Vec<IdentifierRange> {
     let mut search_from = 0;
     let mut ranges = Vec::new();
     while let Some(offset) = line[search_from..].find(symbol) {
@@ -368,7 +375,23 @@ fn identifier_ranges(line: &str, symbol: &str) -> Vec<(usize, usize)> {
         let before_ok = start == 0 || !is_identifier_continue(line.as_bytes()[start - 1]);
         let after_ok = end == line.len() || !is_identifier_continue(line.as_bytes()[end]);
         if before_ok && after_ok {
-            ranges.push((start + 1, end + 1));
+            let adjacent = [
+                line[..start].chars().next_back(),
+                line[end..].chars().next(),
+            ];
+            let ambiguous = adjacent
+                .into_iter()
+                .flatten()
+                .any(|ch| !ch.is_ascii() && !ch.is_whitespace());
+            ranges.push(IdentifierRange {
+                start_column: start + 1,
+                end_column: end + 1,
+                confidence: if ambiguous {
+                    ImpactEvidenceConfidence::LexicalHeuristic
+                } else {
+                    ImpactEvidenceConfidence::ExactSourceRange
+                },
+            });
         }
         search_from = end;
         if search_from >= line.len() {
@@ -917,6 +940,49 @@ mod tests {
             .0,
             PublicApiStatus::NoChangeDetected
         );
+    }
+
+    #[test]
+    fn ascii_impact_symbols_do_not_claim_exact_ranges_inside_unicode_identifiers() {
+        let workspace = TempWorkspace::new();
+        fs::write(workspace.path().join("api.rs"), "fn route() {}\n").unwrap();
+        fs::write(
+            workspace.path().join("consumer.rs"),
+            "fn consume() { éroute(); routeé(); }\nfn valid() { route(); }\n",
+        )
+        .unwrap();
+        let (session, task_id, turn_id) = running_session(workspace.path());
+        let plan = WorkspacePlan::try_from_actions(
+            vec![WorkspaceAction::ReplaceText {
+                path: PathBuf::from("api.rs"),
+                match_text: "route".to_owned(),
+                replacement_text: "dispatch".to_owned(),
+            }],
+            1,
+        )
+        .unwrap();
+        let report = analyze_plan(&session, task_id, turn_id, &plan)
+            .unwrap()
+            .report;
+        let external_ranges: Vec<_> = report
+            .references
+            .iter()
+            .filter(|reference| reference.path == "consumer.rs" && reference.symbol == "route")
+            .map(|reference| (reference.line, reference.confidence))
+            .collect();
+        assert_eq!(
+            external_ranges,
+            [
+                (1, ImpactEvidenceConfidence::LexicalHeuristic),
+                (1, ImpactEvidenceConfidence::LexicalHeuristic),
+                (2, ImpactEvidenceConfidence::ExactSourceRange),
+            ]
+        );
+        assert_eq!(report.coverage, Some(ImpactCoverage::Partial));
+        assert!(report
+            .unknowns
+            .iter()
+            .any(|reason| reason.contains("non-ASCII identifier boundaries")));
     }
 
     #[test]
