@@ -97,8 +97,25 @@ The run above used Rust 1.89.0 on Linux, without calling a model.
 
 We repeated the four root-level goals on the same unmodified
 `3d35b803b5c81271ed0347ef43599e10e7d1a733` archive, using Krypper
-`f0656e85a06c647b568681b0d9ee483c01632dcc` for the follow-up binary and the
-same explicit target-directory procedure above. The opt-in map now reported
+`486132a69dd34694d7b20255698978321e49d59b` for the follow-up binary.
+The source revision for the executable and the workspace archive revision
+are different. From a clone containing both revisions, set up each separately:
+
+```sh
+work="$(mktemp -d)"
+git worktree add --detach "$work/followup" 486132a69dd34694d7b20255698978321e49d59b
+mkdir "$work/archive"
+git archive 3d35b803b5c81271ed0347ef43599e10e7d1a733 | tar -x -C "$work/archive"
+(
+  cd "$work/followup"
+  cargo build --locked --offline --bin krypper --target-dir "$work/target"
+)
+"$work/target/debug/krypper" context --workspace "$work/archive" --goal "Locate frontend snapshot capabilities"
+"$work/target/debug/krypper" context --workspace "$work/archive" --goal "Locate frontend snapshot capabilities" --repository-map
+```
+
+Repeat the two runs with the other literal goals in the earlier table.
+The opt-in map now reported
 17 entries for each goal, compared with none at the original revision. Each
 map reported one size omission, one unusable-source omission and incomplete
 coverage. Ordinary search still returned no snippets at the repository
