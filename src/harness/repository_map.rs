@@ -311,11 +311,14 @@ fn parse_module_declaration(line: &str) -> Option<String> {
         .trim();
     if let Some(rest) = declaration
         .strip_prefix("pub")
-        .filter(|rest| rest.starts_with([' ', '\t']))
+        .filter(|rest| rest.starts_with([' ', '\t', '(']))
     {
-        declaration = rest.trim_start_matches([' ', '\t']);
-    } else if let Some(rest) = declaration.strip_prefix("pub(") {
-        declaration = rest.split_once(')')?.1.trim_start();
+        let rest = rest.trim_start_matches([' ', '\t']);
+        declaration = if rest.starts_with('(') {
+            rest.split_once(')')?.1.trim_start()
+        } else {
+            rest
+        };
     }
     let (name, trailing) = declaration.strip_prefix("mod ")?.split_once(';')?;
     if !trailing.trim().is_empty() {
@@ -437,6 +440,8 @@ mod tests {
             "pub\tmod parser;\n",
             "pub   mod lexer;\n",
             "pub(crate)\tmod scoped;\n",
+            "pub \t(crate) mod spaced;\n",
+            "pub (in crate) mod local;\n",
             "public mod not_a_visibility_keyword;\n",
         );
         let locations = search_locations("src/lib.rs", contents);
@@ -452,7 +457,13 @@ mod tests {
                 .iter()
                 .map(|entry| (entry.name.as_str(), entry.line))
                 .collect::<Vec<_>>(),
-            [("parser", 1), ("lexer", 2), ("scoped", 3)]
+            [
+                ("parser", 1),
+                ("lexer", 2),
+                ("scoped", 3),
+                ("spaced", 4),
+                ("local", 5)
+            ]
         );
         assert!(!map.truncated);
     }
