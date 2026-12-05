@@ -250,6 +250,7 @@ impl FallbackRuntime for CliFallbackRuntime {
         cancellation: Option<&AtomicBool>,
     ) -> FallbackProviderResponse {
         if self.is_cancelled() || task_cancellation_requested(cancellation) {
+            self.last_observation_compaction = None;
             return FallbackProviderResponse::complete(WorkspaceAction::Cancel);
         }
         let mut source = match self.source_for(selection) {
@@ -745,15 +746,39 @@ mod tests {
             action_budget: 1,
             ollama_endpoint: SocketAddr::from(([127, 0, 0, 1], 11434)),
             repository_context: None,
-            observation_context_budget_bytes: None,
+            observation_context_budget_bytes: Some(1024),
         })
         .expect("new CLI fallback runtime");
 
-        let response =
-            runtime.decide_with_cancellation(&selection, "goal", &[], None, Some(&cancellation));
-
+        let observations = [WorkspaceObservation::FileRead {
+            path: std::path::PathBuf::from("synthetic.txt"),
+            contents: "fixture observation\n".repeat(1_000),
+        }];
+        let response = runtime.decide_with_cancellation(
+            &selection,
+            "goal",
+            &observations,
+            None,
+            Some(&cancellation),
+        );
         assert_eq!(response.action(), &WorkspaceAction::Cancel);
         assert!(forwarded.load(Ordering::SeqCst));
+        assert!(runtime.last_observation_compaction.is_some());
+
+        // The next attempted decision starts cancelled and has no report of
+        // its own. The previous report was deliberately left unread.
+        forwarded.store(false, Ordering::SeqCst);
+        cancellation.store(true, Ordering::SeqCst);
+        let response = runtime.decide_with_cancellation(
+            &selection,
+            "already cancelled",
+            &[],
+            None,
+            Some(&cancellation),
+        );
+        assert_eq!(response.action(), &WorkspaceAction::Cancel);
+        assert!(!forwarded.load(Ordering::SeqCst));
+        assert!(runtime.take_observation_compaction().is_none());
     }
 
     #[cfg(unix)]
