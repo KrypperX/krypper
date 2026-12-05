@@ -642,6 +642,93 @@ fn bounded_current_view_rebases_a_live_backlog_without_acknowledging_it() {
 }
 
 #[test]
+fn prepared_history_page_leaves_later_host_cancellation_for_the_next_poll() {
+    use krypper::streaming::TaskLifecycleTransition;
+
+    let viewer = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_SNAPSHOT_CAPABILITY, TASK_HISTORY_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let task = session.create_task("PRIVATE_HEADLESS_POLL_GOAL");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let baseline = viewer.task_snapshot(&session, task_id).unwrap();
+
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .create_turn()
+        .unwrap();
+    let prepared_end = viewer.task_snapshot(&session, task_id).unwrap();
+    let page = viewer
+        .prepare_task_history(&session, task_id, Some(baseline.history_baseline), 1)
+        .unwrap();
+
+    // The host changes state after the viewer has prepared its page, but
+    // before the sink receives it. has_more only describes that earlier read.
+    session.get_task_mut(task_id).unwrap().cancel().unwrap();
+    let after_cancel = session.export_checkpoint().unwrap();
+    let cancelled = viewer.task_snapshot(&session, task_id).unwrap();
+    assert_eq!(cancelled.state, TaskState::Cancelled);
+
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let first = page.deliver(&mut sink).unwrap();
+    assert!(!first.has_more);
+    assert_eq!(first.acknowledged, prepared_end.history_baseline);
+    let first_records = sink.into_inner().0;
+    assert_eq!(first_records.len(), 1);
+    assert!(matches!(
+        first_records[0].event,
+        StreamEvent::TaskLifecycleChanged { history_position, .. }
+            if history_position == baseline.history_baseline.lifecycle_position() + 1
+    ));
+
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let next = viewer
+        .prepare_task_history(&session, task_id, Some(first.acknowledged), 8)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(!next.has_more);
+    assert_eq!(next.acknowledged, cancelled.history_baseline);
+    let records = sink.into_inner().0;
+    assert_eq!(
+        records.len() as u64,
+        next.acknowledged.lifecycle_position() - first.acknowledged.lifecycle_position()
+    );
+    for (index, record) in records.iter().enumerate() {
+        assert!(matches!(
+            record.event,
+            StreamEvent::TaskLifecycleChanged { history_position, .. }
+                if history_position == first.acknowledged.lifecycle_position() + index as u64 + 1
+        ));
+    }
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(
+                record.event,
+                StreamEvent::TaskLifecycleChanged {
+                    transition: TaskLifecycleTransition::Task {
+                        to: TaskState::Cancelled,
+                        ..
+                    },
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(!serde_json::to_string(&records)
+        .unwrap()
+        .contains("PRIVATE_HEADLESS_POLL_GOAL"));
+    assert_eq!(session.export_checkpoint().unwrap(), after_cancel);
+}
+
+#[test]
 fn jsonl_frontend_reconnects_after_a_partial_record_without_cancelling_the_task() {
     use krypper::streaming::{EmitError, JsonlSink, TaskLifecycleTransition};
     use std::io::{self, Write};
