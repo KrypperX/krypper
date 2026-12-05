@@ -64,6 +64,9 @@ pub fn collect_repository_context(
     turn_id: Uuid,
     goal: &str,
 ) -> Result<RepositoryContext, RepositoryContextError> {
+    session
+        .validate_running_turn(task_id, turn_id)
+        .map_err(workspace_read_error)?;
     collect_repository_context_with_sources(
         goal,
         |query| search_workspace(session, task_id, turn_id, query),
@@ -1078,10 +1081,16 @@ mod tests {
             (first_id, running),
             (first_id, pending),
         ] {
-            assert_eq!(
-                collect_repository_context(&session, task, turn, "needle"),
-                Err(RepositoryContextError::TaskUnavailable)
-            );
+            for goal in [
+                "needle",
+                "find the file",
+                &"x".repeat(MAX_SEARCH_QUERY_BYTES + 1),
+            ] {
+                assert_eq!(
+                    collect_repository_context(&session, task, turn, goal),
+                    Err(RepositoryContextError::TaskUnavailable)
+                );
+            }
             assert_eq!(
                 read_workspace(&session, task, turn, Path::new("input.txt")),
                 Err(RepositoryContextError::TaskUnavailable)

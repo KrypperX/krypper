@@ -61,7 +61,7 @@ only when the selected provider returns them.
   Goal-derived queries preserve token order and are de-duplicated. A term above the existing
   4 KiB search-query limit is skipped without shortening it, and collection reports truncation
   while still considering later eligible terms. This does not claim that filesystem
-  search-result order is stable.
+  search-result order is stable. The collector validates the task and running turn even if no eligible\n  query remains.
 - After search, the collector safely reads each candidate again. An unsafe path, unreadable file,
   zero/out-of-range line or line that no longer contains the query is skipped and increments
   `stale_skipped` unless the read hit the file-size cap. A file above 1 MiB during search or
