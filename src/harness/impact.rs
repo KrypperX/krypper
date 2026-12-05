@@ -213,9 +213,22 @@ fn identifier_counts<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeMap<Strin
     result
 }
 
+fn public_declaration_tail(line: &str) -> Option<&str> {
+    let suffix = line.trim_start().strip_prefix("pub")?;
+    (suffix.is_empty() || suffix.starts_with(char::is_whitespace)).then_some(suffix)
+}
+
+fn may_contain_public_api(source: &str) -> bool {
+    // Preserve the conservative inline check for public fields or nested items.
+    source.contains("pub ")
+        || source
+            .lines()
+            .any(|line| public_declaration_tail(line).is_some())
+}
+
 fn public_api_changes(before: &Option<String>, after: &str) -> (PublicApiStatus, Vec<String>) {
     let Some(before) = before else {
-        if !after.contains("pub ") {
+        if !may_contain_public_api(after) {
             return (PublicApiStatus::NotApplicable, Vec::new());
         }
         return match public_declarations(after) {
@@ -232,7 +245,7 @@ fn public_api_changes(before: &Option<String>, after: &str) -> (PublicApiStatus,
     if before.as_str() == after {
         return (PublicApiStatus::NoChangeDetected, Vec::new());
     }
-    if !before.contains("pub ") && !after.contains("pub ") {
+    if !may_contain_public_api(before) && !may_contain_public_api(after) {
         return (PublicApiStatus::NoChangeDetected, Vec::new());
     }
     let old = public_declarations(before);
@@ -287,22 +300,36 @@ fn workspace_path_comparison_key(path: &Path, case_insensitive_paths: bool) -> P
 
 fn public_declarations(contents: &str) -> Option<BTreeSet<String>> {
     let mut declarations = BTreeSet::new();
-    for line in contents
-        .lines()
-        .filter(|line| line.trim_start().starts_with("pub "))
-    {
-        let words = line
+    // An empty tail means the item is on another line. Don't call this
+    // a complete declaration scan without parsing across lines.
+    for line in contents.lines().filter_map(public_declaration_tail) {
+        let mut words = line
             .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>();
-        let kind_index = words.iter().position(|word| {
-            matches!(
-                *word,
-                "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod"
-            )
-        })?;
-        let name = words.get(kind_index + 1)?;
-        declarations.insert((*name).to_owned());
+            .filter(|word| !word.is_empty());
+        let mut kind = words.next()?;
+        let mut name = words.next()?;
+        // A leading const can be an item kind or a qualifier on a function.
+        if matches!(kind, "async" | "unsafe")
+            || (kind == "const" && matches!(name, "fn" | "async" | "unsafe" | "extern"))
+        {
+            while matches!(kind, "const" | "async" | "unsafe") {
+                kind = name;
+                name = words.next()?;
+            }
+            if kind != "fn" {
+                return None;
+            }
+        }
+        if !matches!(
+            kind,
+            "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod"
+        ) {
+            return None;
+        }
+        if kind == "static" && name == "mut" {
+            name = words.next()?;
+        }
+        declarations.insert(name.to_owned());
     }
     Some(declarations)
 }
@@ -811,6 +838,74 @@ mod tests {
                 PublicApiStatus::Unknown
             );
         }
+    }
+
+    #[test]
+    fn qualified_public_functions_never_report_a_keyword_as_the_symbol() {
+        for (declaration, symbol) in [
+            ("pub\tconst fn route() {}\n", "route"),
+            ("pub const fn rail() {}\n", "rail"),
+            ("pub\tasync fn receive() {}\n", "receive"),
+            ("pub const unsafe fn extract() {}\n", "extract"),
+            ("pub const LIMIT: usize = 12;\n", "LIMIT"),
+            ("pub static mut COUNTER: usize = 0;\n", "COUNTER"),
+        ] {
+            assert_eq!(
+                public_api_changes(&None, declaration),
+                (PublicApiStatus::Changed, vec![format!("added:{symbol}")]),
+                "{declaration:?}"
+            );
+        }
+        assert_eq!(
+            public_api_changes(&None, "pub unsafe extern \"C\" fn call() {}\n"),
+            (PublicApiStatus::Unknown, Vec::new())
+        );
+    }
+
+    #[test]
+    fn split_public_visibility_remains_unknown_in_advisory_analysis() {
+        let workspace = TempWorkspace::new();
+        let before = "pub\nfn route(left: Sender) -> Receiver { todo!() }\n";
+        let after = "pub\nfn route(left: Receiver) -> Sender { todo!() }\n";
+        fs::write(workspace.path().join("routing.rs"), before).unwrap();
+        let (session, task_id, turn_id) = running_session(workspace.path());
+        let plan = WorkspacePlan::try_from_actions(
+            vec![WorkspaceAction::ReplaceText {
+                path: PathBuf::from("routing.rs"),
+                match_text: before.trim_end().to_owned(),
+                replacement_text: after.trim_end().to_owned(),
+            }],
+            1,
+        )
+        .unwrap();
+        let analysis = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+        assert_eq!(analysis.report.coverage, Some(ImpactCoverage::Partial));
+        assert_eq!(
+            analysis.report.files[0].public_api_status,
+            PublicApiStatus::Unknown
+        );
+        assert!(analysis.report.files[0].public_api_symbols.is_empty());
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("routing.rs")).unwrap(),
+            before
+        );
+
+        assert_eq!(
+            public_api_changes(&None, "pub\nfn route() {}\n").0,
+            PublicApiStatus::Unknown
+        );
+        assert_eq!(
+            public_api_changes(&None, "pub\tfn route() {}\n"),
+            (PublicApiStatus::Changed, vec!["added:route".to_owned()])
+        );
+        assert_eq!(
+            public_api_changes(
+                &Some("fn publish() {}\n".into()),
+                "fn publish() { ready(); }\n"
+            )
+            .0,
+            PublicApiStatus::NoChangeDetected
+        );
     }
 
     #[test]
