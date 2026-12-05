@@ -69,7 +69,9 @@ sha256sum "krypper-$commit.tar.gz"
 
 The archive uses the committed Git tree, not staged, modified or untracked
 files, and omits the checkout's Git metadata. It preserves the tracked
-license files. The gzip header omits the filename and timestamp so repeated
+license files. Run the helper from a Krypper Git checkout and unset
+repository overrides such as `GIT_DIR` or `GIT_WORK_TREE` before running it.
+The gzip header omits the filename and timestamp so repeated
 builds on the same toolchain can be compared. A checksum verifies the
 archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.

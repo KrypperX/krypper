@@ -96,6 +96,44 @@ class SourceArchiveTest(unittest.TestCase):
                 self.assertFalse(result.stdout)
                 self.assertIn(b"existing Git commit", result.stderr)
 
+    def test_redirected_repository_does_not_emit_archive_bytes(self):
+        foreign = self.outside / "other repository"
+        foreign.mkdir()
+        subprocess.run(
+            ["git", "init", "--quiet", "--template="],
+            cwd=foreign, env=self.environment, check=True, timeout=10,
+        )
+        subprocess.run(
+            [
+                "git", "-c", "user.name=Archive Fixture",
+                "-c", "user.email=archive-fixture@example.invalid",
+                "commit", "--allow-empty", "--quiet", "-m", "Foreign fixture",
+            ],
+            cwd=foreign, env=self.environment, check=True, timeout=10,
+        )
+        self.environment["GIT_DIR"] = str(foreign / ".git")
+
+        result = self.archive()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertIn(b"GIT_DIR", result.stderr)
+
+    def test_script_copied_under_another_repository_does_not_archive_parent(self):
+        nested_script = self.repo / "nested" / "scripts" / SCRIPT.name
+        nested_script.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, nested_script)
+        result = subprocess.run(
+            ["bash", str(nested_script)],
+            cwd=self.outside,
+            env=self.environment,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertIn(b"Git checkout of Krypper", result.stderr)
+
     def test_extra_arguments_do_not_emit_archive_bytes(self):
         result = self.archive(self.commit, "unexpected")
         self.assertEqual(result.returncode, 2, result.stderr)
