@@ -56,6 +56,25 @@ which fixtures actually ran. Do not treat ignored tests or a local mock as
 host-containment evidence. Live provider checks require explicit credentials;
 never put those credentials or private request content in a pull request.
 
+## Local source archive dry run
+
+On Linux, generate a source archive from a committed revision using Bash,
+Git and gzip. Use the full commit ID when recording build evidence:
+
+```sh
+commit="$(git rev-parse --verify HEAD)"
+bash scripts/build-source-archive.sh "$commit" > "krypper-$commit.tar.gz"
+sha256sum "krypper-$commit.tar.gz"
+```
+
+The archive uses the committed Git tree, not staged, modified or untracked
+files, and omits the checkout's Git metadata. It preserves the tracked
+license files. The gzip header omits the filename and timestamp so repeated
+builds on the same toolchain can be compared. A checksum verifies the
+archive bytes, not the origin of an untrusted archive. This is a local source
+artifact, not a signed release, a binary package or a registry publication.
+Review the archive contents before sharing it.
+
 ## CI queue and recovery
 
 Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
