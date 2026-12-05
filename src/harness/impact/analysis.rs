@@ -42,7 +42,7 @@ pub(crate) fn analyze_plan(
                 let after = preview_replace_text(&before, match_text, replacement_text)
                     .map_err(|_| ImpactAnalysisError::InvalidPreview)?;
                 expected_revisions.insert(path.clone(), text_revision(&before));
-                changed.push(ChangedFile::new(path, Some(before), after));
+                changed.push(ChangedFile::new(path, Some(before), after)?);
             }
             WorkspaceAction::ApplyPatch { patch, .. } => {
                 let before = session
@@ -54,10 +54,10 @@ pub(crate) fn analyze_plan(
                 let after = preview_workspace_patch(relative, &before, patch)
                     .map_err(|_| ImpactAnalysisError::InvalidPreview)?;
                 expected_revisions.insert(path.clone(), text_revision(&before));
-                changed.push(ChangedFile::new(path, Some(before), after));
+                changed.push(ChangedFile::new(path, Some(before), after)?);
             }
             WorkspaceAction::CreateFile { contents, .. } => {
-                changed.push(ChangedFile::new(path, None, contents.clone()));
+                changed.push(ChangedFile::new(path, None, contents.clone())?);
             }
             WorkspaceAction::CreateDirectory { .. } => {}
             _ => return Err(ImpactAnalysisError::UnsupportedMutation),
@@ -175,10 +175,10 @@ pub(crate) fn analyze_plan(
                 continue;
             }
             let reference_path = location.path.to_str();
-            let changed_file = changed.iter().find(|file| {
-                workspace_path_comparison_key(&file.path, cfg!(windows))
-                    == workspace_path_comparison_key(&location.path, cfg!(windows))
-            });
+            let location_key = workspace_path_comparison_key(&location.path, cfg!(windows));
+            let changed_file = changed
+                .iter()
+                .find(|file| file.comparison_key == location_key);
             let after_line = changed_file.and_then(|file| {
                 file.before
                     .as_deref()

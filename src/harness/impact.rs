@@ -123,17 +123,25 @@ fn unique_mutation_targets_with_case_sensitivity(
 
 struct ChangedFile {
     path: PathBuf,
+    comparison_key: PathBuf,
     before: Option<String>,
     after: String,
 }
 
 impl ChangedFile {
-    fn new(path: &Path, before: Option<String>, after: String) -> Self {
-        Self {
+    fn new(
+        path: &Path,
+        before: Option<String>,
+        after: String,
+    ) -> Result<Self, ImpactAnalysisError> {
+        let normalized = normalize_workspace_relative_path(path)
+            .ok_or(ImpactAnalysisError::UnsupportedMutation)?;
+        Ok(Self {
             path: path.to_owned(),
+            comparison_key: workspace_path_comparison_key(&normalized, cfg!(windows)),
             before,
             after,
-        }
+        })
     }
 }
 
@@ -452,6 +460,50 @@ mod tests {
         assert_eq!(report.coverage, Some(ImpactCoverage::Complete));
         assert!(!report.limitations.is_empty());
         assert!(report.unknowns.is_empty());
+    }
+
+    #[test]
+    fn dot_prefixed_edit_path_uses_the_same_reference_as_plain_path() {
+        let workspace = TempWorkspace::new();
+        fs::create_dir(workspace.path().join("src")).unwrap();
+        fs::write(workspace.path().join("src/lib.rs"), "pub fn old_api() {}\n").unwrap();
+        fs::write(
+            workspace.path().join("src/caller.rs"),
+            "fn caller() { old_api(); }\n",
+        )
+        .unwrap();
+        let (session, task_id, turn_id) = running_session(workspace.path());
+        for edit_path in ["src/lib.rs", "./src/lib.rs"] {
+            let plan = WorkspacePlan::try_from_actions(
+                vec![WorkspaceAction::ReplaceText {
+                    path: PathBuf::from(edit_path),
+                    match_text: "old_api".to_owned(),
+                    replacement_text: "new_api".to_owned(),
+                }],
+                1,
+            )
+            .unwrap();
+            let ImpactAnalysis { report, .. } =
+                analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+            let edited_reference = report
+                .references
+                .iter()
+                .find(|reference| {
+                    Path::new(&reference.path) == Path::new("src/lib.rs")
+                        && reference.symbol == "old_api"
+                })
+                .unwrap();
+            assert!(!edited_reference.may_remain_after_plan, "{edit_path}");
+            assert!(report.references.iter().any(|reference| {
+                Path::new(&reference.path) == Path::new("src/caller.rs")
+                    && reference.symbol == "old_api"
+                    && reference.may_remain_after_plan
+            }));
+        }
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("src/lib.rs")).unwrap(),
+            "pub fn old_api() {}\n"
+        );
     }
 
     // The fixture requires a filesystem that accepts raw non-UTF-8 names.
