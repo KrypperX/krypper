@@ -86,6 +86,8 @@ where
         Err(RepositoryContextError::SearchFailed(message)) if is_oversized_error(&message) => {
             map.oversized_skipped = 1;
             map.truncated = true;
+            // Even without entries, the serialized module array is [].
+            map.bytes = b"[]".len();
             return Ok(map);
         }
         Err(error) => return Err(error),
@@ -873,6 +875,11 @@ mod tests {
         assert_eq!(oversized.oversized_skipped, 1);
         assert!(oversized.truncated);
         assert!(oversized.modules.is_empty());
+        assert_eq!(
+            oversized.bytes,
+            serde_json::to_vec(&oversized.modules).unwrap().len()
+        );
+        assert_eq!(oversized.bytes, stale.bytes);
     }
 
     fn search_locations(path: &str, contents: &str) -> Vec<WorkspaceSearchLocation> {
