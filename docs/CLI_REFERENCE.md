@@ -813,8 +813,9 @@ scope, lexical limitations, skipped candidates, or caps can all reduce what
 is reported. Check `truncated`, `stale_skipped`, and `oversized_skipped`
 together. The skip counters describe observed omissions, not an inventory
 of every file. `bytes` measures the serialized module entries, whereas
-`source_bytes_read` measures source read during collection and can include
-the final file discarded at the source cap.
+`source_bytes_read` counts module-candidate file reads after the initial
+workspace search. It excludes the search's own reads and can include the
+final candidate file discarded at the source cap.
 
 ```sh
 cargo run -- context --goal "Locate parser tokens" --repository-map --workspace "task workspace"
