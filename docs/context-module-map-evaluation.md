@@ -93,6 +93,32 @@ Use the other literal goals from the table to repeat the remaining cases.
 Use the archive root instead of `<archive>/src` to repeat the root diagnostic.
 The run above used Rust 1.89.0 on Linux, without calling a model.
 
+## Root-level follow-up: output available, labelled paths still missed
+
+We repeated the four root-level goals on the same unmodified
+`3d35b803b5c81271ed0347ef43599e10e7d1a733` archive, using Krypper
+`f0656e85a06c647b568681b0d9ee483c01632dcc` for the follow-up binary and the
+same explicit target-directory procedure above. The opt-in map now reported
+17 entries for each goal, compared with none at the original revision. Each
+map reported one size omission, one unusable-source omission and incomplete
+coverage. Ordinary search still returned no snippets at the repository
+root; its three size omissions now correctly mark the result incomplete.
+
+| Goal, in the same order as above | Before / after module entries | Follow-up module entry-array bytes | Follow-up expected paths reached |
+| --- | ---: | ---: | ---: |
+| Provider session checkpoint | 0 / 17 | 3,977 | 0/1 |
+| History cursor and event replay | 0 / 17 | 4,038 | 0/1 |
+| Contextual excerpt and module discovery | 0 / 17 | 4,038 | 0/2 |
+| Frontend snapshot capabilities | 0 / 17 | 4,038 | 0/1 |
+
+The root map returns bounded evidence rather than an empty size-limited
+result, but reaches none of the five labelled paths. This is an output
+availability change, not evidence of improved target recall. We did not
+raise the entry-array, selected-file or source-read budgets, change the
+archive ignore rules, or run a model. The next evaluation should isolate
+whether the missed targets are absent at collection or fall out when the
+bounded candidate list is selected before changing ranking or limits.
+
 ## Limits and decision
 
 These tasks and expected paths were authored alongside the implementation.
