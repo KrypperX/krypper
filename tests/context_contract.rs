@@ -36,3 +36,48 @@ fn public_harness_context_paths_keep_the_serialized_contract() {
     let _ = ContextError::RequestEncoding;
     let _ = RepositoryContextError::TaskUnavailable;
 }
+
+#[test]
+fn advisory_module_map_can_omit_one_large_file_without_relaxing_native_search() {
+    use krypper::harness::repository_map::collect_repository_module_map;
+    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use std::{fs, path::Path};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(root.join("lib.rs"), "mod parser;\n").unwrap();
+    for (path, size) in [("a-large.log", 1_048_577), ("ignored-big.log", 1_048_577)] {
+        fs::File::create(root.join(path))
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+    }
+    fs::write(root.join(".gitignore"), "ignored-big.log\n").unwrap();
+
+    let mut session = TaskSession::new_in_workspace(root).unwrap();
+    let task = session.create_task("Locate parser");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+    assert!(session
+        .search_workspace_tree_text(task_id, turn_id, Path::new("."), "mod ")
+        .unwrap_err()
+        .to_string()
+        .contains("file exceeds 1 MiB"));
+    let map = collect_repository_module_map(&session, task_id, turn_id, "Locate parser").unwrap();
+    assert_eq!(map.oversized_skipped, 1);
+    assert!(map.truncated);
+    assert_eq!(map.modules.len(), 1);
+    assert_eq!(map.modules[0].name, "parser");
+    assert_eq!(map.modules[0].declared_in, "lib.rs");
+
+    fs::write(root.join("z-invalid.txt"), [0xff]).unwrap();
+    assert!(
+        collect_repository_module_map(&session, task_id, turn_id, "Locate parser")
+            .unwrap_err()
+            .to_string()
+            .contains("file is not valid UTF-8")
+    );
+}

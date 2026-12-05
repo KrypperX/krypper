@@ -333,6 +333,33 @@ pub(crate) fn search_tree_text_files_at(
     directory_path: &OsStr,
     query: &str,
 ) -> Result<Vec<(PathBuf, usize)>, CliError> {
+    search_tree_text_files_with_policy(root, directory_path, query, TreeSearchPolicy::Strict)
+        .map(|(locations, _)| locations)
+}
+
+/// Advisory map retrieval only: omit oversized regular sources identified before opening.
+pub(crate) fn search_tree_text_files_advisory_at(
+    root: &WorkspaceRoot,
+    directory_path: &OsStr,
+    query: &str,
+) -> Result<TreeSearchResult, CliError> {
+    search_tree_text_files_with_policy(root, directory_path, query, TreeSearchPolicy::AdvisoryMap)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreeSearchPolicy {
+    Strict,
+    AdvisoryMap,
+}
+
+type TreeSearchResult = (Vec<(PathBuf, usize)>, usize);
+
+fn search_tree_text_files_with_policy(
+    root: &WorkspaceRoot,
+    directory_path: &OsStr,
+    query: &str,
+    policy: TreeSearchPolicy,
+) -> Result<TreeSearchResult, CliError> {
     if query.is_empty() {
         return Err(CliError::new("search query must not be empty"));
     }
@@ -352,18 +379,19 @@ pub(crate) fn search_tree_text_files_at(
         open_workspace_relative_with_resolved_path(root, directory_path, true)?;
     let directory = DirHandle::from_file(directory_file);
     if is_git_metadata_path(&resolved_directory_path) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut bytes_scanned = 0_usize;
     let Some(ignore_rules) =
         ignore_rules_for_directory(root, directory_path, &directory, &mut bytes_scanned)?
     else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     };
     let mut pending = VecDeque::new();
     pending.push_back((relative_directory, 0, directory, ignore_rules));
     let mut locations = Vec::new();
     let mut entries_considered = 0_usize;
+    let mut oversized_files = 0_usize;
 
     while let Some((relative_directory, depth, directory, ignore_rules)) = pending.pop_front() {
         let remaining_entries = MAX_TREE_DIRECTORY_ENTRIES - entries_considered;
@@ -418,6 +446,10 @@ pub(crate) fn search_tree_text_files_at(
 
             let size = status.size;
             if size > MAX_FILE_SIZE as u64 {
+                if policy == TreeSearchPolicy::AdvisoryMap {
+                    oversized_files += 1;
+                    continue;
+                }
                 return Err(CliError::new("file exceeds 1 MiB"));
             }
             let remaining_bytes = MAX_SEARCH_BYTES - bytes_scanned;
@@ -463,7 +495,7 @@ pub(crate) fn search_tree_text_files_at(
     }
 
     locations.sort_unstable();
-    Ok(locations)
+    Ok((locations, oversized_files))
 }
 
 fn append_search_locations(
