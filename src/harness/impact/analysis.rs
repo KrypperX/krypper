@@ -125,6 +125,7 @@ pub(crate) fn analyze_plan(
             "symbol search was limited to {MAX_SYMBOL_QUERIES} identifiers; remaining references are unknown"
         ));
     }
+    let mut unrepresentable_reference_path = false;
     'symbol_search: for symbol in candidates.iter().take(MAX_SYMBOL_QUERIES) {
         let locations =
             match session.search_workspace_tree_text(task_id, turn_id, Path::new("."), symbol) {
@@ -138,6 +139,11 @@ pub(crate) fn analyze_plan(
                 }
             };
         for location in locations {
+            let Some(reference_path) = location.path.to_str() else {
+                // A replacement string could name a different workspace file.
+                unrepresentable_reference_path = true;
+                continue;
+            };
             if report.references.len() == MAX_IMPACT_REFERENCES {
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.truncated = true;
@@ -150,8 +156,7 @@ pub(crate) fn analyze_plan(
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.unknowns.push(format!(
                     "source range {}:{} changed or became unreadable during analysis",
-                    location.path.display(),
-                    location.line
+                    reference_path, location.line
                 ));
                 continue;
             };
@@ -159,8 +164,7 @@ pub(crate) fn analyze_plan(
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.unknowns.push(format!(
                     "source range {}:{} became stale during analysis",
-                    location.path.display(),
-                    location.line
+                    reference_path, location.line
                 ));
                 continue;
             };
@@ -184,7 +188,7 @@ pub(crate) fn analyze_plan(
                 }
                 report.references.push(ImpactReference {
                     symbol: symbol.clone(),
-                    path: location.path.to_string_lossy().into_owned(),
+                    path: reference_path.to_owned(),
                     line: location.line,
                     start_column,
                     end_column,
@@ -198,6 +202,14 @@ pub(crate) fn analyze_plan(
                 });
             }
         }
+    }
+
+    if unrepresentable_reference_path {
+        report.coverage = Some(ImpactCoverage::Partial);
+        report.unknowns.push(
+            "reference locations with paths that cannot be represented as UTF-8 were omitted"
+                .to_owned(),
+        );
     }
 
     for (path, expected) in &expected_revisions {

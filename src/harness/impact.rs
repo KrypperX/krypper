@@ -426,6 +426,66 @@ mod tests {
         assert!(report.unknowns.is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn impact_references_do_not_alias_an_unrepresentable_native_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let workspace = TempWorkspace::new();
+        let utf8_path = "ref-\u{fffd}.rs";
+        let native_path = Path::new(OsStr::from_bytes(b"ref-\xff.rs"));
+        fs::write(workspace.path().join("lib.rs"), "pub fn old_api() {}\n").unwrap();
+        fs::write(
+            workspace.path().join(native_path),
+            "fn example() { old_api(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            workspace.path().join(utf8_path),
+            "\nfn example() { old_api(); }\n",
+        )
+        .unwrap();
+        let (session, task_id, turn_id) = running_session(workspace.path());
+        let direct = session
+            .search_workspace_tree_text(task_id, turn_id, Path::new("."), "old_api")
+            .unwrap();
+        assert!(direct
+            .iter()
+            .any(|hit| hit.path == native_path && hit.line == 1));
+        assert!(direct
+            .iter()
+            .any(|hit| hit.path == Path::new(utf8_path) && hit.line == 2));
+
+        let plan = WorkspacePlan::try_from_actions(
+            vec![WorkspaceAction::ReplaceText {
+                path: PathBuf::from("lib.rs"),
+                match_text: "old_api".to_owned(),
+                replacement_text: "new_api".to_owned(),
+            }],
+            1,
+        )
+        .unwrap();
+        let (report, _) = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+
+        let reported_lines: Vec<_> = report
+            .references
+            .iter()
+            .filter(|entry| entry.path == utf8_path && entry.symbol == "old_api")
+            .map(|entry| entry.line)
+            .collect();
+        assert_eq!(reported_lines, [2]);
+        assert_eq!(report.coverage, Some(ImpactCoverage::Partial));
+        assert!(report
+            .unknowns
+            .iter()
+            .any(|reason| reason.contains("cannot be represented as UTF-8")));
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("lib.rs")).unwrap(),
+            "pub fn old_api() {}\n"
+        );
+    }
+
     #[test]
     fn analysis_rejects_multiple_edits_to_one_path_before_mutation() {
         let workspace = TempWorkspace::new();
