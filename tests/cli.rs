@@ -4395,7 +4395,10 @@ fn task_history_replays_saved_history_as_versioned_event_pages() {
     assert_eq!(first["events"][1]["activity_position"], 1);
     assert_eq!(first["has_more"], true);
 
+    let first_snapshot = read_page(&["task-history", checkpoint_path, "--limit", "1"]);
+    let snapshot_cursor = first_snapshot["next_cursor"].as_str().unwrap();
     let cursor = first["next_cursor"].as_str().unwrap();
+    assert_eq!(snapshot_cursor, cursor);
     let second_args = [
         "task-history",
         checkpoint_path,
@@ -4413,6 +4416,28 @@ fn task_history_replays_saved_history_as_versioned_event_pages() {
     assert_eq!(second["events"][0]["history_position"], 2);
     assert_eq!(second["events"][1]["sequence"], 2);
     assert_eq!(second["events"][1]["activity_position"], 2);
+    let second_snapshot = read_page(&[
+        "task-history",
+        checkpoint_path,
+        "--limit",
+        "1",
+        "--after",
+        cursor,
+    ]);
+    assert_eq!(second_snapshot["lifecycle"][0]["position"], 2);
+    assert_eq!(second_snapshot["activity"][0]["position"], 2);
+    assert_eq!(second_snapshot["next_cursor"], second["next_cursor"]);
+    let events_after_snapshot = read_page(&[
+        "task-history",
+        checkpoint_path,
+        "--format",
+        "events",
+        "--limit",
+        "1",
+        "--after",
+        snapshot_cursor,
+    ]);
+    assert_eq!(events_after_snapshot, second);
     assert_eq!(fs::read(&checkpoint).unwrap(), original);
     assert!(!workspace.join("must-not-exist.txt").exists());
 
