@@ -17,6 +17,14 @@ The [frontend module](../src/frontend.rs) accepts an explicit protocol version a
 
 A snapshot contains session ID, task ID, task state, and a cursor at the end of both histories from the same read. It also exposes the newest created turn's ID and state, or no turn if none has been created. A pending newest turn does not replace an older running turn, and a terminal turn does not mean its task is terminal. Use the task state for task status and the newest turn only for display, not to select a turn for a command. A running snapshot alone does not prove a saved pause; the CLI's typed invocation outcome carries that evidence when checkpoint publication succeeds.
 
+In particular, a turn can succeed and the task can still fail its required
+completion checks. Render the task badge from the snapshot's `state`, not
+`latest_turn`. The [headless fixture](../tests/headless_frontend.rs) restores
+two checkpoints with the same successful turn outcome and different task
+outcomes: passing verification yields `TaskState::Succeeded`; failed
+verification yields `TaskState::Failed`. The snapshot reports the stored
+state; it does not run checks or expose their evidence.
+
 A partial JSONL write can leave bytes from an unfinished record on the old
 writer. The headless fixture discards that fragment, starts a fresh writer,
 and requests a page from the last acknowledged position in the same live
