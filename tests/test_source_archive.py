@@ -88,6 +88,37 @@ class SourceArchiveTest(unittest.TestCase):
             with archive.extractfile(prefix + "LICENSE") as license_file:
                 self.assertEqual(license_file.read(), b"synthetic license\n")
 
+    def test_archive_uses_commit_time_and_preserves_executable_mode(self):
+        (self.repo / "run-example.sh").write_bytes(b"#!/bin/sh\nprintf 'example\\n'\n")
+        self.git("add", "run-example.sh")
+        self.git("update-index", "--chmod=+x", "run-example.sh")
+        self.environment["GIT_AUTHOR_DATE"] = "1700000000 +0000"
+        self.environment["GIT_COMMITTER_DATE"] = "1700000100 +0000"
+        self.git(
+            "-c", "user.name=Archive Fixture",
+            "-c", "user.email=archive-fixture@example.invalid",
+            "commit", "--quiet", "-m", "Executable fixture",
+        )
+        commit = self.git("rev-parse", "HEAD").decode().strip()
+        # Neither checkout mtimes nor the working copy executable bit is authoritative.
+        for name in ("run-example.sh", "Cargo.lock"):
+            local_file = self.repo / name
+            local_file.chmod(0o600)
+            os.utime(local_file, (1750000000, 1750000000))
+
+        result = self.archive(commit)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prefix = f"krypper-{commit}/"
+        with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:gz") as archive:
+            executable = archive.getmember(prefix + "run-example.sh")
+            regular = archive.getmember(prefix + "Cargo.lock")
+            self.assertTrue(executable.isfile())
+            self.assertTrue(regular.isfile())
+            self.assertEqual(executable.mode, 0o755)
+            self.assertEqual(regular.mode, 0o644)
+            self.assertEqual(executable.mtime, 1700000100)
+            self.assertEqual(regular.mtime, 1700000100)
+
     def test_archive_bytes_ignore_ambient_gzip_options(self):
         original = self.archive(self.commit)
         self.assertEqual(original.returncode, 0, original.stderr)
