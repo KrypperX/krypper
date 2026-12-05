@@ -4,7 +4,7 @@ This dry run builds from one committed source revision, packages the two
 Linux binaries, then runs the CLI from the extracted bundle with an empty
 home and an empty directory as its PATH. The build host needs Bash, Git,
 Rust/Cargo, Python 3, and standard Linux tools including gzip, GNU tar,
-install, and sha256sum. The bundle retains the project's Apache-2.0 license and the
+chmod, and sha256sum. The bundle retains the project's Apache-2.0 license and the
 MIT notice for the embedded models.dev catalog, along with its recorded
 provenance. This is not an installer, a signed artifact, or proof the
 binaries run on another Linux distribution.
@@ -16,7 +16,7 @@ already cached.
 ```sh
 (
   set -eu
-  for tool in bash git cargo python3 gzip tar install sha256sum; do
+  for tool in bash git cargo python3 gzip tar chmod sha256sum; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       printf 'Missing build host tool: %s\n' "$tool" >&2
       exit 1
@@ -36,13 +36,16 @@ already cached.
   bundle="$work/bundle"
   name="krypper-local-linux-$(uname -m).tar.gz"
   mkdir -p "$bundle/bin" "$work/extracted" "$work/home" "$work/workspace" "$work/runtime-path"
-  install -m 755 "$work/build/release/krypper" "$bundle/bin/"
-  install -m 755 "$work/build/release/krypper-sandbox-runner" "$bundle/bin/"
+  cp "$work/build/release/krypper" "$work/build/release/krypper-sandbox-runner" \
+    "$bundle/bin/"
   cp LICENSE "$bundle/"
   mkdir -p "$bundle/notices/models-dev"
   cp snapshots/models-dev/LICENSE snapshots/models-dev/metadata.json "$bundle/notices/models-dev/"
-  "$bundle/bin/krypper" --version > "$bundle/VERSION"
+  "$work/build/release/krypper" --version > "$bundle/VERSION"
   printf '%s\n' "$revision" > "$bundle/SOURCE_COMMIT"
+  chmod 0755 "$bundle/bin/krypper" "$bundle/bin/krypper-sandbox-runner"
+  chmod 0644 "$bundle/LICENSE" "$bundle/VERSION" "$bundle/SOURCE_COMMIT" \
+    "$bundle/notices/models-dev/LICENSE" "$bundle/notices/models-dev/metadata.json"
   env -u TAR_OPTIONS -u GZIP LC_ALL=C tar --format=ustar --sort=name \
     --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --mode='a=rX,u+w' \
     --use-compress-program='gzip -n -6' -cf "$work/$name.partial" \
@@ -72,8 +75,8 @@ already cached.
 ```
 
 Packaging the same input bytes with matching GNU tar and gzip versions gives
-the same archive bytes: entry order, archive permissions and ownership,
-timestamps from the pinned commit, and gzip header are normalized. This
+the same archive bytes. The recipe fixes executable bits by bundle path and
+normalizes entry order, ownership, commit timestamps, and the gzip header. This
 does not demonstrate that rebuilding the Linux binaries gives identical bytes.
 
 The test retains the temporary directory for inspection. It checks both
