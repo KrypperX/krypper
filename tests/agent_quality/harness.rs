@@ -235,7 +235,7 @@ impl std::fmt::Display for HarnessError {
             ),
             Self::MissingRepeatResults(fixture) => write!(
                 formatter,
-                "missing repeat fixture results for {}",
+                "expected one result per repeat for fixture {}",
                 fixture.as_str()
             ),
             Self::ReadSpec(error) => write!(formatter, "read spec: {error}"),
@@ -705,11 +705,21 @@ pub fn build_report(
     let mut violations = Vec::new();
 
     for id in &spec.fixtures {
+        // A duplicate within one repeat must not compensate for a missing
+        // sample in another repeat, even when the overall count is correct.
+        for run in baseline.runs.iter().chain(&candidate.runs) {
+            if run
+                .fixtures
+                .iter()
+                .filter(|fixture| fixture.id == *id)
+                .count()
+                != 1
+            {
+                return Err(HarnessError::MissingRepeatResults(*id));
+            }
+        }
         let baseline_values = baseline.fixture_values(*id);
         let candidate_values = candidate.fixture_values(*id);
-        if baseline_values.len() != spec.repeat_runs || candidate_values.len() != spec.repeat_runs {
-            return Err(HarnessError::MissingRepeatResults(*id));
-        }
         let follow_up = spec
             .follow_ups
             .iter()
