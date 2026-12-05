@@ -47,7 +47,7 @@ fn running_workspace_turn(workspace: &TempDir) -> (TaskSession, uuid::Uuid, uuid
 }
 
 #[test]
-fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() {
+fn incomplete_or_corrupt_create_file_stream_fails_without_file_effects_or_retry() {
     let name = "must-not-exist.txt";
     let prefix = format!(
         "{}{}",
@@ -65,6 +65,10 @@ fn incomplete_create_file_stream_fails_without_file_effects_and_without_retry() 
             format!(
                 "{prefix}data: {{\"error\":{{\"code\":\"server_error\"}}}}\n\ndata: [DONE]\n\n"
             ),
+        ),
+        (
+            "truncated field after DONE",
+            format!("{prefix}data: [DONE]\n\ndata: {{"),
         ),
     ] {
         let (address, stop_server, server) = mock_server_recording_until_stopped(ok(body));
