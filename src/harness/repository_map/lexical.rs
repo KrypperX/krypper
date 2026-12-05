@@ -34,8 +34,26 @@ pub(super) fn top_level_module_lines(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// Split one outer attribute's masked tokens from any following code. The
+/// caller starts at "#[" or supplies the depth from earlier lines.
+pub(super) fn outer_attribute_prefix(line: &str, mut depth: usize) -> (usize, usize) {
+    for (index, byte) in line.bytes().enumerate() {
+        match byte {
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return (index + 1, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+    (line.len(), depth)
+}
+
 // Strings and comments have already been masked.
-pub(super) fn remaining_attribute_brackets(line: &str, depth: usize) -> usize {
+fn remaining_attribute_brackets(line: &str, depth: usize) -> usize {
     line.bytes().fold(depth, |remaining, byte| match byte {
         b'[' => remaining + 1,
         b']' => remaining.saturating_sub(1),
