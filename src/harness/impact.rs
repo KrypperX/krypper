@@ -303,18 +303,33 @@ fn public_declarations(contents: &str) -> Option<BTreeSet<String>> {
     // An empty tail means the item is on another line. Don't call this
     // a complete declaration scan without parsing across lines.
     for line in contents.lines().filter_map(public_declaration_tail) {
-        let words = line
+        let mut words = line
             .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>();
-        let kind_index = words.iter().position(|word| {
-            matches!(
-                *word,
-                "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod"
-            )
-        })?;
-        let name = words.get(kind_index + 1)?;
-        declarations.insert((*name).to_owned());
+            .filter(|word| !word.is_empty());
+        let mut kind = words.next()?;
+        let mut name = words.next()?;
+        // A leading const can be an item kind or a qualifier on a function.
+        if matches!(kind, "async" | "unsafe")
+            || (kind == "const" && matches!(name, "fn" | "async" | "unsafe" | "extern"))
+        {
+            while matches!(kind, "const" | "async" | "unsafe") {
+                kind = name;
+                name = words.next()?;
+            }
+            if kind != "fn" {
+                return None;
+            }
+        }
+        if !matches!(
+            kind,
+            "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod"
+        ) {
+            return None;
+        }
+        if kind == "static" && name == "mut" {
+            name = words.next()?;
+        }
+        declarations.insert(name.to_owned());
     }
     Some(declarations)
 }
@@ -823,6 +838,28 @@ mod tests {
                 PublicApiStatus::Unknown
             );
         }
+    }
+
+    #[test]
+    fn qualified_public_functions_never_report_a_keyword_as_the_symbol() {
+        for (declaration, symbol) in [
+            ("pub\tconst fn route() {}\n", "route"),
+            ("pub const fn rail() {}\n", "rail"),
+            ("pub\tasync fn receive() {}\n", "receive"),
+            ("pub const unsafe fn extract() {}\n", "extract"),
+            ("pub const LIMIT: usize = 12;\n", "LIMIT"),
+            ("pub static mut COUNTER: usize = 0;\n", "COUNTER"),
+        ] {
+            assert_eq!(
+                public_api_changes(&None, declaration),
+                (PublicApiStatus::Changed, vec![format!("added:{symbol}")]),
+                "{declaration:?}"
+            );
+        }
+        assert_eq!(
+            public_api_changes(&None, "pub unsafe extern \"C\" fn call() {}\n"),
+            (PublicApiStatus::Unknown, Vec::new())
+        );
     }
 
     #[test]
