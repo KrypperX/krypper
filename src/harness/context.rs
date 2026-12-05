@@ -225,9 +225,16 @@ fn append_locations<F>(
             context.stale_skipped += 1;
             continue;
         };
-        let Ok(contents) = read(&location.path) else {
-            context.stale_skipped += 1;
-            continue;
+        let contents = match read(&location.path) {
+            Ok(contents) => contents,
+            Err(RepositoryContextError::SearchFailed(message)) if is_oversized_error(&message) => {
+                context.oversized_skipped += 1;
+                continue;
+            }
+            Err(_) => {
+                context.stale_skipped += 1;
+                continue;
+            }
         };
         let lines = contents.lines().collect::<Vec<_>>();
         let Some(index) = location.line.checked_sub(1) else {
@@ -1084,6 +1091,40 @@ mod tests {
             workspace_read_error(failure),
             RepositoryContextError::SearchFailed(expected)
         );
+    }
+
+    #[test]
+    fn oversized_excerpt_reads_are_counted_separately_from_other_unusable_hits() {
+        // Search has already returned these hits. At excerpt read time,
+        // the first file has grown and the second is no longer readable.
+        let context = collect_repository_context_with_sources(
+            "needle",
+            |_| {
+                Ok(["grown.txt", "removed.txt", "current.txt"]
+                    .into_iter()
+                    .map(|path| WorkspaceSearchLocation {
+                        path: path.into(),
+                        line: 1,
+                    })
+                    .collect())
+            },
+            |path| match path.to_str().unwrap() {
+                "grown.txt" => Err(workspace_read_error(WorkspaceReadError::File {
+                    message: "file exceeds 1 MiB".into(),
+                })),
+                "removed.txt" => Err(workspace_read_error(WorkspaceReadError::File {
+                    message: "unable to read file".into(),
+                })),
+                "current.txt" => Ok("needle: current".into()),
+                _ => unreachable!("fixture returns only these paths"),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(context.oversized_skipped, 1);
+        assert_eq!(context.stale_skipped, 1);
+        assert_eq!(context.snippets.len(), 1);
+        assert_eq!(context.snippets[0].path, "current.txt");
     }
 
     #[test]

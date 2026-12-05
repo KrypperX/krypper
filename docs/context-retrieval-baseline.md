@@ -62,8 +62,9 @@ only when the selected provider returns them.
   filesystem search-result order is stable.
 - After search, the collector safely reads each candidate again. An unsafe path, unreadable file,
   zero/out-of-range line or line that no longer contains the query is skipped and increments
-  `stale_skipped`. A file above 1 MiB or a 16 MiB scan-limit error increments
-  `oversized_skipped`; other search failures stop context collection.
+  `stale_skipped` unless the read hit the file-size cap. A file above 1 MiB during search or
+  excerpt reading, or a 16 MiB search scan-limit error, increments `oversized_skipped`.
+  Other search failures stop context collection.
 - Repository snippet paths must be representable as UTF-8. A native path that cannot be
   represented is skipped before the excerpt read and counted with stale/unusable candidates.
   The collector does not substitute a replacement-character path that might name another file.
