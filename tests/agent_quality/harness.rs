@@ -186,6 +186,7 @@ pub enum HarnessError {
     DuplicateRun,
     ReportProvenance,
     RunCount,
+    ReportRunIdentity,
     SecretInReport,
     MissingOption(String),
     DuplicateOption(String),
@@ -224,6 +225,8 @@ impl std::fmt::Display for HarnessError {
             Self::RunCount => {
                 formatter.write_str("arm results do not contain the pinned number of runs")
             }
+            Self::ReportRunIdentity => formatter
+                .write_str("benchmark repeat indices or sample run labels are inconsistent"),
             Self::SecretInReport => formatter.write_str("a configured secret reached the report"),
             Self::MissingOption(name) => write!(formatter, "missing option {name}"),
             Self::DuplicateOption(name) => write!(formatter, "duplicate option {name}"),
@@ -697,6 +700,17 @@ pub fn build_report(
     }
     if baseline.runs.len() != spec.repeat_runs || candidate.runs.len() != spec.repeat_runs {
         return Err(HarnessError::RunCount);
+    }
+    for arm in [&baseline, &candidate] {
+        let mut seen = BTreeSet::new();
+        for run in &arm.runs {
+            if run.index >= spec.repeat_runs
+                || !seen.insert(run.index)
+                || run.fixtures.iter().any(|fixture| fixture.run != run.index)
+            {
+                return Err(HarnessError::ReportRunIdentity);
+            }
+        }
     }
 
     let mut distributions = Vec::new();

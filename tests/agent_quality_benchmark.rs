@@ -337,6 +337,42 @@ fn a_duplicate_fixture_sample_does_not_replace_a_missing_repeat() {
 }
 
 #[test]
+fn report_rejects_invalid_repeat_identity_without_changing_sample_counts() {
+    let spec = load_spec();
+    assert!(spec.repeat_runs >= 2);
+    let (baseline, candidate) = arms(&spec);
+
+    let mut duplicate = baseline.clone();
+    let first_index = duplicate.runs[0].index;
+    duplicate.runs[1].index = first_index;
+    for fixture in &mut duplicate.runs[1].fixtures {
+        fixture.run = first_index;
+    }
+    assert!(matches!(
+        harness::build_report(&spec, provenance(&spec), duplicate, candidate.clone()),
+        Err(harness::HarnessError::ReportRunIdentity)
+    ));
+
+    let mut out_of_range = candidate.clone();
+    let invalid = &mut out_of_range.runs[spec.repeat_runs - 1];
+    invalid.index = spec.repeat_runs;
+    for fixture in &mut invalid.fixtures {
+        fixture.run = invalid.index;
+    }
+    assert!(matches!(
+        harness::build_report(&spec, provenance(&spec), baseline.clone(), out_of_range),
+        Err(harness::HarnessError::ReportRunIdentity)
+    ));
+
+    let mut mislabeled = candidate;
+    mislabeled.runs[0].fixtures[0].run = mislabeled.runs[1].index;
+    assert!(matches!(
+        harness::build_report(&spec, provenance(&spec), baseline, mislabeled),
+        Err(harness::HarnessError::ReportRunIdentity)
+    ));
+}
+
+#[test]
 fn regression_thresholds_are_derived_from_observed_baseline_runs() {
     let spec = load_spec();
     let harness = provenance(&spec);
