@@ -419,7 +419,7 @@ fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
         json!({"total_items":9,"internal_note":"private-tool-fixture-note"}).to_string()
     }
 
-    for allow in [false, true] {
+    for (allow, pause_after_write) in [(false, false), (true, false), (true, true)] {
         let before = CALLS.load(Ordering::Relaxed);
         let root = TempRoot::new("approved-inventory-lookup").unwrap();
         let goal = "Make a report using the authorized local inventory lookup";
@@ -488,6 +488,11 @@ fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
                     contents: format!("Total items: {}\n", record["total_items"]),
                 }
             }
+            [WorkspaceObservation::ExtensionCompleted { .. }, WorkspaceObservation::FileCreated { .. }]
+                if pause_after_write =>
+            {
+                WorkspaceAction::Continue
+            }
             [WorkspaceObservation::ExtensionCompleted { .. }, WorkspaceObservation::FileCreated { .. }] => {
                 WorkspaceAction::Complete {
                     result: "Inventory ready".into(),
@@ -500,7 +505,7 @@ fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
             task_id,
             turn_id,
             goal,
-            3,
+            4,
             &mut decide,
             &extensions,
             &mut gate,
@@ -509,15 +514,61 @@ fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
         let report_path = root.path().join("report.txt");
         if allow {
             let turn = result.unwrap();
-            assert_eq!(turn.stop_reason(), GoalTurnStopReason::Completed);
-            assert_eq!(turn.actions_taken(), 3);
+            assert_eq!(
+                turn.stop_reason(),
+                if pause_after_write {
+                    GoalTurnStopReason::Continued
+                } else {
+                    GoalTurnStopReason::Completed
+                }
+            );
+            if !pause_after_write {
+                assert_eq!(turn.actions_taken(), 3);
+            }
+            let stop_reason = if pause_after_write {
+                let checkpoint = session.export_checkpoint().unwrap();
+                assert!(!String::from_utf8_lossy(&checkpoint).contains("private-tool-fixture-note"));
+                session =
+                    TaskSession::restore_checkpoint_in_workspace(&checkpoint, root.path()).unwrap();
+                let task = session.get_task_mut(task_id).unwrap();
+                let resumed = task.create_turn().unwrap();
+                assert_ne!(resumed, turn_id);
+                task.transition_turn(resumed, TurnState::Running).unwrap();
+                let mut read_saved_report = |_: &str, seen: &[WorkspaceObservation]| match seen {
+                    [] => WorkspaceAction::ReadFile {
+                        path: "report.txt".into(),
+                    },
+                    [WorkspaceObservation::FileRead { path, contents }]
+                        if path == Path::new("report.txt") && contents == "Total items: 9\n" =>
+                    {
+                        WorkspaceAction::Complete {
+                            result: "Saved inventory report read".into(),
+                        }
+                    }
+                    _ => panic!("resume must only read the saved report"),
+                };
+                let finished = run_goal_turn_with_budget(
+                    &mut session,
+                    task_id,
+                    resumed,
+                    goal,
+                    2,
+                    &mut read_saved_report,
+                )
+                .unwrap();
+                assert_eq!(finished.actions_taken(), 2);
+                finished.stop_reason()
+            } else {
+                turn.stop_reason()
+            };
+            assert_eq!(stop_reason, GoalTurnStopReason::Completed);
             assert_eq!(CALLS.load(Ordering::Relaxed), before + 1);
             let report = fs::read_to_string(report_path).unwrap();
             let verifies = report == "Total items: 9\n";
             let outcome = reconcile_task_state_with_checks(
                 &mut session,
                 task_id,
-                turn.stop_reason(),
+                stop_reason,
                 &[RequiredCompletionCheck {
                     id: "inventory_total".into(),
                     description: "Report matches the fixed fixture value".into(),
@@ -538,6 +589,16 @@ fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
             assert_eq!(
                 session.get_task(task_id).unwrap().state(),
                 TaskState::Succeeded
+            );
+            assert_eq!(
+                session
+                    .get_task(task_id)
+                    .unwrap()
+                    .activity_history()
+                    .iter()
+                    .filter(|event| event.summary().kind() == TaskActivityKind::FileCreated)
+                    .count(),
+                1
             );
         } else {
             assert!(matches!(
