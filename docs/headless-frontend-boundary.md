@@ -89,6 +89,32 @@ First acceptance gate: the focused headless fixture must pass with no terminal, 
 
 When a real transport is needed, associate client info, negotiated version/capabilities and authenticated actor separately. The [pinned upstream initialize schema](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/app-server-protocol/schema/json/v1/InitializeParams.json) illustrates the first two fields as a pattern, not a protocol to adopt or a mechanism that authenticates callers.
 
+## Verify a renderer on each terminal
+
+Once a renderer exists, run the same offline smoke scenario on each target
+before making a support claim. Record the commit, OS and architecture,
+terminal and shell, test method, and pass, fail or not-run for each step.
+
+| Target | What to exercise |
+| --- | --- |
+| Linux | Run in a Linux terminal or pseudo-terminal and verify interaction and restoration. |
+| macOS | Run the same scenario in a native macOS terminal or pseudo-terminal; Linux results do not establish macOS behavior. |
+| Windows | Exercise the renderer in a native Windows console or ConPTY session. Report WSL results separately as Linux evidence. |
+
+1. Open the renderer, type and edit multiline text containing Unicode, then
+   resize the terminal while rendering output.
+2. Run a local scripted task with no provider credentials. Distinguish a saved
+   pause, successful completion and explicit cancellation; do not infer task
+   completion from the latest turn or from a disconnected view.
+3. Exit normally, then repeat with an interrupt. Confirm the invoking shell
+   gets back normal input, echo and its usual screen buffer.
+
+Compile checks and headless tests are useful preflight checks, not evidence
+of terminal interaction. Where the host cannot run a workspace operation,
+record it as unsupported or not run rather than substituting a mock and
+claiming native support. This checklist does not change the
+[current platform support](../README.md#platform-support).
+
 ## Renderer reuse, measurement, rollback
 
 The [pinned upstream TUI manifest](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/Cargo.toml) couples Ratatui/crossterm and rendering to protocol/client, login, model, and sandbox crates. Inspect widget/rendering modules for selective reuse; do not import the entire crate or adopt the upstream runtime. The pinned [license](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/LICENSE) and [NOTICE](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/NOTICE) apply to any reuse; review each candidate file and transitive dependency before copying. No source is copied by this note.
