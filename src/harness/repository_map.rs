@@ -156,28 +156,26 @@ where
             Entry::Occupied(mut entry) => entry.get_mut().1.push(location.line),
         }
     }
-    if locations_by_path.len() > MAX_REPOSITORY_MAP_FILES {
+    // Preserve native order unless the file cap would omit some sources.
+    // Above the cap, try conventional root names first, then shallower other
+    // paths that may declare child modules. Keep native order among ties.
+    let mut sources: Vec<_> = locations_by_path.into_iter().collect();
+    if sources.len() > MAX_REPOSITORY_MAP_FILES {
         map.truncated = true;
-    }
-
-    // Sort conventional root filenames ahead of other files only when some
-    // sources would otherwise not be read. Keep native path order within groups.
-    let (roots, other): (Vec<_>, Vec<_>) = if locations_by_path.len() > MAX_REPOSITORY_MAP_FILES {
-        locations_by_path.into_iter().partition(|(path, _)| {
-            matches!(
+        sources.sort_by_cached_key(|(path, _)| {
+            if matches!(
                 path.file_name().and_then(|name| name.to_str()),
                 Some("lib.rs" | "main.rs")
-            )
-        })
-    } else {
-        (Vec::new(), locations_by_path.into_iter().collect())
-    };
+            ) {
+                (false, 0)
+            } else {
+                (true, path.components().count())
+            }
+        });
+    }
     let mut source_bytes = 0_usize;
     let mut entries = Vec::new();
-    for (path, (display_path, matched_lines)) in roots
-        .into_iter()
-        .chain(other)
-        .take(MAX_REPOSITORY_MAP_FILES)
+    for (path, (display_path, matched_lines)) in sources.into_iter().take(MAX_REPOSITORY_MAP_FILES)
     {
         map.files_examined += 1;
         let contents = match read(&path) {
@@ -787,6 +785,82 @@ mod tests {
                 .as_ref()
                 .unwrap()[0],
             "src/frontend.rs"
+        );
+    }
+
+    #[test]
+    fn source_file_cap_prefers_shallower_non_roots_and_preserves_native_ties() {
+        let deep_count = MAX_REPOSITORY_MAP_FILES - 4;
+        let mut files: Vec<_> = (0..deep_count)
+            .rev()
+            .map(|index| format!("a/deep/a{index:03}.rs"))
+            .collect();
+        files.extend(
+            ["z/z.rs", "z/a.rs", "z/deeper/lib.rs", "a/deep/main.rs"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let collect = |files: &[String]| {
+            let mut reads = Vec::new();
+            let map = collect_repository_module_map_with_sources(
+                "Locate target",
+                |_| {
+                    Ok(files
+                        .iter()
+                        .map(|path| WorkspaceSearchLocation {
+                            path: path.into(),
+                            line: 1,
+                        })
+                        .collect())
+                },
+                |path| {
+                    reads.push(path.to_path_buf());
+                    Ok(if path == Path::new("z/a.rs") {
+                        "mod target;"
+                    } else {
+                        "mod other;"
+                    }
+                    .to_owned())
+                },
+            )
+            .unwrap();
+            (reads, map)
+        };
+
+        // At the cap, the complete traversal is still in native path order.
+        let (reads, map) = collect(&files);
+        let mut expected: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        expected.sort();
+        assert_eq!(reads, expected);
+        assert_eq!(map.files_examined, MAX_REPOSITORY_MAP_FILES);
+
+        // Adding one deeper candidate activates the priority order and it
+        // cannot displace either shallower declaration source.
+        let omitted = PathBuf::from("a/deep/z.rs");
+        files.push(omitted.to_str().unwrap().to_owned());
+        let (reads, map) = collect(&files);
+        assert_eq!(map.files_examined, MAX_REPOSITORY_MAP_FILES);
+        assert!(map.truncated);
+        assert_eq!(
+            reads[..5],
+            [
+                "a/deep/main.rs",
+                "z/deeper/lib.rs",
+                "z/a.rs",
+                "z/z.rs",
+                "a/deep/a000.rs"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(reads.last().unwrap(), &PathBuf::from("a/deep/a059.rs"));
+        assert!(!reads.contains(&omitted));
+        assert_eq!(map.modules[0].declared_in, "z/a.rs");
+        assert_eq!(
+            map.modules[0]
+                .conventional_path_candidates
+                .as_ref()
+                .unwrap()[0],
+            "z/a/target.rs"
         );
     }
 
