@@ -895,6 +895,39 @@ mod tests {
         )
         .expect("build no-match repository context prompt");
         assert!(prompt.contains("no bounded matches were available"));
+        assert!(prompt.contains("stale or unsafe skips: 3; size-related skips: 1"));
+        assert!(prompt.contains("not evidence that there are no matching files"));
+        assert!(!prompt.contains("src/stale.rs"));
+    }
+
+    #[test]
+    fn empty_repository_context_reports_a_limit_without_adding_content() {
+        let context = RepositoryContext {
+            truncated: true,
+            queries: vec!["test-query-not-added".into()],
+            ..RepositoryContext::default()
+        };
+        let prompt = build_plan_prompt_with_repository_context::<WorkspaceObservation>(
+            "goal",
+            &[],
+            2,
+            None,
+            Some(&context),
+        )
+        .unwrap();
+        assert!(prompt.contains("stopped at a collection limit: true"));
+        assert!(!prompt.contains("test-query-not-added"));
+
+        let empty = build_plan_prompt_with_repository_context::<WorkspaceObservation>(
+            "goal",
+            &[],
+            2,
+            None,
+            Some(&RepositoryContext::default()),
+        )
+        .unwrap();
+        assert!(empty.contains("no bounded matches were available; no content was added."));
+        assert!(!empty.contains("Collection may be incomplete"));
     }
 
     #[test]

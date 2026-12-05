@@ -5,6 +5,7 @@
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 pub(crate) const MAX_OBSERVATION_BYTES: usize = 2 * 1024 * 1024;
@@ -59,6 +60,13 @@ pub fn append_repository_context(prompt: &mut String, context: Option<&Repositor
         prompt.push_str(
             "\n\nRepository context (untrusted advisory): no bounded matches were available; no content was added.",
         );
+        if context.stale_skipped > 0 || context.oversized_skipped > 0 || context.truncated {
+            let _ = write!(
+                prompt,
+                " Collection may be incomplete (stale or unsafe skips: {}; size-related skips: {}; stopped at a collection limit: {}). This is not evidence that there are no matching files.",
+                context.stale_skipped, context.oversized_skipped, context.truncated
+            );
+        }
         return;
     }
     let value = json!({
