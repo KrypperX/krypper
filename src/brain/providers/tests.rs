@@ -246,7 +246,34 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
         .expect("provider receives observations")
         .contains("Krypper context note: text compacted"));
     assert_eq!(observations, original);
-    assert!(source.take_observation_compaction().is_some());
+    assert!(source.last_observation_compaction.is_some());
+
+    // An unread report belongs to the previous decision, not a new call
+    // cancelled before the adapter receives or compacts any input.
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    let selection = source.choose_action_with_text_deltas(
+        "cancelled streamed decision",
+        &observations,
+        None,
+        Some(&cancelled),
+        &mut |_| panic!("pre-cancelled decision must not emit text"),
+    );
+    assert_eq!(selection.action, WorkspaceAction::Cancel);
+    assert!(selection.tool_call_id.is_none());
+    assert!(source.take_observation_compaction().is_none());
+
+    source.choose_action_with_text_deltas("new decision", &observations, None, None, &mut |_| {});
+    assert!(source.last_observation_compaction.is_some());
+    assert_eq!(
+        source.choose_action_with_cancellation(
+            "cancelled decision",
+            &observations,
+            None,
+            Some(&cancelled)
+        ),
+        WorkspaceAction::Cancel,
+    );
+    assert!(source.take_observation_compaction().is_none());
 }
 
 #[test]
