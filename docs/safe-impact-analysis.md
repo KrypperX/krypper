@@ -64,9 +64,12 @@ second patch executor, shell runner, process authority, or workspace grant.
 - Reference ranges include a workspace-relative path, one-based line, one-based byte columns,
   classification, confidence, and whether the reference remains or may remain after the plan.
   Test paths and public API references are called out separately.
-- Public Rust API changes use conservative lexical checks. Changed public item names are reported
-  as changes; a changed file with stable public names is reported as unknown because signatures,
-  fields, variants, and other members are not parsed. Symbol references use bounded literal search.
+- Public Rust API changes use conservative lexical checks. The analyzer reports changes in
+  supported ASCII declaration names. When the check encounters an unsupported name, such as
+  a raw or non-ASCII identifier, it reports the public API result as unknown instead of
+  producing a shortened ASCII name.
+  A changed file with stable public names is also unknown because signatures, fields, variants,
+  and other members are not parsed. Symbol references use bounded literal search.
   Coverage describes the available **advisory evidence**, not semantic completeness. An
   identifier can match an exact byte range without proving it refers to the same declaration.
   When a nearby non-ASCII character makes the boundary uncertain, the candidate is kept with
