@@ -320,8 +320,12 @@ fn public_declarations(contents: &str) -> Option<BTreeSet<String>> {
     // An empty tail means the item is on another line. Don't call this
     // a complete declaration scan without parsing across lines.
     for line in contents.lines().filter_map(public_declaration_tail) {
+        // Keep the full name token so unsupported Rust identifier spellings
+        // cannot be reported as a different ASCII declaration.
         let mut words = line
-            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .split(|character: char| {
+                character.is_whitespace() || matches!(character, '(' | '<' | ':' | '{' | '=' | ';')
+            })
             .filter(|word| !word.is_empty());
         let mut kind = words.next()?;
         let mut name = words.next()?;
@@ -345,6 +349,12 @@ fn public_declarations(contents: &str) -> Option<BTreeSet<String>> {
         }
         if kind == "static" && name == "mut" {
             name = words.next()?;
+        }
+        let mut name_bytes = name.bytes();
+        if !name_bytes.next().is_some_and(is_identifier_start)
+            || !name_bytes.all(is_identifier_continue)
+        {
+            return None;
         }
         declarations.insert(name.to_owned());
     }
@@ -898,6 +908,33 @@ mod tests {
         assert_eq!(
             public_api_changes(&None, "pub unsafe extern \"C\" fn call() {}\n"),
             (PublicApiStatus::Unknown, Vec::new())
+        );
+    }
+
+    #[test]
+    fn unsupported_public_names_are_not_reported_as_different_ascii_symbols() {
+        for source in [
+            "pub fn r#match() {}\n",
+            "pub struct Café;\n",
+            "pub const ÉLAN: usize = 1;\n",
+        ] {
+            assert_eq!(
+                public_api_changes(&None, source),
+                (PublicApiStatus::Unknown, Vec::new()),
+                "{source:?}"
+            );
+        }
+        let before = Some("pub fn route() {}\n".to_owned());
+        assert_eq!(
+            public_api_changes(&before, "pub fn r#match() {}\n"),
+            (PublicApiStatus::Unknown, Vec::new())
+        );
+        assert_eq!(
+            public_api_changes(&before, "pub fn reroute() {}\n"),
+            (
+                PublicApiStatus::Changed,
+                vec!["removed:route".to_owned(), "added:reroute".to_owned()]
+            )
         );
     }
 
