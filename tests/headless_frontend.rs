@@ -113,6 +113,63 @@ fn each_frontend_selects_presentation_for_the_same_authorized_task() {
 }
 
 #[test]
+fn snapshot_baseline_does_not_enable_history_for_a_snapshot_only_client() {
+    let mut session = TaskSession::new();
+    let task = session.create_task("PRIVATE_FRONTEND_CAPABILITY_GOAL");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    task.create_turn().unwrap();
+    let snapshot_only =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    let history_only =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_HISTORY_CAPABILITY], &[])
+            .unwrap();
+    let baseline = snapshot_only
+        .task_snapshot(&session, task_id)
+        .unwrap()
+        .history_baseline;
+
+    // The host explicitly permits both clients to read this task. The cursor
+    // is a position, not a substitute for negotiating history presentation.
+    session
+        .get_task_mut(task_id)
+        .unwrap()
+        .create_turn()
+        .unwrap();
+    let before = session.export_checkpoint().unwrap();
+    assert_eq!(
+        snapshot_only
+            .prepare_task_history(&session, task_id, Some(baseline), 1)
+            .unwrap_err(),
+        FrontendHistoryError::CapabilityNotNegotiated
+    );
+    assert_eq!(
+        history_only.task_snapshot(&session, task_id),
+        Err(FrontendSnapshotError::CapabilityNotNegotiated)
+    );
+
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let result = history_only
+        .prepare_task_history(&session, task_id, Some(baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(!result.has_more);
+    let events = sink.into_inner().0;
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0].event,
+        StreamEvent::TaskLifecycleChanged { task_id: id, history_position, .. }
+            if id == &task_id.to_string() && *history_position == baseline.lifecycle_position() + 1
+    ));
+    assert!(!serde_json::to_string(&events)
+        .unwrap()
+        .contains("PRIVATE_FRONTEND_CAPABILITY_GOAL"));
+    assert_eq!(session.export_checkpoint().unwrap(), before);
+}
+
+#[test]
 fn snapshot_rebases_a_current_view_without_replaying_old_history() {
     fn add_observed_turn(session: &mut TaskSession, task_id: uuid::Uuid) {
         let task = session.get_task_mut(task_id).unwrap();
