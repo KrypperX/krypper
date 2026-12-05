@@ -309,8 +309,11 @@ fn parse_module_declaration(line: &str) -> Option<String> {
         .split_once("//")
         .map_or(declaration, |(head, _)| head)
         .trim();
-    if let Some(rest) = declaration.strip_prefix("pub ") {
-        declaration = rest;
+    if let Some(rest) = declaration
+        .strip_prefix("pub")
+        .filter(|rest| rest.starts_with([' ', '\t']))
+    {
+        declaration = rest.trim_start_matches([' ', '\t']);
     } else if let Some(rest) = declaration.strip_prefix("pub(") {
         declaration = rest.split_once(')')?.1.trim_start();
     }
@@ -425,6 +428,32 @@ mod tests {
         assert!(!map.modules.iter().any(|entry| entry.name == "inline"));
         assert!(!map.modules.iter().any(|entry| entry.name == "comment_only"));
         assert!(map.bytes <= MAX_REPOSITORY_MAP_CONTEXT_BYTES);
+        assert!(!map.truncated);
+    }
+
+    #[test]
+    fn module_map_accepts_horizontal_spacing_after_public_visibility() {
+        let contents = concat!(
+            "pub\tmod parser;\n",
+            "pub   mod lexer;\n",
+            "pub(crate)\tmod scoped;\n",
+            "public mod not_a_visibility_keyword;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Find parser",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            map.modules
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.line))
+                .collect::<Vec<_>>(),
+            [("parser", 1), ("lexer", 2), ("scoped", 3)]
+        );
         assert!(!map.truncated);
     }
 
