@@ -113,16 +113,22 @@ fn every_documented_scripted_fixture_class_runs_and_links_a_follow_up() {
     spec.fixtures = FixtureClass::all();
     let (report, exit_code, _) = run(&spec);
 
-    assert_eq!(exit_code, EXIT_OK);
     let documented: BTreeSet<FixtureClass> = spec.fixtures.iter().copied().collect();
     for arm in [&report.baseline, &report.candidate] {
         for run in &arm.runs {
             let observed: BTreeSet<FixtureClass> =
                 run.fixtures.iter().map(|fixture| fixture.id).collect();
-            assert_eq!(observed, documented);
-            assert!(run.fixtures.iter().all(|fixture| fixture.success));
+            assert_eq!(observed, documented, "{:?} run {}", arm.arm, run.index);
+            for fixture in &run.fixtures {
+                assert!(
+                    fixture.success,
+                    "fixture {:?} failed in {:?} run {}",
+                    fixture.id, arm.arm, run.index
+                );
+            }
         }
     }
+    assert_eq!(exit_code, EXIT_OK);
     assert_eq!(report.comparison.fixtures.len(), documented.len());
     for distribution in &report.comparison.fixtures {
         assert_eq!(distribution.baseline_success.runs, spec.repeat_runs);
