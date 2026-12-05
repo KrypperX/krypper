@@ -309,6 +309,72 @@ fn snapshot_shows_the_latest_created_turn_without_inferring_activity() {
 }
 
 #[test]
+fn snapshot_distinguishes_verified_task_outcomes_after_identically_completed_turns() {
+    use krypper::harness::verification::{
+        reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
+        CompletionEvidenceSource, RequiredCompletionCheck,
+    };
+
+    let viewer =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    for (status, expected_state) in [
+        (CompletionCheckEvidenceStatus::Passed, TaskState::Succeeded),
+        (CompletionCheckEvidenceStatus::Failed, TaskState::Failed),
+    ] {
+        let mut session = TaskSession::new();
+        let task = session.create_task("PRIVATE_HEADLESS_VERIFICATION_GOAL");
+        let task_id = task.id();
+        task.transition(TaskState::Running).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+        let mut decide = |_: &str, _: &[WorkspaceObservation]| WorkspaceAction::Complete {
+            result: "PRIVATE_HEADLESS_CLAIM".into(),
+        };
+        let result = execution::run_goal_turn_with_budget(
+            &mut session,
+            task_id,
+            turn_id,
+            "completed fixture",
+            1,
+            &mut decide,
+        )
+        .unwrap();
+        assert_eq!(
+            result.stop_reason(),
+            execution::GoalTurnStopReason::Completed
+        );
+        reconcile_task_state_with_checks(
+            &mut session,
+            task_id,
+            result.stop_reason(),
+            &[RequiredCompletionCheck {
+                id: "fixture_result".into(),
+                description: "Independently verify the fixture result".into(),
+            }],
+            &[CompletionCheckEvidence {
+                check_id: "fixture_result".into(),
+                status,
+                source: CompletionEvidenceSource::DeterministicLocalCheck,
+                summary: "Fixture evidence recorded by the host".into(),
+            }],
+        )
+        .unwrap();
+        let checkpoint = session.export_checkpoint().unwrap();
+        let restored = TaskSession::restore_checkpoint(&checkpoint).unwrap();
+        let before_read = restored.export_checkpoint().unwrap();
+        let snapshot = viewer.task_snapshot(&restored, task_id).unwrap();
+        assert_eq!(snapshot.task_id, task_id);
+        assert_eq!(snapshot.state, expected_state);
+        let latest = snapshot.latest_turn.unwrap();
+        assert_eq!(latest.id(), turn_id);
+        assert_eq!(latest.state(), TurnState::Succeeded);
+        assert!(!format!("{snapshot:?}").contains("PRIVATE_HEADLESS_"));
+        assert_eq!(restored.export_checkpoint().unwrap(), before_read);
+    }
+}
+
+#[test]
 fn snapshot_counts_each_pending_and_running_turn_without_inferring_worker_liveness() {
     use krypper::task_lifecycle::TurnOutcome;
 
