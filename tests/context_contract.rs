@@ -117,3 +117,47 @@ fn omitted_non_utf8_files_still_charge_the_advisory_scan_budget() {
     assert_eq!(map.oversized_skipped, 1);
     assert_eq!(map.files_examined, 0);
 }
+
+#[test]
+fn advisory_module_map_reports_current_revision_and_line_after_source_edits() {
+    use krypper::harness::repository_map::collect_repository_module_map;
+    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use std::fs;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("lib.rs");
+    let original = "mod parser;\nmod obsolete;\n";
+    let revised = "// Revised source\nmod parser;\n";
+    fs::write(&path, original).unwrap();
+
+    let mut session = TaskSession::new_in_workspace(fixture.path()).unwrap();
+    let task = session.create_task("Locate parser and obsolete modules");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+    let goal = "Locate parser and obsolete modules";
+    let first = collect_repository_module_map(&session, task_id, turn_id, goal).unwrap();
+    let parser = first
+        .modules
+        .iter()
+        .find(|entry| entry.name == "parser")
+        .unwrap();
+    assert_eq!(parser.declared_in, "lib.rs");
+    assert_eq!(parser.line, 1);
+    // Pinned SHA-256 prefixes of the two complete fixture sources.
+    assert_eq!(parser.revision, "f5a7f2de1530");
+    assert!(first.modules.iter().any(|entry| entry.name == "obsolete"));
+
+    fs::write(&path, revised).unwrap();
+    let current = collect_repository_module_map(&session, task_id, turn_id, goal).unwrap();
+    assert_eq!(current.modules.len(), 1);
+    let parser = &current.modules[0];
+    assert_eq!(parser.name, "parser");
+    assert_eq!(parser.declared_in, "lib.rs");
+    assert_eq!(parser.line, 2);
+    assert_eq!(parser.revision, "67375ca0f9a2");
+    assert!(!current.truncated);
+    assert_eq!(fs::read_to_string(path).unwrap(), revised);
+}
