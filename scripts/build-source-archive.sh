@@ -29,10 +29,10 @@ if ! checkout="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || [[ "$
 fi
 
 revision="${1-HEAD}"
-if ! commit="$(git -C "$root" rev-parse --verify --end-of-options "${revision}^{commit}" 2>/dev/null)"; then
+if ! commit="$(git -C "$root" --no-replace-objects rev-parse --verify --end-of-options "${revision}^{commit}" 2>/dev/null)"; then
     printf 'An existing Git commit is required.\n' >&2
     exit 2
 fi
 
-git -C "$root" -c tar.umask=0022 archive --format=tar \
+git -C "$root" --no-replace-objects -c tar.umask=0022 archive --format=tar \
     --prefix="krypper-${commit}/" "$commit" | gzip -n
