@@ -273,9 +273,9 @@ impl TaskSession {
         ))
     }
 
-    /// Advisory module-map search for an existing authorized running turn.
+    /// Advisory workspace search for an existing authorized running turn.
     /// This does not change the strict native search contract.
-    pub(crate) fn search_advisory_module_locations(
+    pub(crate) fn search_advisory_workspace_locations(
         &self,
         task_id: Uuid,
         turn_id: Uuid,

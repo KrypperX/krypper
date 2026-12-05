@@ -10,7 +10,6 @@ use crate::contracts::goal_turn::{workspace_mutation_target, WorkspaceAction};
 use crate::task_lifecycle::TaskSession;
 use crate::tools::{preview_replace_text, preview_workspace_patch, text_revision};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use uuid::Uuid;
 
 pub(crate) fn analyze_plan(
@@ -126,9 +125,11 @@ pub(crate) fn analyze_plan(
         ));
     }
     let mut omitted_references = Vec::new();
+    let mut omitted_non_utf8_sources = false;
+    let mut omitted_oversized_sources = false;
     'symbol_search: for symbol in candidates.iter().take(MAX_SYMBOL_QUERIES) {
-        let locations =
-            match session.search_workspace_tree_text(task_id, turn_id, Path::new("."), symbol) {
+        let (locations, omissions) =
+            match session.search_advisory_workspace_locations(task_id, turn_id, symbol) {
                 Ok(locations) => locations,
                 Err(_) => {
                     report.coverage = Some(ImpactCoverage::Partial);
@@ -138,6 +139,8 @@ pub(crate) fn analyze_plan(
                     continue;
                 }
             };
+        omitted_non_utf8_sources |= omissions.non_utf8 > 0;
+        omitted_oversized_sources |= omissions.oversized > 0;
         for location in locations {
             if report.references.len() + omitted_references.len() == MAX_IMPACT_REFERENCES {
                 report.coverage = Some(ImpactCoverage::Partial);
@@ -227,6 +230,18 @@ pub(crate) fn analyze_plan(
         }
     }
 
+    if omitted_non_utf8_sources {
+        report.coverage = Some(ImpactCoverage::Partial);
+        report
+            .unknowns
+            .push("non-UTF-8 source files were omitted from reference search".to_owned());
+    }
+    if omitted_oversized_sources {
+        report.coverage = Some(ImpactCoverage::Partial);
+        report
+            .unknowns
+            .push("oversized source files were omitted from reference search".to_owned());
+    }
     if !omitted_references.is_empty() {
         report.coverage = Some(ImpactCoverage::Partial);
         report.unknowns.push(
