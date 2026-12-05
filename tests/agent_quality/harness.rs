@@ -692,7 +692,9 @@ pub fn build_report(
     candidate: ArmResult,
 ) -> Result<(Report, i32), HarnessError> {
     spec.validate()?;
-    if baseline.sha != spec.baseline.sha
+    if baseline.arm != ArmKind::Baseline
+        || candidate.arm != ArmKind::Candidate
+        || baseline.sha != spec.baseline.sha
         || candidate.sha != spec.candidate.sha
         || baseline.config_digest != config_digest(&spec.baseline.config)
         || candidate.config_digest != config_digest(&spec.candidate.config)

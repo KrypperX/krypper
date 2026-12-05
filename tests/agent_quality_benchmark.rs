@@ -337,6 +337,27 @@ fn a_duplicate_fixture_sample_does_not_replace_a_missing_repeat() {
 }
 
 #[test]
+fn report_rejects_mislabeled_benchmark_arms() {
+    let spec = load_spec();
+    let (baseline, candidate) = arms(&spec);
+
+    let mut mislabeled_baseline = baseline.clone();
+    mislabeled_baseline.arm = ArmKind::Candidate;
+    let mut mislabeled_candidate = candidate.clone();
+    mislabeled_candidate.arm = ArmKind::Baseline;
+
+    for (baseline, candidate) in [
+        (mislabeled_baseline, candidate),
+        (baseline, mislabeled_candidate),
+    ] {
+        assert!(matches!(
+            harness::build_report(&spec, provenance(&spec), baseline, candidate),
+            Err(harness::HarnessError::ReportProvenance)
+        ));
+    }
+}
+
+#[test]
 fn report_rejects_invalid_repeat_identity_without_changing_sample_counts() {
     let spec = load_spec();
     assert!(spec.repeat_runs >= 2);
