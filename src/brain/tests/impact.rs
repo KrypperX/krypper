@@ -345,12 +345,11 @@ fn verified_process_failure_correction_is_impact_reviewed_and_reruns_tests() {
         1,
     )
     .expect("initial test plan");
-    let (initial_report, initial_revisions) =
+    let analysis =
         analyze_plan(&session, task_id, turn_id, &initial_plan).expect("analyze initial plan");
     let initial_checked = ImpactCheckedPlan {
         plan: initial_plan,
-        report: initial_report,
-        expected_revisions: initial_revisions,
+        analysis,
     };
 
     let source_patch =

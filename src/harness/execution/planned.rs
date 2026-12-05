@@ -162,17 +162,14 @@ fn run_goal_turn_with_impact_checked_plan_and_gate<D: BoundedDecisionSource + ?S
 ) -> Result<GoalTurnResult, GoalTurnError> {
     match plan {
         Ok(checked) => {
-            let fresh = analyze_plan(session, task_id, turn_id, &checked.plan).is_ok_and(
-                |(report, revisions)| {
-                    report == checked.report && revisions == checked.expected_revisions
-                },
-            );
+            let fresh = analyze_plan(session, task_id, turn_id, &checked.plan)
+                .is_ok_and(|analysis| analysis == checked.analysis);
             let execution_plan = if fresh {
                 Ok(checked.plan)
             } else {
                 Err(WorkspacePlanError::InvalidOperation)
             };
-            let revisions = fresh.then_some(&checked.expected_revisions);
+            let revisions = fresh.then_some(&checked.analysis.expected_revisions);
             run_goal_turn_with_plan_and_revisions::<D, WorkspacePlanError>(
                 session,
                 task_id,
