@@ -634,3 +634,84 @@ fn jsonl_frontend_reconnects_after_a_partial_record_without_cancelling_the_task(
     assert!(!String::from_utf8_lossy(&new_bytes).contains("PRIVATE_HEADLESS_RECONNECT_GOAL"));
     assert_eq!(session.export_checkpoint().unwrap(), before_reconnect);
 }
+
+#[test]
+fn headless_reconnect_rebases_between_distinct_continuations_of_the_same_task() {
+    use krypper::streaming::TaskLifecycleTransition;
+
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut original = TaskSession::new();
+    let task = original.create_task("PRIVATE_SIBLING_FRONTEND_GOAL");
+    task.transition(TaskState::Running).unwrap();
+    let id = task.id();
+    let original_turn = task.create_turn().unwrap();
+    let checkpoint = original.export_checkpoint().unwrap();
+    let mut left = TaskSession::restore_checkpoint(&checkpoint).unwrap();
+    let mut right = TaskSession::restore_checkpoint(&checkpoint).unwrap();
+
+    left.get_task_mut(id).unwrap().cancel().unwrap();
+    let cancelled = client.task_snapshot(&left, id).unwrap();
+    let current = client.task_snapshot(&right, id).unwrap();
+    assert_eq!(cancelled.session_id, current.session_id);
+    assert_eq!(cancelled.task_id, current.task_id);
+    assert_eq!(cancelled.state, TaskState::Cancelled);
+    assert_eq!(current.state, TaskState::Running);
+    assert_eq!(current.latest_turn.unwrap().id(), original_turn);
+
+    assert_eq!(
+        client
+            .prepare_task_history(&right, id, Some(cancelled.history_baseline), 1)
+            .unwrap_err(),
+        FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)
+    );
+    assert_eq!(
+        client
+            .prepare_task_history(&left, id, Some(current.history_baseline), 1)
+            .unwrap_err(),
+        FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)
+    );
+
+    let saved_left = left.export_checkpoint().unwrap();
+    let saved_right = right.export_checkpoint().unwrap();
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let rebased = client
+        .prepare_task_history(&right, id, Some(current.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert_eq!(rebased.acknowledged, current.history_baseline);
+    assert!(!rebased.has_more);
+    assert!(sink.into_inner().0.is_empty());
+    assert_eq!(left.export_checkpoint().unwrap(), saved_left);
+    assert_eq!(right.export_checkpoint().unwrap(), saved_right);
+
+    let next_turn = right.get_task_mut(id).unwrap().create_turn().unwrap();
+    assert_ne!(next_turn, original_turn);
+    let before_follow = right.export_checkpoint().unwrap();
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let followed = client
+        .prepare_task_history(&right, id, Some(rebased.acknowledged), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(!followed.has_more);
+    let events = sink.into_inner().0;
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0].event,
+        StreamEvent::TaskLifecycleChanged {
+            task_id, history_position, transition: TaskLifecycleTransition::TurnCreated { turn_id, state: TurnState::Pending }
+        } if task_id == &id.to_string()
+            && *history_position == current.history_baseline.lifecycle_position() + 1
+            && turn_id == &next_turn.to_string()
+    ));
+    assert!(!serde_json::to_string(&events)
+        .unwrap()
+        .contains("PRIVATE_SIBLING_FRONTEND_GOAL"));
+    assert_eq!(right.export_checkpoint().unwrap(), before_follow);
+}
