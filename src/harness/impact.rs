@@ -172,45 +172,56 @@ fn changed_lines<'a>(
     (start, end, old_changed, new_changed)
 }
 
-fn changed_identifiers(old_lines: &[&str], new_lines: &[&str]) -> BTreeSet<String> {
+fn changed_identifiers(old_lines: &[&str], new_lines: &[&str]) -> (BTreeSet<String>, bool) {
     let old_counts = identifier_counts(old_lines.iter().copied());
     let new_counts = identifier_counts(new_lines.iter().copied());
-    old_counts
+    if old_counts == new_counts {
+        // Frequency deltas alone miss reordered uses, such as swapped call arguments.
+        let old_order = old_lines.iter().flat_map(|line| line_identifiers(line));
+        let new_order = new_lines.iter().flat_map(|line| line_identifiers(line));
+        return (BTreeSet::new(), !old_order.eq(new_order));
+    }
+    let changed = old_counts
         .keys()
         .chain(new_counts.keys())
         .filter(|symbol| old_counts.get(*symbol) != new_counts.get(*symbol))
         .cloned()
-        .collect()
+        .collect();
+    (changed, false)
 }
 
 fn identifier_counts<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeMap<String, usize> {
+    let mut result = BTreeMap::new();
+    for token in lines.flat_map(line_identifiers) {
+        *result.entry(token.to_owned()).or_default() += 1;
+    }
+    result
+}
+
+fn line_identifiers(line: &str) -> impl Iterator<Item = &str> {
     const KEYWORDS: &[&str] = &[
         "as", "async", "await", "bool", "break", "const", "continue", "crate", "else", "enum",
         "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
         "pub", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
         "unsafe", "use", "where", "while", "String", "Option", "Result", "Some", "None",
     ];
-    let mut result = BTreeMap::new();
-    for line in lines {
-        let bytes = line.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            if !is_identifier_start(bytes[index]) {
-                index += 1;
-                continue;
-            }
-            let start = index;
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        while index < bytes.len() && !is_identifier_start(bytes[index]) {
             index += 1;
-            while index < bytes.len() && is_identifier_continue(bytes[index]) {
-                index += 1;
-            }
-            let token = &line[start..index];
-            if !KEYWORDS.contains(&token) {
-                *result.entry(token.to_owned()).or_default() += 1;
-            }
         }
-    }
-    result
+        if index == bytes.len() {
+            return None;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && is_identifier_continue(bytes[index]) {
+            index += 1;
+        }
+        Some(&line[start..index])
+    })
+    .filter(|token| !KEYWORDS.contains(token))
 }
 
 fn public_declaration_tail(line: &str) -> Option<&str> {
@@ -906,6 +917,42 @@ mod tests {
             .0,
             PublicApiStatus::NoChangeDetected
         );
+    }
+
+    #[test]
+    fn reordering_identifiers_with_the_same_counts_is_not_complete_impact_evidence() {
+        for (replacement, expected) in [
+            ("send(beta, alpha)", ImpactCoverage::Partial),
+            ("send( alpha, beta )", ImpactCoverage::Complete),
+        ] {
+            let workspace = TempWorkspace::new();
+            let before = "fn route(alpha: Item, beta: Item) { send(alpha, beta); }\n";
+            fs::write(workspace.path().join("source.rs"), before).unwrap();
+            let (session, task_id, turn_id) = running_session(workspace.path());
+            let plan = WorkspacePlan::try_from_actions(
+                vec![WorkspaceAction::ReplaceText {
+                    path: PathBuf::from("source.rs"),
+                    match_text: "send(alpha, beta)".to_owned(),
+                    replacement_text: replacement.to_owned(),
+                }],
+                1,
+            )
+            .unwrap();
+            let analysis = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+            assert_eq!(analysis.report.coverage, Some(expected));
+            assert_eq!(
+                analysis
+                    .report
+                    .unknowns
+                    .iter()
+                    .any(|note| note.contains("identifier order")),
+                expected == ImpactCoverage::Partial
+            );
+            assert_eq!(
+                fs::read_to_string(workspace.path().join("source.rs")).unwrap(),
+                before
+            );
+        }
     }
 
     #[test]

@@ -82,7 +82,14 @@ pub(crate) fn analyze_plan(
                 file.path.display()
             ));
         }
-        symbols.extend(changed_identifiers(&old_lines, &new_lines));
+        let (changed_symbols, reordered) = changed_identifiers(&old_lines, &new_lines);
+        symbols.extend(changed_symbols);
+        if reordered {
+            report.coverage = Some(ImpactCoverage::Partial);
+            report.unknowns.push(
+                "identifier order changed without a frequency delta; impact is unknown".to_owned(),
+            );
+        }
         let (public_api_status, public_api_symbols) = public_api_changes(&file.before, &file.after);
         if public_api_status == PublicApiStatus::Unknown {
             report.coverage = Some(ImpactCoverage::Partial);
