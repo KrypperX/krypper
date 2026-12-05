@@ -124,6 +124,11 @@ fn invalid_deepseek_stream_never_runs_or_retries_the_action() {
             "data: [DONE]\n\n",
         ),
         ("missing usage fields", json!({}), "data: [DONE]\n\n"),
+        (
+            "truncated field after DONE",
+            json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}),
+            "data: [DONE]\n\ndata: {",
+        ),
     ] {
         let terminal = json!({
             "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
