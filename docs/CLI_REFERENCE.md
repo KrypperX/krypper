@@ -802,6 +802,20 @@ and planner behavior are unchanged. See the
 [bounded retrieval comparison](context-module-map-evaluation.md) for the
 current hand-authored evaluation and its limits.
 
+Each entry identifies the declaring file (`declared_in`), its one-based
+`line`, and a short SHA-256 `revision` of the source bytes read for that
+collection. Re-run the command after editing a source; the previous result
+is not a live index. The revision describes the declaring file, not the
+existence or contents of its conventional path candidates.
+
+An empty result does not prove that the workspace has no modules. Search
+scope, lexical limitations, skipped candidates, or caps can all reduce what
+is reported. Check `truncated`, `stale_skipped`, and `oversized_skipped`
+together. The skip counters describe observed omissions, not an inventory
+of every file. `bytes` measures the serialized module entries, whereas
+`source_bytes_read` measures source read during collection and can include
+the final file discarded at the source cap.
+
 ```sh
 cargo run -- context --goal "Locate parser tokens" --repository-map --workspace "task workspace"
 ```
