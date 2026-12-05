@@ -94,9 +94,6 @@ impl SseDecoder {
                 }
                 continue;
             }
-            if line.first() == Some(&b':') {
-                continue;
-            }
             let line = match std::str::from_utf8(line) {
                 Ok(line) => line,
                 Err(_) => {
@@ -107,6 +104,10 @@ impl SseDecoder {
                     return Err(SseDecodeError::InvalidUtf8);
                 }
             };
+            // Comment contents are ignored, but use the same UTF-8 validation as other lines.
+            if line.starts_with(':') {
+                continue;
+            }
             let (field, value) = line.split_once(':').unwrap_or((line, ""));
             let value = value.strip_prefix(' ').unwrap_or(value);
             match field {
