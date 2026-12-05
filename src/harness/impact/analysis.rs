@@ -134,6 +134,7 @@ pub(crate) fn analyze_plan(
     let mut omitted_references = Vec::new();
     let mut omitted_non_utf8_sources = false;
     let mut omitted_oversized_sources = false;
+    let mut ambiguous_identifier_boundaries = false;
     'symbol_search: for symbol in candidates.iter().take(MAX_SYMBOL_QUERIES) {
         let (locations, omissions) =
             match session.search_advisory_workspace_locations(task_id, turn_id, symbol) {
@@ -201,7 +202,10 @@ pub(crate) fn analyze_plan(
                     after_line.is_none_or(|after| !identifier_ranges(after, symbol).is_empty())
                 }
             };
-            for (start_column, end_column) in ranges {
+            for range in ranges {
+                let start_column = range.start_column;
+                let end_column = range.end_column;
+                let confidence = range.confidence;
                 if report.references.len() + omitted_references.len() == MAX_IMPACT_REFERENCES {
                     report.coverage = Some(ImpactCoverage::Partial);
                     report.truncated = true;
@@ -210,6 +214,8 @@ pub(crate) fn analyze_plan(
                     ));
                     break 'symbol_search;
                 }
+                ambiguous_identifier_boundaries |=
+                    confidence == ImpactEvidenceConfidence::LexicalHeuristic;
                 if let Some(path) = reference_path {
                     report.references.push(ImpactReference {
                         symbol: symbol.clone(),
@@ -218,7 +224,7 @@ pub(crate) fn analyze_plan(
                         start_column,
                         end_column,
                         kind,
-                        confidence: ImpactEvidenceConfidence::ExactSourceRange,
+                        confidence,
                         may_remain_after_plan,
                     });
                 } else {
@@ -230,6 +236,7 @@ pub(crate) fn analyze_plan(
                         start_column,
                         end_column,
                         kind,
+                        confidence,
                         may_remain_after_plan,
                     });
                 }
@@ -237,6 +244,12 @@ pub(crate) fn analyze_plan(
         }
     }
 
+    if ambiguous_identifier_boundaries {
+        report.coverage = Some(ImpactCoverage::Partial);
+        report.unknowns.push(
+            "non-ASCII identifier boundaries could not be confirmed by lexical search".to_owned(),
+        );
+    }
     if omitted_non_utf8_sources {
         report.coverage = Some(ImpactCoverage::Partial);
         report
