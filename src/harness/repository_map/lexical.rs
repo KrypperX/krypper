@@ -1,16 +1,16 @@
 //! Line-preserving lexical filtering for the advisory Rust module map.
 
 /// Keeps top-level Rust code lines while masking comments and string contents. This intentionally
-/// stays a small lexical filter, not a Rust parser; nested inline modules are omitted because the
-/// caller only resolves conventional paths at a source file's module root.
+/// stays a small lexical filter, not a Rust parser or macro expander. Track
+/// delimiters so nested modules and macro token groups do not look top-level.
 pub(super) fn top_level_module_lines(source: &str) -> Vec<String> {
     let masked = mask_non_code(source);
-    let mut brace_depth = 0_usize;
+    let mut delimiter_depth = 0_usize;
     let mut attribute_depth = 0_usize;
     masked
         .lines()
         .map(|line| {
-            let is_top_level = brace_depth == 0;
+            let is_top_level = delimiter_depth == 0;
             let is_top_level_attribute =
                 attribute_depth > 0 || (is_top_level && line.trim_start().starts_with("#["));
             if is_top_level_attribute {
@@ -25,8 +25,8 @@ pub(super) fn top_level_module_lines(source: &str) -> Vec<String> {
             }
             for byte in line.bytes() {
                 match byte {
-                    b'{' => brace_depth = brace_depth.saturating_add(1),
-                    b'}' => brace_depth = brace_depth.saturating_sub(1),
+                    b'{' | b'(' | b'[' => delimiter_depth = delimiter_depth.saturating_add(1),
+                    b'}' | b')' | b']' => delimiter_depth = delimiter_depth.saturating_sub(1),
                     _ => {}
                 }
             }

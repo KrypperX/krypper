@@ -95,7 +95,8 @@ only when the selected provider returns them.
   also counts as an unusable omission, without emitting its path or contents. Its bytes still
   count toward the scan cap. Containment, ignore-file validation, read-time errors and aggregate
   ceilings are unchanged. Direct/native search and ordinary snippets remain strict.
-  Outer attributes may end on the declaration line. A direct or conditional Rust path
+  Delimited macro token groups are not top-level declarations. The map does not expand
+  macros. Outer attributes may end on the declaration line. A direct or conditional Rust path
   override still suppresses conventional candidates without reading an override target;
   the map does not evaluate build settings. When more than 64 Rust source paths qualify, the map first
   considers matching files named lib.rs or main.rs, which can hold useful root declarations.

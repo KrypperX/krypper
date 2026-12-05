@@ -687,6 +687,45 @@ mod tests {
     }
 
     #[test]
+    fn parenthesis_and_bracket_macro_tokens_are_not_module_declarations() {
+        let contents = concat!(
+            "macro_rules! round (\n",
+            "    () => (\n",
+            "        mod round_tokens;\n",
+            "    );\n",
+            ");\n",
+            "macro_rules! square [\n",
+            "    () => [\n",
+            "        pub mod bracket_tokens;\n",
+            "    ];\n",
+            "];\n",
+            "#[cfg(all())]\n",
+            "pub mod actual;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let entries: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.line))
+            .collect();
+        assert_eq!(entries, [("actual", 12)]);
+        assert_eq!(
+            map.modules[0]
+                .conventional_path_candidates
+                .as_ref()
+                .unwrap()[0],
+            "src/actual.rs"
+        );
+    }
+
+    #[test]
     fn same_line_outer_attributes_keep_declarations_and_conservative_path_candidates() {
         let contents = concat!(
             "#[cfg(all())] pub mod conventional;\n",
@@ -765,6 +804,39 @@ mod tests {
         assert_eq!(ordinary.line, 5);
         assert_eq!(
             ordinary.conventional_path_candidates.as_ref().unwrap()[0],
+            "src/ordinary.rs"
+        );
+    }
+
+    #[test]
+    fn bracket_delimited_macro_after_an_attribute_does_not_emit_a_module() {
+        let contents = concat!(
+            "macro_rules! discard { ($($tokens:tt)*) => {} }\n",
+            "#[cfg(all())] discard! [\n",
+            "    mod phantom;\n",
+            "];\n",
+            "mod ordinary;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let names: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["ordinary"]);
+        assert_eq!(map.modules[0].line, 5);
+        assert_eq!(
+            map.modules[0]
+                .conventional_path_candidates
+                .as_ref()
+                .unwrap()[0],
             "src/ordinary.rs"
         );
     }
