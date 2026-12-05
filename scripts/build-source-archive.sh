@@ -35,4 +35,4 @@ if ! commit="$(git -C "$root" --no-replace-objects rev-parse --verify --end-of-o
 fi
 
 git -C "$root" --no-replace-objects -c tar.umask=0022 archive --format=tar \
-    --prefix="krypper-${commit}/" "$commit" | gzip -n
+    --prefix="krypper-${commit}/" "$commit" | env -u GZIP gzip -n -6
