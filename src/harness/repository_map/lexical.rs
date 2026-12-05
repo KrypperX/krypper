@@ -14,9 +14,14 @@ pub(super) fn top_level_module_lines(source: &str) -> Vec<String> {
             let is_top_level_attribute =
                 attribute_depth > 0 || (is_top_level && line.trim_start().starts_with("#["));
             if is_top_level_attribute {
-                // Preserve attribute delimiters across macro bodies. Still count braces:
-                // an attribute and an inline module can start on the same line.
-                attribute_depth = remaining_attribute_brackets(line, attribute_depth);
+                // Retain only an unfinished outer attribute. Delimiters in
+                // following code belong to that code, not to the attribute.
+                let mut rest = line.trim_start();
+                while !rest.is_empty() && (attribute_depth > 0 || rest.starts_with("#[")) {
+                    let (end, remaining) = outer_attribute_prefix(rest, attribute_depth);
+                    attribute_depth = remaining;
+                    rest = rest[end..].trim_start();
+                }
             }
             for byte in line.bytes() {
                 match byte {
@@ -50,15 +55,6 @@ pub(super) fn outer_attribute_prefix(line: &str, mut depth: usize) -> (usize, us
         }
     }
     (line.len(), depth)
-}
-
-// Strings and comments have already been masked.
-fn remaining_attribute_brackets(line: &str, depth: usize) -> usize {
-    line.bytes().fold(depth, |remaining, byte| match byte {
-        b'[' => remaining + 1,
-        b']' => remaining.saturating_sub(1),
-        _ => remaining,
-    })
 }
 
 fn mask_non_code(source: &str) -> String {

@@ -739,6 +739,37 @@ mod tests {
     }
 
     #[test]
+    fn bracketed_tokens_in_an_attributed_macro_do_not_become_module_declarations() {
+        let contents = concat!(
+            "macro_rules! discard { ($($tokens:tt)*) => {} }\n",
+            "#[cfg(all())] discard! { [\n",
+            "    mod phantom;\n",
+            "] }\n",
+            "mod ordinary;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let names: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["ordinary"]);
+        let ordinary = &map.modules[0];
+        assert_eq!(ordinary.line, 5);
+        assert_eq!(
+            ordinary.conventional_path_candidates.as_ref().unwrap()[0],
+            "src/ordinary.rs"
+        );
+    }
+
+    #[test]
     fn malformed_unicode_character_escape_does_not_hide_later_modules() {
         let contents = "let invalid = '\\u{not_hex}';\nmod visible;\n";
         let locations = search_locations("src/lib.rs", contents);
