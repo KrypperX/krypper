@@ -4,7 +4,9 @@ This dry run builds from one committed source revision, packages the two
 Linux binaries, then runs the CLI from the extracted bundle with an empty
 home and an empty directory as its PATH. The build host needs Bash, Git,
 Rust/Cargo, Python 3, and standard Linux tools including gzip, tar, install
-and sha256sum. This is not an installer, a signed artifact, or proof the
+and sha256sum. The bundle retains the project's Apache-2.0 license and the
+MIT notice for the embedded models.dev catalog, along with its recorded
+provenance. This is not an installer, a signed artifact, or proof the
 binaries run on another Linux distribution.
 
 From a trusted Krypper checkout, run this block as a unit. Set
@@ -36,15 +38,19 @@ already cached.
   install -m 755 "$work/build/release/krypper" "$bundle/bin/"
   install -m 755 "$work/build/release/krypper-sandbox-runner" "$bundle/bin/"
   cp LICENSE "$bundle/"
+  mkdir -p "$bundle/notices/models-dev"
+  cp snapshots/models-dev/LICENSE snapshots/models-dev/metadata.json "$bundle/notices/models-dev/"
   "$bundle/bin/krypper" --version > "$bundle/VERSION"
   printf '%s\n' "$revision" > "$bundle/SOURCE_COMMIT"
-  tar -czf "$work/$name.partial" -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT
+  tar -czf "$work/$name.partial" -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT notices
   mv -- "$work/$name.partial" "$work/$name"
   python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
   (cd "$work" && sha256sum --check SHA256SUMS)
 
   tar -xzf "$work/$name" -C "$work/extracted"
   cmp LICENSE "$work/extracted/LICENSE"
+  cmp snapshots/models-dev/LICENSE "$work/extracted/notices/models-dev/LICENSE"
+  cmp snapshots/models-dev/metadata.json "$work/extracted/notices/models-dev/metadata.json"
   test "$(cat "$work/extracted/SOURCE_COMMIT")" = "$revision"
   test -x "$work/extracted/bin/krypper-sandbox-runner"
   cd "$work/workspace"
@@ -63,5 +69,6 @@ already cached.
 
 The test retains the temporary directory for inspection. It checks both
 packaged paths but does not run the sandbox helper. A checksum is not a
-signature; separately verify third-party notices, runtime prerequisites and
-target coverage before distributing a real release.
+signature. Before distributing a real release, verify the complete
+third-party notice set (including Rust dependencies), runtime
+prerequisites, and target coverage.
