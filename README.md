@@ -12,6 +12,7 @@
   <a href="https://www.rust-lang.org/"><img alt="Language: Rust" src="https://img.shields.io/badge/language-Rust-B7410E?logo=rust&amp;logoColor=white"></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-2563EB"></a>
   <a href="#platform-support"><img alt="Status: In development" src="https://img.shields.io/badge/status-in%20development-64748B"></a>
+  <a href="https://github.com/sponsors/BomThatchakorn"><img alt="Sponsor Krypper on GitHub" src="https://img.shields.io/badge/Sponsor-Krypper-ea4aaa?logo=githubsponsors&amp;logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -147,7 +148,17 @@ Krypper is an independent open-source project. You can help make it better by:
 - Contributing code, tests, and documentation.
 - Starring the [repository](https://github.com/KrypperX/krypper) and sharing it with others.
 
-Financial sponsorship details will be published when a verified funding channel is available. Support would help sustain development, testing, infrastructure, and model API experimentation.
+### Financial support
+
+Support Krypper through [GitHub Sponsors](https://github.com/sponsors/BomThatchakorn). Sponsorships are received through the project maintainer's account, `@BomThatchakorn`, to help sustain independent open-source development, testing, infrastructure, and AI model experimentation.
+
+Monthly and one-time sponsorship options are available through the Sponsors page. Sponsorship is voluntary and does not imply a commitment to specific features, delivery dates, or support services.
+
+### Sponsors & supporters
+
+Thank you to everyone who supports Krypper, financially or through contributions, feedback, and community participation.
+
+Visit the [GitHub Sponsors profile](https://github.com/sponsors/BomThatchakorn) for public sponsor recognition and current sponsorship options. Sponsor names or logos may be acknowledged here with their consent and appropriate attribution; private sponsorships will not be disclosed.
 
 ## Contributing
 
