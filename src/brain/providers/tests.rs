@@ -1105,45 +1105,59 @@ fn groq_stream_allows_missing_optional_id_and_usage() {
 }
 
 #[test]
-fn groq_stream_pre_cancel_sends_no_http_request() {
+fn compatible_stream_pre_cancel_sends_no_http_request() {
     use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local no-request listener");
-    listener
-        .set_nonblocking(true)
-        .expect("set nonblocking listener");
-    let endpoint = format!(
-        "http://{}/",
-        listener.local_addr().expect("listener address")
-    );
-    let mut source = super::OpenAiCompatibleDecisionSource::new(
-        "openai/gpt-oss-120b",
-        OpenAiCompatibleCredentials::Groq {
-            api_key: "local-groq-test-key".to_owned(),
-        },
-        1,
-    )
-    .expect("build built-in Groq source");
-    source.core.endpoint = endpoint;
-    let cancellation = AtomicBool::new(true);
+    let _groq_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _deepseek_flag = RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "1");
+    for (model, credentials) in [
+        (
+            "openai/gpt-oss-120b",
+            OpenAiCompatibleCredentials::Groq {
+                api_key: "local-groq-test-key".to_owned(),
+            },
+        ),
+        (
+            "deepseek-flash",
+            OpenAiCompatibleCredentials::DeepSeek {
+                api_key: "local-deepseek-test-key".to_owned(),
+            },
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local no-request listener");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking listener");
+        let endpoint = format!(
+            "http://{}/",
+            listener.local_addr().expect("listener address")
+        );
+        let mut source = super::OpenAiCompatibleDecisionSource::new(model, credentials, 1)
+            .expect("build built-in compatible source");
+        source.core.endpoint = endpoint;
+        let cancellation = AtomicBool::new(true);
 
-    let action = source.choose_action_with_cancellation(
-        "complete this task",
-        &[],
-        None,
-        Some(&cancellation),
-    );
+        let action = source.choose_action_with_cancellation(
+            "complete this task",
+            &[],
+            None,
+            Some(&cancellation),
+        );
 
-    assert_eq!(action, WorkspaceAction::Cancel);
-    assert!(matches!(
-        listener.accept(),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
-    ));
+        assert_eq!(action, WorkspaceAction::Cancel, "{model}");
+        assert_eq!(source.take_token_usage(), None, "{model}");
+        assert!(
+            matches!(
+                listener.accept(),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+            ),
+            "{model} unexpectedly connected"
+        );
+    }
 }
 
 #[test]
