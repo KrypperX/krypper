@@ -96,7 +96,10 @@ only when the selected provider returns them.
   count toward the scan cap. Containment, ignore-file validation, read-time errors and aggregate
   ceilings are unchanged. Direct/native search and ordinary snippets remain strict.
   A direct or conditional Rust path override suppresses conventional candidates; the map does
-  not evaluate build settings.
+  not evaluate build settings. When more than 64 Rust source paths qualify, the map first
+  considers matching files named lib.rs or main.rs, which can hold useful root declarations.
+  These names are hints, not proof of Cargo crate roots. Native path order stays the same
+  within each group; source counts, byte ceilings, and path rules do not change.
 - Observation compaction changes only a model-facing copy. It preserves structured outcome
   metadata, compacts older text first, and annotates shortened text with original byte count and a
   digest. The TaskSession observations remain authoritative. If required structure cannot fit, the

@@ -160,10 +160,24 @@ where
         map.truncated = true;
     }
 
+    // Sort conventional root filenames ahead of other files only when some
+    // sources would otherwise not be read. Keep native path order within groups.
+    let (roots, other): (Vec<_>, Vec<_>) = if locations_by_path.len() > MAX_REPOSITORY_MAP_FILES {
+        locations_by_path.into_iter().partition(|(path, _)| {
+            matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("lib.rs" | "main.rs")
+            )
+        })
+    } else {
+        (Vec::new(), locations_by_path.into_iter().collect())
+    };
     let mut source_bytes = 0_usize;
     let mut entries = Vec::new();
-    for (path, (display_path, matched_lines)) in
-        locations_by_path.into_iter().take(MAX_REPOSITORY_MAP_FILES)
+    for (path, (display_path, matched_lines)) in roots
+        .into_iter()
+        .chain(other)
+        .take(MAX_REPOSITORY_MAP_FILES)
     {
         map.files_examined += 1;
         let contents = match read(&path) {
@@ -727,6 +741,53 @@ mod tests {
         assert_eq!(map.modules.len(), 1);
         assert_eq!(map.modules[0].declared_in, valid.to_str().unwrap());
         assert_eq!(map.modules[0].name, "parser");
+    }
+
+    #[test]
+    fn source_file_cap_keeps_later_conventional_root_declarations() {
+        let root = "src/lib.rs";
+        let mut files: Vec<_> = (0..MAX_REPOSITORY_MAP_FILES)
+            .map(|index| format!("src/a{index:03}.rs"))
+            .collect();
+        files.push(root.to_owned());
+        let mut reads = Vec::new();
+        let map = collect_repository_module_map_with_sources(
+            "Locate frontend",
+            |_| {
+                Ok(files
+                    .iter()
+                    .map(|path| WorkspaceSearchLocation {
+                        path: path.into(),
+                        line: 1,
+                    })
+                    .collect())
+            },
+            |path| {
+                let name = path.to_str().unwrap();
+                reads.push(name.to_owned());
+                Ok(if name == root {
+                    "mod frontend;"
+                } else {
+                    "mod unrelated;"
+                }
+                .to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(reads.len(), MAX_REPOSITORY_MAP_FILES);
+        assert_eq!(reads.first().unwrap(), root);
+        assert_eq!(reads[1], "src/a000.rs");
+        assert_eq!(reads.last().unwrap(), "src/a062.rs");
+        assert!(map.truncated);
+        assert_eq!(map.modules[0].declared_in, root);
+        assert_eq!(map.modules[0].name, "frontend");
+        assert_eq!(
+            map.modules[0]
+                .conventional_path_candidates
+                .as_ref()
+                .unwrap()[0],
+            "src/frontend.rs"
+        );
     }
 
     #[test]
