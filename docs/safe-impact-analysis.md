@@ -75,10 +75,11 @@ second patch executor, shell runner, process authority, or workspace grant.
   reordered identifiers with unchanged counts, or changed operators or numeric thresholds that
   leave identifier counts and order unchanged. A change that looks like spacing to the lexical
   scan is not proof of unchanged behavior.
-- Search follows applicable `.gitignore` rules and skips `.git` metadata directories. It reports
-  oversized or non-UTF-8 source omissions without presenting them as evidence that no references
-  exist. If a matched path cannot be represented as UTF-8, the public report omits that path and
-  range rather than substituting a different filename.
+- Search follows applicable `.gitignore` rules and skips `.git` metadata directories. A completed
+  reference search can report oversized or non-UTF-8 files it skipped. If no reference search
+  runs or a search fails, the absence of an omission warning does not establish that those files
+  were absent or inspected. If a matched path cannot be represented as UTF-8, the public report
+  omits that path and range rather than substituting a different filename.
 - Search failures, stale ranges, symbol limits, and result limits are unknown or truncated
   evidence. The separate `limitations` field describes what the scanner cannot resolve, including
   Rust semantics, macros, generated code, and indirect dependencies.
