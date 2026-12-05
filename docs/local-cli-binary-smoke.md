@@ -47,7 +47,7 @@ already cached.
   chmod 0644 "$bundle/LICENSE" "$bundle/VERSION" "$bundle/SOURCE_COMMIT" \
     "$bundle/notices/models-dev/LICENSE" "$bundle/notices/models-dev/metadata.json"
   env -u TAR_OPTIONS -u GZIP LC_ALL=C tar --format=ustar --sort=name \
-    --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --mode='a=rX,u+w' \
+    --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --mode='a=rX,u+w,a-s,a-t' \
     --use-compress-program='gzip -n -6' -cf "$work/$name.partial" \
     -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT notices
   mv -- "$work/$name.partial" "$work/$name"
@@ -76,8 +76,9 @@ already cached.
 
 Packaging the same input bytes with matching GNU tar and gzip versions gives
 the same archive bytes. The recipe fixes executable bits by bundle path and
-normalizes entry order, ownership, commit timestamps, and the gzip header. This
-does not demonstrate that rebuilding the Linux binaries gives identical bytes.
+strips special permission bits from archive entries, including setgid inherited
+by staging directories. Entry order, ownership, commit timestamps, and the gzip
+header are normalized. This does not demonstrate reproducible binary builds.
 
 The test retains the temporary directory for inspection. It checks both
 packaged paths but does not run the sandbox helper. A checksum is not a
