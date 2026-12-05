@@ -33,6 +33,14 @@ broken writer does not cancel the task; the fixture observes cancellation
 only after the host separately changes task state. This is an in-process
 fixture, not a guarantee of remote delivery or exactly-once processing.
 
+Even a complete JSONL frame can be visible to the receiver before a flush
+fails. The [flush-failure fixture](../tests/headless_frontend.rs) shows that
+the producer's acknowledged cursor still stops at the last successfully
+flushed record. Reconnect from that cursor; the receiver may see the complete
+frame again with a different delivery sequence. De-duplicate it by task,
+history kind and position, not by delivery sequence or the presence of a
+newline. Re-reading the metadata does not rerun the underlying action.
+
 For an activity indicator, a snapshot also reports counts of turns in the
 pending and running lifecycle states. These counts come from the same
 authoritative view as the cursor, not from the newest turn, history paging
