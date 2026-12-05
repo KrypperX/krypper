@@ -45,6 +45,46 @@ new runs additionally print full result JSON sizes, not prompt bytes or tokens.
 Timing is especially noisy at three repeats
 and should not be treated as a performance claim.
 
+## Pinned product-source diagnostic
+
+On Krypper commit `3d35b803b5c81271ed0347ef43599e10e7d1a733`, an offline CLI
+run against a clean Git archive gave no actionable retrieval output from the
+repository root. For each goal below, bounded search returned no snippets and
+three size-related omissions, while the module map returned no entries, one
+size-related omission, and a truncation flag. The archive contains
+`snapshots/models-dev/api.json` (3,482,210 bytes), above the existing
+per-file limit. In a separate archive copy, adding only that file to the
+existing workspace ignore rules changed both modes to a non-UTF-8 search
+error; it did not recover root-level retrieval. No product ignore rules or
+workspace limits were changed. The empty root output is not evidence of zero
+recall in a working retriever.
+
+As an independent scope diagnostic, we used the existing `--workspace`
+option to bind both modes to the archive's `src` directory. Each goal in
+the table is the literal CLI goal; expected paths below are relative to
+`src`. A hit uses the same path comparison as the synthetic benchmark:
+a snippet path for search, or a conventional path candidate for the map.
+
+| Goal | Expected paths | Search hits | Map hits | Entry-array bytes, search / map |
+| --- | --- | ---: | ---: | ---: |
+| Locate initialize provider session checkpoint | core/lifecycle/checkpoint.rs | 0/1 | 1/1 | 999 / 4,076 |
+| Locate history_cursor and event replay | streaming/replay.rs | 0/1 | 0/1 | 1,040 / 3,955 |
+| Locate contextual excerpt truncation and module discovery | harness/context.rs, harness/repository_map.rs | 0/2 | 0/2 | 1,028 / 3,955 |
+| Locate frontend snapshot capabilities | frontend.rs | 1/1 | 0/1 | 838 / 3,955 |
+
+Both modes reported truncation on all four source-scoped goals. They reached
+one of five labelled paths each, and the hits were different; the measured
+array bytes were not equal even though the ceiling was unchanged. This is
+one repository and four hand-picked navigation goals, not a held-out dataset
+or a model, token, latency, or task-success comparison.
+
+To reproduce, build the binary at `3d35b803b5c81271ed0347ef43599e10e7d1a733` with
+`cargo build --locked --offline --bin krypper` and extract `git archive 3d35b80` to a
+separate directory. Run `krypper context --workspace <archive>/src --goal "<goal>"`
+from outside the archive, once as written and once with `--repository-map`.
+Use the archive root instead of `<archive>/src` to repeat the root diagnostic.
+The run above used Rust 1.89.0 on Linux, without calling a model.
+
 ## Limits and decision
 
 These tasks and expected paths were authored alongside the implementation.
