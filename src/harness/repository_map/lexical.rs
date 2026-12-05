@@ -1,27 +1,32 @@
 //! Line-preserving lexical filtering for the advisory Rust module map.
 
 /// Keeps top-level Rust code lines while masking comments and string contents. This intentionally
-/// stays a small lexical filter, not a Rust parser; nested inline modules are omitted because the
-/// caller only resolves conventional paths at a source file's module root.
+/// stays a small lexical filter, not a Rust parser or macro expander. Track
+/// delimiters so nested modules and macro token groups do not look top-level.
 pub(super) fn top_level_module_lines(source: &str) -> Vec<String> {
     let masked = mask_non_code(source);
-    let mut brace_depth = 0_usize;
+    let mut delimiter_depth = 0_usize;
     let mut attribute_depth = 0_usize;
     masked
         .lines()
         .map(|line| {
-            let is_top_level = brace_depth == 0;
+            let is_top_level = delimiter_depth == 0;
             let is_top_level_attribute =
                 attribute_depth > 0 || (is_top_level && line.trim_start().starts_with("#["));
             if is_top_level_attribute {
-                // Preserve attribute delimiters across macro bodies. Still count braces:
-                // an attribute and an inline module can start on the same line.
-                attribute_depth = remaining_attribute_brackets(line, attribute_depth);
+                // Retain only an unfinished outer attribute. Delimiters in
+                // following code belong to that code, not to the attribute.
+                let mut rest = line.trim_start();
+                while !rest.is_empty() && (attribute_depth > 0 || rest.starts_with("#[")) {
+                    let (end, remaining) = outer_attribute_prefix(rest, attribute_depth);
+                    attribute_depth = remaining;
+                    rest = rest[end..].trim_start();
+                }
             }
             for byte in line.bytes() {
                 match byte {
-                    b'{' => brace_depth = brace_depth.saturating_add(1),
-                    b'}' => brace_depth = brace_depth.saturating_sub(1),
+                    b'{' | b'(' | b'[' => delimiter_depth = delimiter_depth.saturating_add(1),
+                    b'}' | b')' | b']' => delimiter_depth = delimiter_depth.saturating_sub(1),
                     _ => {}
                 }
             }
@@ -34,13 +39,22 @@ pub(super) fn top_level_module_lines(source: &str) -> Vec<String> {
         .collect()
 }
 
-// Strings and comments have already been masked.
-pub(super) fn remaining_attribute_brackets(line: &str, depth: usize) -> usize {
-    line.bytes().fold(depth, |remaining, byte| match byte {
-        b'[' => remaining + 1,
-        b']' => remaining.saturating_sub(1),
-        _ => remaining,
-    })
+/// Split one outer attribute's masked tokens from any following code. The
+/// caller starts at "#[" or supplies the depth from earlier lines.
+pub(super) fn outer_attribute_prefix(line: &str, mut depth: usize) -> (usize, usize) {
+    for (index, byte) in line.bytes().enumerate() {
+        match byte {
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return (index + 1, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+    (line.len(), depth)
 }
 
 fn mask_non_code(source: &str) -> String {

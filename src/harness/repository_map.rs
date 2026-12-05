@@ -8,7 +8,7 @@ use super::context::{
 };
 use crate::task_lifecycle::{TaskSession, WorkspaceSearchLocation};
 use crate::tools::AdvisorySearchOmissions;
-use lexical::{remaining_attribute_brackets, top_level_module_lines};
+use lexical::{outer_attribute_prefix, top_level_module_lines};
 use serde::Serialize;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,21 +224,25 @@ where
         let mut attribute = String::new();
         for (index, line) in lines.iter().enumerate() {
             let line_number = index + 1;
-            let trimmed = line.trim_start();
-            if trimmed.is_empty() || trimmed.starts_with("//") {
+            let mut rest = line.trim_start();
+            if rest.is_empty() || rest.starts_with("//") {
                 continue;
             }
-            if attribute_depth > 0 || trimmed.starts_with("#[") {
-                attribute.push_str(trimmed);
+            while !rest.is_empty() && (attribute_depth > 0 || rest.starts_with("#[")) {
+                let (end, remaining) = outer_attribute_prefix(rest, attribute_depth);
+                attribute.push_str(&rest[..end]);
                 attribute.push(' ');
-                attribute_depth = remaining_attribute_brackets(trimmed, attribute_depth);
+                attribute_depth = remaining;
                 if attribute_depth == 0 {
                     custom_path_attribute |= attribute_may_override_module_path(&attribute);
                     attribute.clear();
                 }
+                rest = rest[end..].trim_start();
+            }
+            if rest.is_empty() {
                 continue;
             }
-            if let Some(name) = parse_module_declaration(line) {
+            if let Some(name) = parse_module_declaration(rest) {
                 if current_matches.contains(&line_number) {
                     entries.push(RepositoryModuleEntry {
                         name: name.clone(),
@@ -680,6 +684,161 @@ mod tests {
         assert!(map.modules.iter().all(|entry| {
             !["block_comment", "raw_string", "inline_child"].contains(&entry.name.as_str())
         }));
+    }
+
+    #[test]
+    fn parenthesis_and_bracket_macro_tokens_are_not_module_declarations() {
+        let contents = concat!(
+            "macro_rules! round (\n",
+            "    () => (\n",
+            "        mod round_tokens;\n",
+            "    );\n",
+            ");\n",
+            "macro_rules! square [\n",
+            "    () => [\n",
+            "        pub mod bracket_tokens;\n",
+            "    ];\n",
+            "];\n",
+            "#[cfg(all())]\n",
+            "pub mod actual;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let entries: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.line))
+            .collect();
+        assert_eq!(entries, [("actual", 12)]);
+        assert_eq!(
+            map.modules[0]
+                .conventional_path_candidates
+                .as_ref()
+                .unwrap()[0],
+            "src/actual.rs"
+        );
+    }
+
+    #[test]
+    fn same_line_outer_attributes_keep_declarations_and_conservative_path_candidates() {
+        let contents = concat!(
+            "#[cfg(all())] pub mod conventional;\n",
+            "#[allow(dead_code)] #[path = \"custom_target.rs\"] mod renamed;\n",
+            "#[cfg_attr(\n",
+            "    all(), path = \"conditional_target.rs\"\n",
+            ")] mod conditional;\n",
+            "#[path = \"never_read.rs\"] mod nested { mod inner; }\n",
+            "mod ordinary;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let entries: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.line,
+                    &entry.conventional_path_candidates,
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (
+                    "conventional",
+                    1,
+                    &Some(vec![
+                        "src/conventional.rs".into(),
+                        "src/conventional/mod.rs".into()
+                    ])
+                ),
+                ("renamed", 2, &None),
+                ("conditional", 5, &None),
+                (
+                    "ordinary",
+                    7,
+                    &Some(vec!["src/ordinary.rs".into(), "src/ordinary/mod.rs".into()])
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn bracketed_tokens_in_an_attributed_macro_do_not_become_module_declarations() {
+        let contents = concat!(
+            "macro_rules! discard { ($($tokens:tt)*) => {} }\n",
+            "#[cfg(all())] discard! { [\n",
+            "    mod phantom;\n",
+            "] }\n",
+            "mod ordinary;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let names: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["ordinary"]);
+        let ordinary = &map.modules[0];
+        assert_eq!(ordinary.line, 5);
+        assert_eq!(
+            ordinary.conventional_path_candidates.as_ref().unwrap()[0],
+            "src/ordinary.rs"
+        );
+    }
+
+    #[test]
+    fn bracket_delimited_macro_after_an_attribute_does_not_emit_a_module() {
+        let contents = concat!(
+            "macro_rules! discard { ($($tokens:tt)*) => {} }\n",
+            "#[cfg(all())] discard! [\n",
+            "    mod phantom;\n",
+            "];\n",
+            "mod ordinary;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Locate modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let names: Vec<_> = map
+            .modules
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["ordinary"]);
+        assert_eq!(map.modules[0].line, 5);
+        assert_eq!(
+            map.modules[0]
+                .conventional_path_candidates
+                .as_ref()
+                .unwrap()[0],
+            "src/ordinary.rs"
+        );
     }
 
     #[test]
