@@ -36,6 +36,19 @@ the offline catalog check:
 cargo run --locked --example generate_model_catalog -- --check
 ```
 
+For changes to public Rust API documentation, test the examples and check
+the generated reference for broken links or links to private items. From
+the repository root in a POSIX shell:
+
+```sh
+cargo test --doc --locked
+RUSTDOCFLAGS='-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links' cargo doc --locked --lib --no-deps
+```
+
+Add `--offline` to both commands if the locked dependencies are already
+cached. This builds a local reference; it does not publish documentation
+or replace the required GitHub checks.
+
 Host-only sandbox fixtures are intentionally ignored in ordinary test runs.
 Run them only on a provisioned Linux host after checking the requirements in
 [`docs/real-sandbox-fixtures.md`](docs/real-sandbox-fixtures.md), and report
