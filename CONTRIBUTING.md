@@ -59,12 +59,15 @@ never put those credentials or private request content in a pull request.
 ## Local source archive dry run
 
 On Linux, generate a source archive from a committed revision using Bash,
-Git and gzip. Use the full commit ID when recording build evidence:
+Git and gzip. Start in the checkout root. Create a fresh, private staging
+directory for each run and use the full commit ID when recording evidence:
 
 ```sh
-commit="$(git rev-parse --verify HEAD)"
-bash scripts/build-source-archive.sh "$commit" > "krypper-$commit.tar.gz"
-sha256sum "krypper-$commit.tar.gz"
+commit="$(git rev-parse --verify HEAD)" &&
+  stage="$(mktemp -d)" &&
+  archive_name="krypper-$commit.tar.gz" &&
+  bash scripts/build-source-archive.sh "$commit" > "$stage/$archive_name" &&
+  sha256sum "$stage/$archive_name"
 ```
 
 The archive uses the committed Git tree, not staged, modified or untracked
@@ -78,32 +81,32 @@ archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.
 Review the archive contents before sharing it.
 
-For a local staging directory with more than one candidate artifact, use the
-checksum helper to list only the files you intend to include. Give their
-basenames explicitly; the helper does not discover or publish artifacts.
+Use the same private staging directory to generate and verify checksums.
+Do not share it between runs or change its artifacts during verification.
+Give the intended basenames explicitly; the helper does not discover or
+publish artifacts.
 
 ```sh
 python3 scripts/release_checksums.py --write "$stage" "$archive_name" &&
   (cd "$stage" && sha256sum --check SHA256SUMS)
 ```
 
-Here, `stage` is the staging directory and `archive_name` is a filename in
-it. Add more basenames to checksum more artifacts. With `--write`, a failed
+Add more basenames only for artifacts staged by this run. With `--write`, a failed
 generation leaves any existing list intact; only verify the list after the
 command succeeds. The list records file contents, not who built or published
 them.
 
 ### Smoke-test a local install without a model
 
-After reviewing the source archive above, run this from the directory
-containing it, with `commit` still set to the archived revision. This installs
-a debug build into a disposable directory, not into your usual Cargo bin path.
-Add `--offline` to `cargo install` if the locked dependencies are cached.
+After reviewing the source archive above, keep `stage`, `archive_name` and
+`commit` from that run. This installs a debug build into a disposable directory,
+not into your usual Cargo bin path. Add `--offline` to `cargo install` if the
+locked dependencies are cached.
 
 ```sh
 (
   set -eu
-  archive="$PWD/krypper-$commit.tar.gz"
+  archive="$stage/$archive_name"
   pilot="$(mktemp -d)"
   printf 'Pilot directory: %s\n' "$pilot"
   mkdir "$pilot/home" "$pilot/workspace"
