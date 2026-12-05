@@ -108,6 +108,11 @@ impl CliFallbackRuntime {
         self.last_observation_compaction.take()
     }
 
+    fn clear_attempt_diagnostics(&mut self) {
+        self.last_token_usage = None;
+        self.last_observation_compaction = None;
+    }
+
     fn source_for(
         &mut self,
         selection: &RoutingSelection,
@@ -250,8 +255,7 @@ impl FallbackRuntime for CliFallbackRuntime {
         cancellation: Option<&AtomicBool>,
     ) -> FallbackProviderResponse {
         // An early return before provider entry has no attempt diagnostics.
-        self.last_token_usage = None;
-        self.last_observation_compaction = None;
+        self.clear_attempt_diagnostics();
         if self.is_cancelled() || task_cancellation_requested(cancellation) {
             return FallbackProviderResponse::complete(WorkspaceAction::Cancel);
         }
@@ -339,6 +343,13 @@ impl fmt::Display for FallbackReconciliationError {
 impl Error for FallbackReconciliationError {}
 
 impl TaskDecisionSource {
+    fn clear_fallback_attempt_diagnostics(&mut self) {
+        // Routing may stop before CliFallbackRuntime::decide is called.
+        if let Self::Fallback(source) = self {
+            source.runtime_mut().clear_attempt_diagnostics();
+        }
+    }
+
     pub(super) fn choose_action_with_text_deltas(
         &mut self,
         goal: &str,
@@ -347,6 +358,7 @@ impl TaskDecisionSource {
         cancellation: Option<&AtomicBool>,
         on_text: &mut dyn FnMut(String),
     ) -> DecisionSelection {
+        self.clear_fallback_attempt_diagnostics();
         match self {
             Self::Single { source, .. } => source.choose_action_with_text_deltas(
                 goal,
@@ -404,6 +416,7 @@ impl BoundedDecisionSource for TaskDecisionSource {
         goal: &str,
         observations: &[WorkspaceObservation],
     ) -> WorkspaceAction {
+        self.clear_fallback_attempt_diagnostics();
         match self {
             Self::Single { source, .. } => source.choose_action(goal, observations),
             Self::Fallback(source) => source.choose_action(goal, observations),
@@ -430,6 +443,7 @@ impl BoundedDecisionSource for TaskDecisionSource {
         observations: &[WorkspaceObservation],
         guidance: Option<&str>,
     ) -> WorkspaceAction {
+        self.clear_fallback_attempt_diagnostics();
         match self {
             Self::Single { source, .. } => {
                 source.choose_action_with_root_project_guidance(goal, observations, guidance)
@@ -447,6 +461,7 @@ impl BoundedDecisionSource for TaskDecisionSource {
         guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
     ) -> WorkspaceAction {
+        self.clear_fallback_attempt_diagnostics();
         match self {
             Self::Single { source, .. } => {
                 source.choose_action_with_cancellation(goal, observations, guidance, cancellation)
@@ -464,6 +479,7 @@ impl BoundedDecisionSource for TaskDecisionSource {
         guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
     ) -> crate::contracts::goal_turn::DecisionSelection {
+        self.clear_fallback_attempt_diagnostics();
         match self {
             Self::Single { source, .. } => {
                 source.choose_action_with_metadata(goal, observations, guidance, cancellation)
@@ -816,7 +832,7 @@ mod tests {
 
         let invalid_selection = RoutingSelection {
             provider: Some("unsupported-fixture-provider".to_owned()),
-            ..selection
+            ..selection.clone()
         };
         let response = runtime.decide_with_cancellation(
             &invalid_selection,
@@ -831,6 +847,47 @@ mod tests {
         );
         assert!(runtime.take_observation_compaction().is_none());
         assert_eq!(runtime.take_token_usage(), None);
+
+        runtime.initial_source = Some((
+            selection.clone(),
+            ModelDecisionSource::from_source_for_test(
+                AdapterId::new("cli-fallback-cancellation-test"),
+                CancellationProbe {
+                    forwarded: Arc::clone(&forwarded),
+                },
+            ),
+        ));
+        runtime.decide_with_cancellation(
+            &selection,
+            "attempt with unread diagnostics",
+            &observations,
+            None,
+            Some(&cancellation),
+        );
+        assert_eq!(runtime.last_token_usage, Some(USAGE));
+        assert!(runtime.last_observation_compaction.is_some());
+        let mut source = TaskDecisionSource::Fallback(Box::new(
+            FallbackDecisionSource::new(
+                crate::fallback::FallbackPolicy::default(),
+                AutomaticRoutingRequest::default(),
+                selection,
+                vec![],
+                runtime,
+            )
+            .expect("wrap the fallback runtime"),
+        ));
+        forwarded.store(false, Ordering::SeqCst);
+        cancellation.store(true, Ordering::SeqCst);
+        let response = source.choose_action_with_metadata(
+            "stopped before the fallback runtime dispatches",
+            &[],
+            None,
+            Some(&cancellation),
+        );
+        assert_eq!(response.action, WorkspaceAction::Cancel);
+        assert!(!forwarded.load(Ordering::SeqCst));
+        assert!(source.take_observation_compaction().is_none());
+        assert_eq!(source.take_token_usage(), None);
     }
 
     #[cfg(unix)]
