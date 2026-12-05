@@ -128,6 +128,7 @@ where
         ..RepositoryContext::default()
     };
     let mut seen_paths = BTreeSet::new();
+    let mut search_limit_hit = false;
     for (index, query) in context.queries.clone().into_iter().enumerate() {
         let locations = match search(&query) {
             Ok(locations) => locations,
@@ -136,6 +137,7 @@ where
             }
             Err(RepositoryContextError::SearchFailed(message)) if is_oversized_error(&message) => {
                 context.oversized_skipped += 1;
+                search_limit_hit = true;
                 continue;
             }
             Err(error) => return Err(error),
@@ -149,7 +151,7 @@ where
             break;
         }
     }
-    context.truncated |= omitted_oversized_query;
+    context.truncated |= omitted_oversized_query || search_limit_hit;
     context.bytes = serde_json::to_string(&context.snippets)
         .map_or(0, |encoded| encoded.len().min(MAX_REPOSITORY_CONTEXT_BYTES));
     Ok(context)
@@ -913,7 +915,7 @@ mod tests {
         assert!(context.snippets.is_empty());
         assert_eq!(context.stale_skipped, 3);
         assert_eq!(context.oversized_skipped, 1);
-        assert!(!context.truncated);
+        assert!(context.truncated);
 
         let prompt = build_plan_prompt_with_repository_context(
             "value alpha beta",
@@ -1139,9 +1141,39 @@ mod tests {
         .unwrap();
 
         assert_eq!(context.oversized_skipped, 1);
+        assert!(!context.truncated);
         assert_eq!(context.stale_skipped, 1);
         assert_eq!(context.snippets.len(), 1);
         assert_eq!(context.snippets[0].path, "current.txt");
+    }
+
+    #[test]
+    fn size_limited_search_marks_incomplete_coverage_but_keeps_later_hits() {
+        for message in ["file exceeds 1 MiB", "search exceeds 16 MiB scan limit"] {
+            let mut searched = Vec::new();
+            let context = collect_repository_context_with_sources(
+                "alpha beta",
+                |query| {
+                    searched.push(query.to_owned());
+                    if query == "alpha" {
+                        return Err(RepositoryContextError::SearchFailed(message.to_owned()));
+                    }
+                    Ok(vec![WorkspaceSearchLocation {
+                        path: "current.rs".into(),
+                        line: 1,
+                    }])
+                },
+                |_| Ok("beta: current source".into()),
+            )
+            .unwrap();
+
+            assert_eq!(searched, ["alpha", "beta"]);
+            assert!(context.truncated);
+            assert_eq!(context.oversized_skipped, 1);
+            assert_eq!(context.snippets.len(), 1);
+            assert_eq!(context.snippets[0].path, "current.rs");
+            assert_eq!(context.snippets[0].query, "beta");
+        }
     }
 
     #[test]
