@@ -7,7 +7,7 @@ use crate::streaming::{
     history_cursor_at_validated_positions, prepare_live_task_history_page, LiveTaskHistoryPage,
     TaskHistoryCursor, TaskHistoryReadError,
 };
-use crate::task_lifecycle::{TaskSession, TaskState, TurnSnapshot};
+use crate::task_lifecycle::{TaskSession, TaskState, TurnSnapshot, TurnState};
 use std::{error::Error, fmt};
 use uuid::Uuid;
 
@@ -94,6 +94,11 @@ pub struct FrontendTaskSnapshot {
     /// This may be pending or terminal and does not authorize commands or
     /// identify every active turn.
     pub latest_turn: Option<TurnSnapshot>,
+    /// Count of turns in the pending lifecycle state at this snapshot.
+    pub pending_turn_count: usize,
+    /// Count of turns in the running lifecycle state, not proof of a live
+    /// worker, active provider request, or permission to issue a command.
+    pub running_turn_count: usize,
     /// End of both logs at the time of the snapshot. Use only to start a
     /// fresh, current-state view; this is not an acknowledgement of records
     /// the frontend has not read. Older history still needs a separate read.
@@ -148,6 +153,7 @@ impl FrontendProtocol {
     /// task view. The host must already have authorized the caller to read it.
     /// The snapshot carries neither tool authority nor a saved checkpoint.
     ///
+    /// The state counts use the task's existing turns, without copying them.
     /// A snapshot-only frontend can observe a task even when it does not
     /// support history pages. A newer pending turn does not imply that the
     /// earlier running turn stopped, or that the task was saved.
@@ -175,6 +181,8 @@ impl FrontendProtocol {
     /// let turn = view.latest_turn.expect("host created a turn");
     /// assert_eq!(turn.id(), newest);
     /// assert_eq!(turn.state(), TurnState::Pending);
+    /// assert_eq!(view.pending_turn_count, 1);
+    /// assert_eq!(view.running_turn_count, 1);
     /// assert!(!client.supports_task_history());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -190,11 +198,22 @@ impl FrontendProtocol {
             .get_task(task_id)
             .ok_or(FrontendSnapshotError::TaskNotFound)?;
         let positions = task.history_high_water_marks();
+        let turns = task.turns();
+        let (mut pending_turn_count, mut running_turn_count) = (0, 0);
+        for turn in turns {
+            match turn.state() {
+                TurnState::Pending => pending_turn_count += 1,
+                TurnState::Running => running_turn_count += 1,
+                _ => {}
+            }
+        }
         Ok(FrontendTaskSnapshot {
             session_id: session.id(),
             task_id,
             state: task.state(),
-            latest_turn: task.turns().last().map(TurnSnapshot::from_turn),
+            latest_turn: turns.last().map(TurnSnapshot::from_turn),
+            pending_turn_count,
+            running_turn_count,
             history_baseline: history_cursor_at_validated_positions(session, task_id, positions),
         })
     }

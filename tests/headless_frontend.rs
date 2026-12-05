@@ -252,6 +252,70 @@ fn snapshot_shows_the_latest_created_turn_without_inferring_activity() {
 }
 
 #[test]
+fn snapshot_counts_each_pending_and_running_turn_without_inferring_worker_liveness() {
+    use krypper::task_lifecycle::TurnOutcome;
+
+    let viewer =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    let mut session = TaskSession::new();
+    let task = session.create_task("PRIVATE_FRONTEND_TURN_COUNTS");
+    let id = task.id();
+    let before = session.export_checkpoint().unwrap();
+    let empty = viewer.task_snapshot(&session, id).unwrap();
+    assert_eq!((empty.pending_turn_count, empty.running_turn_count), (0, 0));
+    assert_eq!(session.export_checkpoint().unwrap(), before);
+
+    let task = session.get_task_mut(id).unwrap();
+    task.transition(TaskState::Running).unwrap();
+    let first = task.create_turn().unwrap();
+    let second = task.create_turn().unwrap();
+    task.transition_turn(first, TurnState::Running).unwrap();
+    task.transition_turn(second, TurnState::Running).unwrap();
+    task.create_turn().unwrap();
+    let newest = task.create_turn().unwrap();
+
+    let live = viewer.task_snapshot(&session, id).unwrap();
+    assert_eq!(live.latest_turn.unwrap().id(), newest);
+    assert_eq!(live.latest_turn.unwrap().state(), TurnState::Pending);
+    assert_eq!((live.pending_turn_count, live.running_turn_count), (2, 2));
+
+    session
+        .complete_turn(
+            id,
+            first,
+            TurnOutcome::Success {
+                result: "PRIVATE_TURN_RESULT".into(),
+            },
+        )
+        .unwrap();
+    let after_one = viewer.task_snapshot(&session, id).unwrap();
+    assert_eq!(
+        (after_one.pending_turn_count, after_one.running_turn_count),
+        (2, 1)
+    );
+    assert_eq!(after_one.state, TaskState::Running);
+    assert!(
+        after_one.history_baseline.lifecycle_position()
+            > live.history_baseline.lifecycle_position()
+    );
+
+    session.get_task_mut(id).unwrap().cancel().unwrap();
+    let checkpoint = session.export_checkpoint().unwrap();
+    let restored = TaskSession::restore_checkpoint(&checkpoint).unwrap();
+    let stopped = viewer.task_snapshot(&restored, id).unwrap();
+    assert_eq!(
+        (stopped.pending_turn_count, stopped.running_turn_count),
+        (0, 0)
+    );
+    assert_eq!(stopped.state, TaskState::Cancelled);
+    assert_eq!(stopped.latest_turn.unwrap().id(), newest);
+    assert_eq!(stopped.latest_turn.unwrap().state(), TurnState::Cancelled);
+    assert!(!format!("{stopped:?}").contains("PRIVATE_"));
+    assert_eq!(restored.export_checkpoint().unwrap(), checkpoint);
+}
+
+#[test]
 fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
     use std::error::Error;
 
