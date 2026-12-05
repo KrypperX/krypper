@@ -182,8 +182,9 @@ impl TaskSession {
     ///
     /// # Errors
     ///
-    /// Returns [`TaskSessionWorkspaceErrorKind::CaptureFailed`] if the path cannot be resolved,
-    /// opened, or verified as a directory, and [`TaskSessionWorkspaceErrorKind::PlatformUnavailable`]
+    /// Returns [`CaptureFailed`](crate::task_lifecycle::TaskSessionWorkspaceErrorKind::CaptureFailed)
+    /// if the path cannot be resolved, opened, or verified as a directory, and
+    /// [`PlatformUnavailable`](crate::task_lifecycle::TaskSessionWorkspaceErrorKind::PlatformUnavailable)
     /// when native workspace containment is not implemented on the current platform.
     ///
     /// # Example

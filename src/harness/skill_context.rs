@@ -42,8 +42,8 @@ pub fn append_skill_context(prompt: &mut String, context: Option<&SkillContext>)
 
 /// Build a task prompt with host-activated skills appended.
 ///
-/// Without a non-empty context the prompt is byte-identical to
-/// [`build_task_prompt_with_project_guidance`].
+/// Without a non-empty skill context this returns the ordinary task prompt,
+/// byte for byte, with any supplied project guidance preserved.
 pub fn build_task_prompt_with_project_guidance_and_skills(
     goal: &str,
     observations: &[WorkspaceObservation],

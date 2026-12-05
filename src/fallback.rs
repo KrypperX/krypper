@@ -1,7 +1,8 @@
 //! Opt-in, bounded planning and execution for model fallback and provider
 //! switching.
 //!
-//! The planner is pure. [`FallbackDecisionSource`] owns one model decision
+//! The planner is pure. [`FallbackDecisionSource`](crate::fallback::FallbackDecisionSource)
+//! owns one model decision
 //! across bounded routes before returning one action to Harness. Every
 //! retry receives the same goal and authoritative observations, and Harness has
 //! not dispatched an action from the failed decision.
