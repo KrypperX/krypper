@@ -180,13 +180,7 @@ where
             if attribute_depth > 0 || trimmed.starts_with("#[") {
                 attribute.push_str(trimmed);
                 attribute.push(' ');
-                for byte in trimmed.bytes() {
-                    match byte {
-                        b'[' => attribute_depth += 1,
-                        b']' => attribute_depth = attribute_depth.saturating_sub(1),
-                        _ => {}
-                    }
-                }
+                attribute_depth = remaining_attribute_brackets(trimmed, attribute_depth);
                 if attribute_depth == 0 {
                     custom_path_attribute |= attribute_may_override_module_path(&attribute);
                     attribute.clear();
@@ -260,10 +254,18 @@ fn goal_terms(goal: &str) -> BTreeSet<String> {
 fn top_level_module_lines(source: &str) -> Vec<String> {
     let masked = mask_non_code(source);
     let mut brace_depth = 0_usize;
+    let mut attribute_depth = 0_usize;
     masked
         .lines()
         .map(|line| {
             let is_top_level = brace_depth == 0;
+            let is_top_level_attribute =
+                attribute_depth > 0 || (is_top_level && line.trim_start().starts_with("#["));
+            if is_top_level_attribute {
+                // Preserve attribute delimiters across macro bodies. Still count braces:
+                // an attribute and an inline module can start on the same line.
+                attribute_depth = remaining_attribute_brackets(line, attribute_depth);
+            }
             for byte in line.bytes() {
                 match byte {
                     b'{' => brace_depth = brace_depth.saturating_add(1),
@@ -271,13 +273,22 @@ fn top_level_module_lines(source: &str) -> Vec<String> {
                     _ => {}
                 }
             }
-            if is_top_level {
+            if is_top_level || is_top_level_attribute {
                 line.to_owned()
             } else {
                 String::new()
             }
         })
         .collect()
+}
+
+// Strings and comments have already been masked.
+fn remaining_attribute_brackets(line: &str, depth: usize) -> usize {
+    line.bytes().fold(depth, |remaining, byte| match byte {
+        b'[' => remaining + 1,
+        b']' => remaining.saturating_sub(1),
+        _ => remaining,
+    })
 }
 
 fn mask_non_code(source: &str) -> String {
@@ -609,6 +620,40 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    #[test]
+    fn multiline_braced_attributes_keep_following_modules_visible() {
+        let contents = concat!(
+            "#[doc = concat! {\n",
+            "    \"first\", \"second\"\n",
+            "}]\n",
+            "mod documented;\n",
+            "#[cfg(unix)] mod inline {\n",
+            "    #[doc = concat! {\n",
+            "        \"inside\"\n",
+            "    }]\n",
+            "    mod nested;\n",
+            "}\n",
+            "mod sibling;\n",
+        );
+        let map = collect_repository_module_map_with_sources(
+            "modules",
+            |_| Ok(search_locations("src/lib.rs", contents)),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            map.modules
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.line))
+                .collect::<Vec<_>>(),
+            [("documented", 4), ("sibling", 11)]
+        );
+        assert!(map
+            .modules
+            .iter()
+            .all(|entry| entry.conventional_path_candidates.is_some()));
     }
 
     #[test]
