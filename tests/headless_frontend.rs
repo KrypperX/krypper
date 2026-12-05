@@ -450,7 +450,21 @@ fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
         "unsupported required frontend capability"
     );
 
-    let history = FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor);
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut original = TaskSession::new();
+    let id = original.create_task("Synthetic frontend task").id();
+    let snapshot = client.task_snapshot(&original, id).unwrap();
+    let checkpoint = original.export_checkpoint().unwrap();
+    let restored = TaskSession::restore_checkpoint(&checkpoint).unwrap();
+
+    let history = client
+        .prepare_task_history(&restored, id, Some(snapshot.history_baseline), 1)
+        .unwrap_err();
     let boxed: Box<dyn Error> = history.into();
     assert!(boxed.to_string().contains("history cursor"));
     assert_eq!(
@@ -459,9 +473,16 @@ fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
             .and_then(|source| source.downcast_ref::<TaskHistoryReadError>()),
         Some(&TaskHistoryReadError::ExpiredCursor)
     );
+
+    let unrelated = TaskSession::new();
+    let missing = client.task_snapshot(&unrelated, id).unwrap_err();
+    assert_eq!(missing, FrontendSnapshotError::TaskNotFound);
+    assert_eq!(missing.to_string(), "task does not exist in this session");
     assert_eq!(
-        FrontendSnapshotError::TaskNotFound.to_string(),
-        "task does not exist in this session"
+        client
+            .prepare_task_history(&unrelated, id, None, 1)
+            .unwrap_err(),
+        FrontendHistoryError::History(TaskHistoryReadError::TaskNotFound)
     );
 }
 
