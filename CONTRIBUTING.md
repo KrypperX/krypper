@@ -142,6 +142,9 @@ distinguish a saved pause from success, so the smoke test checks both outcomes.
 It leaves the temporary directory for inspection. This checks a caller-directed
 local install only, not a release package or live provider compatibility.
 
+To exercise a prebuilt package without Cargo on the runtime PATH, follow the
+[local Linux binary bundle smoke test](docs/local-cli-binary-smoke.md).
+
 ## CI queue and recovery
 
 Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
