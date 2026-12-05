@@ -1147,7 +1147,7 @@ fn groq_stream_pre_cancel_sends_no_http_request() {
 }
 
 #[test]
-fn groq_stream_cancellation_after_a_complete_looking_call_returns_cancel() {
+fn compatible_stream_cancellation_after_a_complete_looking_call_returns_cancel() {
     use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction};
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1155,46 +1155,66 @@ fn groq_stream_cancellation_after_a_complete_looking_call_returns_cancel() {
     use std::time::Duration;
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
-    let prefix = concat!(
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
-        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
-    );
-    let fixture = serve_partial_sse(prefix, "data: [DONE]\n\n");
-    let mut source = super::OpenAiCompatibleDecisionSource::new(
-        "openai/gpt-oss-120b",
-        OpenAiCompatibleCredentials::Groq {
-            api_key: "local-groq-test-key".to_owned(),
-        },
-        1,
-    )
-    .expect("build built-in Groq source");
-    source.core.endpoint = fixture.endpoint.clone();
-    let cancellation = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&cancellation);
-    let worker = std::thread::spawn(move || {
-        source.choose_action_with_cancellation("complete this task", &[], None, Some(&signal))
-    });
-    fixture
-        .request_received
-        .recv_timeout(Duration::from_secs(3))
-        .expect("one request received");
-    fixture
-        .prefix_written
-        .recv_timeout(Duration::from_secs(3))
-        .expect("complete-looking call prefix written");
+    let _groq_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _deepseek_flag = RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "1");
+    let tool_delta = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fixture\",\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{\\\"result\\\":\\\"done\\\"}\"}}]},\"finish_reason\":null}]}\n\n";
+    let groq_finish =
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n";
+    let deepseek_finish = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n";
+    for (model, credentials, finish) in [
+        (
+            "openai/gpt-oss-120b",
+            OpenAiCompatibleCredentials::Groq {
+                api_key: "local-groq-test-key".to_owned(),
+            },
+            groq_finish,
+        ),
+        (
+            "deepseek-flash",
+            OpenAiCompatibleCredentials::DeepSeek {
+                api_key: "local-deepseek-test-key".to_owned(),
+            },
+            deepseek_finish,
+        ),
+    ] {
+        let prefix = format!("{tool_delta}{finish}");
+        let fixture = serve_partial_sse(prefix, "data: [DONE]\n\n");
+        let mut source = super::OpenAiCompatibleDecisionSource::new(model, credentials, 1)
+            .expect("build built-in compatible source");
+        source.core.endpoint = fixture.endpoint.clone();
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&cancellation);
+        let worker = std::thread::spawn(move || {
+            source.choose_action_with_cancellation("complete this task", &[], None, Some(&signal))
+        });
+        fixture
+            .request_received
+            .recv_timeout(Duration::from_secs(3))
+            .expect("one request received");
+        fixture
+            .prefix_written
+            .recv_timeout(Duration::from_secs(3))
+            .expect("complete-looking call prefix written");
 
-    cancellation.store(true, Ordering::SeqCst);
-    assert_eq!(
-        worker.join().expect("join cancelled Groq decision"),
-        WorkspaceAction::Cancel
-    );
-    fixture
-        .release_suffix
-        .send(())
-        .expect("release test server");
-    let request = fixture.server.join().expect("join partial SSE server");
-    assert!(String::from_utf8_lossy(&request).starts_with("POST "));
+        cancellation.store(true, Ordering::SeqCst);
+        assert_eq!(
+            worker.join().expect("join cancelled compatible decision"),
+            WorkspaceAction::Cancel
+        );
+        fixture
+            .release_suffix
+            .send(())
+            .expect("release test server");
+        let request = fixture.server.join().expect("join partial SSE server");
+        assert!(request.starts_with(b"POST "));
+        let body_start = request
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&request[body_start + 4..]).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body["stream"], true);
+    }
 }
 
 #[test]
@@ -1567,7 +1587,7 @@ struct PartialSseServer {
     server: std::thread::JoinHandle<Vec<u8>>,
 }
 
-fn serve_partial_sse(prefix: &'static str, suffix: &'static str) -> PartialSseServer {
+fn serve_partial_sse(prefix: impl Into<String>, suffix: &'static str) -> PartialSseServer {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -1578,6 +1598,7 @@ fn serve_partial_sse(prefix: &'static str, suffix: &'static str) -> PartialSseSe
     let (request_received_tx, request_received) = mpsc::sync_channel(0);
     let (prefix_written_tx, prefix_written) = mpsc::sync_channel(0);
     let (release_suffix, release_suffix_rx) = mpsc::channel();
+    let prefix = prefix.into();
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().expect("accept request");
         socket
