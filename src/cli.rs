@@ -74,6 +74,14 @@ fn run_with(
     }
 
     let arguments = &args[1..];
+    if command_name == "--version" {
+        if !arguments.is_empty() {
+            return usage_error(error, None, &unrecognized_arguments(arguments, 0));
+        }
+        writeln!(output, "krypper {}", env!("CARGO_PKG_VERSION"))?;
+        return Ok(0);
+    }
+
     match command_name {
         "show" => run_show(arguments, output, error),
         "list" => run_list(arguments, output, error),

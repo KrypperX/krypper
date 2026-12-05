@@ -284,6 +284,25 @@ fn help_prints_usage_and_succeeds() {
     assert!(output.status.success());
     assert!(stdout(&output).contains("usage: krypper"));
     assert!(stdout(&output).contains("{show,list,write,task,task-history,models,context,setup}"));
+    assert!(stdout(&output).contains("--version"));
+}
+
+#[test]
+fn version_prints_the_build_package_version_without_running_a_command() {
+    let directory = TempDir::new();
+    let output = run(Some(directory.path()), &["--version"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!("krypper ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+    assert!(stderr(&output).is_empty());
+
+    let extra = run(Some(directory.path()), &["--version", "list"]);
+    assert_eq!(extra.status.code(), Some(2));
+    assert!(stdout(&extra).is_empty());
+    assert!(stderr(&extra).contains("unrecognized arguments: list"));
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
 }
 
 #[test]
