@@ -176,19 +176,24 @@ fn changed_lines<'a>(
 fn changed_identifiers(old_lines: &[&str], new_lines: &[&str]) -> (BTreeSet<String>, bool) {
     let old_counts = identifier_counts(old_lines.iter().copied());
     let new_counts = identifier_counts(new_lines.iter().copied());
-    if old_counts == new_counts {
-        // Frequency deltas alone miss reordered uses, such as swapped call arguments.
-        let old_order = old_lines.iter().flat_map(|line| line_identifiers(line));
-        let new_order = new_lines.iter().flat_map(|line| line_identifiers(line));
-        return (BTreeSet::new(), !old_order.eq(new_order));
-    }
-    let changed = old_counts
+    let changed: BTreeSet<String> = old_counts
         .keys()
         .chain(new_counts.keys())
         .filter(|symbol| old_counts.get(*symbol) != new_counts.get(*symbol))
         .cloned()
         .collect();
-    (changed, false)
+    // Compare the remaining identifiers independently of frequency changes:
+    // adding an unrelated identifier must not hide swapped existing arguments.
+    let old_order = old_lines
+        .iter()
+        .flat_map(|line| line_identifiers(line))
+        .filter(|token| !changed.contains(*token));
+    let new_order = new_lines
+        .iter()
+        .flat_map(|line| line_identifiers(line))
+        .filter(|token| !changed.contains(*token));
+    let reordered = !old_order.eq(new_order);
+    (changed, reordered)
 }
 
 fn identifier_counts<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeMap<String, usize> {
@@ -986,9 +991,11 @@ mod tests {
     }
 
     #[test]
-    fn reordering_identifiers_with_the_same_counts_is_not_complete_impact_evidence() {
+    fn reordering_count_stable_identifiers_is_not_complete_impact_evidence() {
         for (replacement, expected) in [
             ("send(beta, alpha)", ImpactCoverage::Partial),
+            ("send(beta, alpha, extra)", ImpactCoverage::Partial),
+            ("send(alpha, beta, extra)", ImpactCoverage::Complete),
             ("send( alpha, beta )", ImpactCoverage::Complete),
         ] {
             let workspace = TempWorkspace::new();

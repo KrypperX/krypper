@@ -87,7 +87,8 @@ pub(crate) fn analyze_plan(
         if reordered {
             report.coverage = Some(ImpactCoverage::Partial);
             report.unknowns.push(
-                "identifier order changed without a frequency delta; impact is unknown".to_owned(),
+                "identifier order changed among symbols with unchanged counts; impact is unknown"
+                    .to_owned(),
             );
         }
         let (public_api_status, public_api_symbols) = public_api_changes(&file.before, &file.after);
