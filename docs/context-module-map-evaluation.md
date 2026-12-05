@@ -136,6 +136,45 @@ archive ignore rules, or run a model. The next evaluation should isolate
 whether the missed targets are absent at collection or fall out when the
 bounded candidate list is selected before changing ranking or limits.
 
+## Root-level follow-up: shallower declaration sources
+
+On the same unmodified `3d35b803b5c81271ed0347ef43599e10e7d1a733` archive, compare
+the conventional-root baseline `04443f02a1354594463441d17cc490416b75d47b` with
+this revision. From the candidate checkout, build both binaries and pass the
+same archive root and literal goals to each:
+
+```sh
+work="$(mktemp -d)"
+git worktree add --detach "$work/baseline" 04443f02a1354594463441d17cc490416b75d47b
+mkdir "$work/archive"
+git archive 3d35b803b5c81271ed0347ef43599e10e7d1a733 | tar -x -C "$work/archive"
+(cd "$work/baseline" && cargo build --locked --offline --bin krypper --target-dir "$work/base-target")
+cargo build --locked --offline --bin krypper --target-dir "$work/candidate-target"
+for binary in "$work/base-target/debug/krypper" "$work/candidate-target/debug/krypper"; do
+  "$binary" context --workspace "$work/archive" --goal "Locate history_cursor and event replay" --repository-map
+done
+```
+
+Repeat with the other goals from the preceding tables. This compares only
+module-map output; the ordinary search path was not changed.
+
+| Goal, in the same order as above | Labelled paths reached, baseline / candidate | Entry-array bytes, baseline / candidate |
+| --- | ---: | ---: |
+| Provider session checkpoint | 0/1 / 1/1 | 3,977 / 3,993 |
+| History cursor and event replay | 0/1 / 1/1 | 4,038 / 3,946 |
+| Contextual excerpt and module discovery | 0/2 / 0/2 | 4,038 / 3,943 |
+| Frontend snapshot capabilities | 1/1 / 1/1 | 3,958 / 3,926 |
+
+The map reached three of five labelled paths instead of one, newly reaching
+`src/core/lifecycle/checkpoint.rs` and `src/streaming/replay.rs`. For every
+goal both versions examined 64 source files, reported one size omission and
+one unusable-source omission, and marked coverage incomplete. The candidate
+returned 19 instead of 17 entries and read 1,506,247 instead of 1,196,918
+source bytes per goal. That is more source I/O within the same ceilings, not
+a performance improvement. Two labelled paths remain absent; this
+single-repository diagnostic does not establish general recall or model
+quality. The run used Rust 1.89.0 on Linux without a model.
+
 ## Limits and decision
 
 These tasks and expected paths were authored alongside the implementation.
