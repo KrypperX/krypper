@@ -891,6 +891,94 @@ fn jsonl_frontend_reconnects_after_a_partial_record_without_cancelling_the_task(
 }
 
 #[test]
+fn jsonl_frontend_replays_a_complete_frame_after_flush_failure() {
+    use krypper::streaming::{EmitError, JsonlSink};
+    use std::io::{self, Write};
+
+    #[derive(Default)]
+    struct RejectSecondFlush {
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl Write for RejectSecondFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            if self.flushes == 2 {
+                Err(io::ErrorKind::BrokenPipe.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_SNAPSHOT_CAPABILITY, TASK_HISTORY_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let task = session.create_task("private flush failure fixture");
+    task.transition(TaskState::Running).unwrap();
+    let id = task.id();
+    let before = client.task_snapshot(&session, id).unwrap().history_baseline;
+    let task = session.get_task_mut(id).unwrap();
+    task.create_turn().unwrap();
+    task.create_turn().unwrap();
+    let after = client.task_snapshot(&session, id).unwrap().history_baseline;
+    let checkpoint = session.export_checkpoint().unwrap();
+
+    let mut old = StreamEmitter::new(JsonlSink::new(RejectSecondFlush::default()));
+    let failed = client
+        .prepare_task_history(&session, id, Some(before), 8)
+        .unwrap()
+        .deliver(&mut old)
+        .unwrap_err();
+    assert!(
+        matches!(failed.cause, EmitError::Sink(error) if error.kind() == io::ErrorKind::BrokenPipe)
+    );
+    assert_eq!(
+        failed.acknowledged.lifecycle_position(),
+        before.lifecycle_position() + 1
+    );
+    assert_eq!(
+        failed.acknowledged.activity_position(),
+        before.activity_position()
+    );
+
+    // The complete second frame was observable, but the producer never got
+    // a successful flush. The receiver can recognize its replay by history
+    // identity even though the new transport starts its sequence at one.
+    let bytes = old.into_inner().into_inner().bytes;
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let frames: Vec<StreamEnvelope> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2);
+    let mut fresh = StreamEmitter::new(HeadlessSink::default());
+    let result = client
+        .prepare_task_history(&session, id, Some(failed.acknowledged), 8)
+        .unwrap()
+        .deliver(&mut fresh)
+        .unwrap();
+    let replay = fresh.into_inner().0;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(frames[1].event, replay[0].event);
+    assert_eq!((frames[1].sequence, replay[0].sequence), (2, 1));
+    assert_eq!(result.acknowledged, after);
+    assert!(!result.has_more);
+    assert_eq!(session.export_checkpoint().unwrap(), checkpoint);
+}
+
+#[test]
 fn headless_reconnect_rebases_between_distinct_continuations_of_the_same_task() {
     use krypper::streaming::TaskLifecycleTransition;
 
