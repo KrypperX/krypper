@@ -426,7 +426,8 @@ mod tests {
         assert!(report.unknowns.is_empty());
     }
 
-    #[cfg(unix)]
+    // The fixture requires a filesystem that accepts raw non-UTF-8 names.
+    #[cfg(target_os = "linux")]
     #[test]
     fn impact_references_do_not_alias_an_unrepresentable_native_path() {
         use std::ffi::OsStr;
