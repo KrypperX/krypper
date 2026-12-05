@@ -314,8 +314,18 @@ fn parse_module_declaration(line: &str) -> Option<String> {
         .filter(|rest| rest.starts_with([' ', '\t', '(']))
     {
         let rest = rest.trim_start_matches([' ', '\t']);
-        declaration = if rest.starts_with('(') {
-            rest.split_once(')')?.1.trim_start()
+        declaration = if let Some(rest) = rest.strip_prefix('(') {
+            let (scope, after_scope) = rest.split_once(')')?;
+            let scope = scope.trim();
+            // Recognize the scope shape, without resolving paths or editions.
+            let explicit_path = scope.strip_prefix("in").is_some_and(|path| {
+                (path.starts_with(char::is_whitespace) || path.starts_with("::"))
+                    && !path.trim().is_empty()
+            });
+            if !matches!(scope, "crate" | "self" | "super") && !explicit_path {
+                return None;
+            }
+            after_scope.trim_start()
         } else {
             rest
         };
@@ -463,6 +473,41 @@ mod tests {
                 ("scoped", 3),
                 ("spaced", 4),
                 ("local", 5)
+            ]
+        );
+        assert!(!map.truncated);
+    }
+
+    #[test]
+    fn module_map_omits_unrecognized_scoped_visibility() {
+        let contents = concat!(
+            "pub(self) mod local;\n",
+            "pub(super) mod parent;\n",
+            "pub(in crate::outer) mod restricted;\n",
+            "pub(in::outer) mod legacy;\n",
+            "pub() mod empty_scope;\n",
+            "pub(other) mod unknown_scope;\n",
+            "pub(in) mod missing_path;\n",
+            "pub(inside) mod partial_keyword;\n",
+        );
+        let locations = search_locations("src/outer/nested.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Find nested modules",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            map.modules
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.line))
+                .collect::<Vec<_>>(),
+            [
+                ("local", 1),
+                ("parent", 2),
+                ("restricted", 3),
+                ("legacy", 4)
             ]
         );
         assert!(!map.truncated);
