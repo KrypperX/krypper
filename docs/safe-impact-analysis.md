@@ -67,12 +67,22 @@ second patch executor, shell runner, process authority, or workspace grant.
 - Public Rust API changes use conservative lexical checks. Changed public item names are reported
   as changes; a changed file with stable public names is reported as unknown because signatures,
   fields, variants, and other members are not parsed. Symbol references use bounded literal search.
-  `coverage` describes whether those bounded searches hit a limit within the workspace search
-  scope. Search follows applicable `.gitignore` rules and skips `.git` metadata directories, so
-  references in ignored paths remain outside the report. A separate `limitations` field says that
-  searches do not resolve Rust semantics, macros, generated code, or indirect dependencies.
-- Search failures, range changes, symbol limits, and result limits are reported as unknown or
-  truncated evidence. They are never represented as proof that no references exist.
+  Coverage describes the available **advisory evidence**, not semantic completeness. An
+  identifier can match an exact byte range without proving it refers to the same declaration.
+  When a nearby non-ASCII character makes the boundary uncertain, the candidate is kept with
+  heuristic confidence and coverage is partial.
+- Coverage can also be partial without hitting a search limit. For example, the analyzer flags
+  reordered identifiers with unchanged counts, or changed operators or numeric thresholds that
+  leave identifier counts and order unchanged. A change that looks like spacing to the lexical
+  scan is not proof of unchanged behavior.
+- Search follows applicable `.gitignore` rules and skips `.git` metadata directories. A completed
+  reference search can report oversized or non-UTF-8 files it skipped. If no reference search
+  runs or a search fails, the absence of an omission warning does not establish that those files
+  were absent or inspected. If a matched path cannot be represented as UTF-8, the public report
+  omits that path and range rather than substituting a different filename.
+- Search failures, stale ranges, symbol limits, and result limits are unknown or truncated
+  evidence. The separate `limitations` field describes what the scanner cannot resolve, including
+  Rust semantics, macros, generated code, and indirect dependencies.
 - A final read-only analysis is repeated before execution. Existing-file writes recheck the full
   SHA-256 revision immediately before atomic replacement and verify the committed bytes. This
   narrows stale-write exposure but does not lock out a concurrent external writer between the
