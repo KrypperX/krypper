@@ -321,7 +321,9 @@ fn parse_module_declaration(line: &str) -> Option<String> {
     let name = name.trim();
     let raw_identifier = name.strip_prefix("r#");
     let identifier = raw_identifier.unwrap_or(name);
-    if raw_identifier.is_none() && RUST_RESERVED_KEYWORDS.contains(&identifier) {
+    if matches!(identifier, "_" | "crate" | "self" | "Self" | "super")
+        || (raw_identifier.is_none() && RUST_RESERVED_KEYWORDS.contains(&identifier))
+    {
         return None;
     }
     let mut characters = identifier.chars();
@@ -424,6 +426,36 @@ mod tests {
         assert!(!map.modules.iter().any(|entry| entry.name == "comment_only"));
         assert!(map.bytes <= MAX_REPOSITORY_MAP_CONTEXT_BYTES);
         assert!(!map.truncated);
+    }
+
+    #[test]
+    fn module_map_keeps_valid_raw_keywords_without_inventing_reserved_paths() {
+        let contents = concat!(
+            "mod r#type;\n",
+            "mod r#crate;\n",
+            "mod r#self;\n",
+            "mod r#Self;\n",
+            "mod r#super;\n",
+            "mod r#_;\n",
+            "mod _;\n",
+        );
+        let locations = search_locations("src/lib.rs", contents);
+        let map = collect_repository_module_map_with_sources(
+            "Find the type module",
+            |_| Ok(locations.clone()),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(map.modules.len(), 1);
+        let entry = &map.modules[0];
+        assert_eq!(entry.name, "type");
+        assert_eq!(entry.declared_in, "src/lib.rs");
+        assert_eq!(entry.line, 1);
+        assert_eq!(
+            entry.conventional_path_candidates.as_deref(),
+            Some(&["src/type.rs".to_owned(), "src/type/mod.rs".to_owned()][..])
+        );
     }
 
     #[test]
