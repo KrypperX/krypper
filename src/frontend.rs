@@ -224,6 +224,12 @@ impl FrontendProtocol {
     ///
     /// TaskSession still owns identity, history and cursor validation. The
     /// frontend must acknowledge only records it has accepted.
+    ///
+    /// The prepared page owns the records from this read.
+    /// [`has_more`](crate::streaming::LiveTaskHistoryProgress::has_more)
+    /// reflects backlog at preparation time, not task completion or later
+    /// host activity. To observe new records, prepare another page using
+    /// the last accepted cursor, even after a page reports no more backlog.
     pub fn prepare_task_history(
         &self,
         session: &TaskSession,

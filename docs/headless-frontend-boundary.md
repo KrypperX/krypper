@@ -47,6 +47,14 @@ in the same session is rejected even when their history positions match.
 Negotiate the history capability separately if the client needs that
 follow-up read.
 
+A prepared history page contains the records available to that bounded read.
+A delivered page with `has_more: false` means it exhausted the backlog seen
+when it was prepared, not that the host finished the task. On the next poll,
+prepare a fresh page from the last acknowledged cursor. For example, if the
+host cancels after the earlier page was prepared, that page acknowledges only
+what it delivered; the next read follows the new cancellation. Read the
+task state separately if the UI needs to display current status.
+
 Run the [headless task-view example](../examples/headless_task_view.rs) with `cargo run --locked --offline --example headless_task_view` after dependencies are cached. It demonstrates a typed expired cursor after an in-memory checkpoint restore, a fresh current-state baseline, and bounded pages of newer lifecycle metadata as JSONL. The host in this example advances a synthetic task without a model or tools; the observer only reads. This is not a live network or TUI integration.
 
 ## Smallest client spike (proposed)
