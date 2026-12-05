@@ -170,10 +170,14 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
         let (result, attempt_effects) = run_attempt(class, request, attempt, root.path())?;
         latencies.push(started.elapsed().as_millis() as u64);
         effects.extend(attempt_effects);
+        // Attempt one can pass by observing the intended failure. Only a
+        // successful recovery attempt should stop retries before the cap.
+        let recovered = attempt > 1 && result.success;
         let retryable = matches!(
             class,
             FixtureClass::Timeout | FixtureClass::MalformedProviderOutput
-        ) && attempt < request.config.max_attempts;
+        ) && !recovered
+            && attempt < request.config.max_attempts;
         last = Some(result);
         if !retryable {
             break;

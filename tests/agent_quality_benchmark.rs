@@ -215,6 +215,22 @@ fn transient_scripted_failures_are_retried_and_recorded() {
 }
 
 #[test]
+fn successful_scripted_recovery_stops_before_spare_retry_budget() {
+    let mut spec = load_spec();
+    spec.fixtures = vec![FixtureClass::Timeout, FixtureClass::MalformedProviderOutput];
+    spec.candidate.config.max_attempts = 4;
+    let arm = execute_run(&spec, ArmKind::Candidate, 0);
+
+    for fixture in &arm.runs[0].fixtures {
+        assert!(fixture.success, "{:?}", fixture.id);
+        assert_eq!(fixture.attempts, 2, "{:?}", fixture.id);
+        assert_eq!(fixture.retries, 1, "{:?}", fixture.id);
+        assert_eq!(fixture.latencies_ms.len(), 2, "{:?}", fixture.id);
+        assert_eq!(fixture.duplicate_effects, 0, "{:?}", fixture.id);
+    }
+}
+
+#[test]
 fn duplicate_effect_signatures_are_counted() {
     let signatures = vec![
         "file_created:summary.txt".to_owned(),
