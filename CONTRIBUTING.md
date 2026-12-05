@@ -78,6 +78,54 @@ archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.
 Review the archive contents before sharing it.
 
+### Smoke-test a local install without a model
+
+After reviewing the source archive above, run this from the directory
+containing it, with `commit` still set to the archived revision. This installs
+a debug build into a disposable directory, not into your usual Cargo bin path.
+Add `--offline` to `cargo install` if the locked dependencies are cached.
+
+```sh
+(
+  set -eu
+  archive="$PWD/krypper-$commit.tar.gz"
+  pilot="$(mktemp -d)"
+  printf 'Pilot directory: %s\n' "$pilot"
+  mkdir "$pilot/home" "$pilot/workspace"
+  tar -xzf "$archive" -C "$pilot"
+  cd "$pilot/krypper-$commit"
+  cargo install --path . --root "$pilot/install" --locked --debug
+  cd "$pilot/workspace"
+  run_krypper() {
+    env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/krypper" "$@"
+  }
+  run_krypper --version
+  printf '%s\n' 'complete smoke check' |
+    run_krypper task --no-config --goal "Check the local install" --max-actions 1 > "$pilot/complete.log"
+  grep -Fx 'Task outcome: succeeded' "$pilot/complete.log"
+
+  printf '%s\n' 'create first.txt before pause' 'continue' |
+    run_krypper task --no-config --goal "Check pause and resume" --max-actions 3 \
+      --checkpoint-out "$pilot/checkpoint.json" > "$pilot/pause.log"
+  grep -Fx 'Task outcome: paused (still running)' "$pilot/pause.log"
+  test -s "$pilot/checkpoint.json"
+  test "$(cat first.txt)" = 'before pause'
+  printf '%s' 'edited between runs' > first.txt
+
+  printf '%s\n' 'create second.txt after resume' 'complete resume check' |
+    run_krypper task --no-config --resume "$pilot/checkpoint.json" --max-actions 2 > "$pilot/resume.log"
+  grep -Fx 'Task outcome: succeeded' "$pilot/resume.log"
+  test "$(cat first.txt)" = 'edited between runs'
+  test "$(cat second.txt)" = 'after resume'
+)
+```
+
+The resume check verifies that the earlier write does not replace the edited
+file, and that a new action still runs. A zero exit code alone does not
+distinguish a saved pause from success, so the smoke test checks both outcomes.
+It leaves the temporary directory for inspection. This checks a caller-directed
+local install only, not a release package or live provider compatibility.
+
 ## CI queue and recovery
 
 Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
