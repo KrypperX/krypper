@@ -59,16 +59,22 @@ never put those credentials or private request content in a pull request.
 ## Local source archive dry run
 
 On Linux, generate a source archive from a committed revision using Bash,
-Git and gzip. Start in the checkout root. Create a fresh, private staging
-directory for each run and use the full commit ID when recording evidence:
+Git and gzip, then verify it with Python 3 and `sha256sum`. Run the whole
+block from the checkout root. Each run creates a private staging directory
+and uses the full commit ID when recording evidence.
 
 ```sh
 commit="$(git rev-parse --verify HEAD)" &&
   stage="$(mktemp -d)" &&
   archive_name="krypper-$commit.tar.gz" &&
-  bash scripts/build-source-archive.sh "$commit" > "$stage/$archive_name" &&
-  sha256sum "$stage/$archive_name"
+  bash scripts/build-source-archive.sh "$commit" > "$stage/$archive_name.partial" &&
+  mv -- "$stage/$archive_name.partial" "$stage/$archive_name" &&
+  python3 scripts/release_checksums.py --write "$stage" "$archive_name" &&
+  (cd "$stage" && sha256sum --check SHA256SUMS)
 ```
+
+If any command fails, stop and start again with a fresh directory. Discard
+any `.partial` file from the failed run without checksumming or installing it.
 
 The archive uses the committed Git tree, not staged, modified or untracked
 files. It ignores local Git replacement refs, omits checkout metadata and
@@ -81,27 +87,19 @@ archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.
 Review the archive contents before sharing it.
 
-Use the same private staging directory to generate and verify checksums.
-Do not share it between runs or change its artifacts during verification.
-Give the intended basenames explicitly; the helper does not discover or
-publish artifacts.
-
-```sh
-python3 scripts/release_checksums.py --write "$stage" "$archive_name" &&
-  (cd "$stage" && sha256sum --check SHA256SUMS)
-```
-
-Add more basenames only for artifacts staged by this run. With `--write`, a failed
-generation leaves any existing list intact; only verify the list after the
-command succeeds. The list records file contents, not who built or published
-them.
+Do not share the staging directory between runs or change its artifacts
+during verification. The helper checksums only the completed artifact
+basenames you pass to it; it does not discover or publish files. With
+`--write`, a failed generation leaves any existing list intact. The list
+records file contents, not who built or published them.
 
 ### Smoke-test a local install without a model
 
-After reviewing the source archive above, keep `stage`, `archive_name` and
-`commit` from that run. This installs a debug build into a disposable directory,
-not into your usual Cargo bin path. Add `--offline` to `cargo install` if the
-locked dependencies are cached.
+Only continue after the archive and checksum block succeeds and you have
+reviewed the archive. Keep `stage`, `archive_name` and `commit` from that run.
+This installs a debug build into a disposable directory, not into your usual
+Cargo bin path. Add `--offline` to `cargo install` if the locked dependencies
+are cached.
 
 ```sh
 (
