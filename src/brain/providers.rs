@@ -693,6 +693,7 @@ impl ModelDecisionSource {
         ) -> Result<DecisionSelection, ModelError>,
     ) -> DecisionSelection {
         if task_cancellation_requested(cancellation) {
+            self.last_observation_compaction = None;
             return DecisionSelection {
                 action: WorkspaceAction::Cancel,
                 tool_call_id: None,
@@ -833,6 +834,7 @@ impl BoundedDecisionSource for ModelDecisionSource {
         cancellation: Option<&AtomicBool>,
     ) -> WorkspaceAction {
         if task_cancellation_requested(cancellation) {
+            self.last_observation_compaction = None;
             return WorkspaceAction::Cancel;
         }
         match self.model_observations(observations) {
