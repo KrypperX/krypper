@@ -1,5 +1,7 @@
 use crate::agent_loop::WorkspaceObservation;
-use crate::task_lifecycle::{TaskSession, WorkspaceSearchLocation};
+use crate::task_lifecycle::{
+    TaskSession, WorkspaceReadError, WorkspaceSearchError, WorkspaceSearchLocation,
+};
 use ring::digest;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -64,11 +66,7 @@ pub fn collect_repository_context(
     collect_repository_context_with_sources(
         goal,
         |query| search_workspace(session, task_id, turn_id, query),
-        |path| {
-            session
-                .read_workspace_file(task_id, turn_id, path)
-                .map_err(|error| RepositoryContextError::SearchFailed(error.to_string()))
-        },
+        |path| read_workspace(session, task_id, turn_id, path),
     )
 }
 
@@ -80,7 +78,12 @@ pub(super) fn search_workspace(
 ) -> Result<Vec<WorkspaceSearchLocation>, RepositoryContextError> {
     session
         .search_workspace_tree_text(task_id, turn_id, Path::new("."), query)
-        .map_err(|error| workspace_error(error.to_string()))
+        .map_err(|error| match error {
+            WorkspaceSearchError::TaskTurn(error) => workspace_read_error(error),
+            error @ WorkspaceSearchError::Search { .. } => {
+                RepositoryContextError::SearchFailed(error.to_string())
+            }
+        })
 }
 
 pub(super) fn read_workspace(
@@ -91,14 +94,18 @@ pub(super) fn read_workspace(
 ) -> Result<String, RepositoryContextError> {
     session
         .read_workspace_file(task_id, turn_id, path)
-        .map_err(|error| workspace_error(error.to_string()))
+        .map_err(workspace_read_error)
 }
 
-fn workspace_error(message: String) -> RepositoryContextError {
-    if message.contains("not running") || message.contains("was not found") {
-        RepositoryContextError::TaskUnavailable
-    } else {
-        RepositoryContextError::SearchFailed(message)
+fn workspace_read_error(error: WorkspaceReadError) -> RepositoryContextError {
+    match error {
+        WorkspaceReadError::TaskNotFound { .. }
+        | WorkspaceReadError::TurnNotFound { .. }
+        | WorkspaceReadError::ForeignTurn { .. }
+        | WorkspaceReadError::TurnNotRunning { .. } => RepositoryContextError::TaskUnavailable,
+        error @ WorkspaceReadError::File { .. } => {
+            RepositoryContextError::SearchFailed(error.to_string())
+        }
     }
 }
 
@@ -991,6 +998,49 @@ mod tests {
         )
         .unwrap();
         assert!(prompt.contains("\"truncated\":true"));
+    }
+
+    #[test]
+    fn repository_context_classifies_unavailable_turns_by_type() {
+        use crate::task_lifecycle::{TaskState, TurnState};
+
+        let mut session = TaskSession::new();
+        let first = session.create_task("first");
+        let first_id = first.id();
+        let pending = first.create_turn().unwrap();
+        let second = session.create_task("second");
+        let second_id = second.id();
+        second.transition(TaskState::Running).unwrap();
+        let running = second.create_turn().unwrap();
+        second.transition_turn(running, TurnState::Running).unwrap();
+
+        for (task, turn) in [
+            (Uuid::nil(), running),
+            (second_id, Uuid::nil()),
+            (first_id, running),
+            (first_id, pending),
+        ] {
+            assert_eq!(
+                collect_repository_context(&session, task, turn, "needle"),
+                Err(RepositoryContextError::TaskUnavailable)
+            );
+            assert_eq!(
+                read_workspace(&session, task, turn, Path::new("input.txt")),
+                Err(RepositoryContextError::TaskUnavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn repository_context_read_failure_does_not_classify_its_display_text_as_session_error() {
+        let failure = WorkspaceReadError::File {
+            message: "input was not found".into(),
+        };
+        let expected = failure.to_string();
+        assert_eq!(
+            workspace_read_error(failure),
+            RepositoryContextError::SearchFailed(expected)
+        );
     }
 
     #[test]
