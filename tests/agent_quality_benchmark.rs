@@ -231,6 +231,23 @@ fn successful_scripted_recovery_stops_before_spare_retry_budget() {
 }
 
 #[test]
+fn scripted_failure_without_retry_budget_is_not_a_successful_recovery() {
+    let mut spec = load_spec();
+    spec.fixtures = vec![FixtureClass::Timeout, FixtureClass::MalformedProviderOutput];
+    spec.candidate.config.max_attempts = 1;
+    spec.repeat_runs = 1;
+    let (report, exit_code, _) = run(&spec);
+
+    for fixture in &report.candidate.runs[0].fixtures {
+        assert!(!fixture.success, "{:?}", fixture.id);
+        assert_eq!(fixture.attempts, 1, "{:?}", fixture.id);
+        assert_eq!(fixture.retries, 0, "{:?}", fixture.id);
+        assert_eq!(fixture.observed_stop_reason, "ActionFailed");
+    }
+    assert_eq!(exit_code, EXIT_GATE);
+}
+
+#[test]
 fn duplicate_effect_signatures_are_counted() {
     let signatures = vec![
         "file_created:summary.txt".to_owned(),

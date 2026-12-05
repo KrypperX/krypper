@@ -162,6 +162,10 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
     let mut effects = Vec::new();
     let mut last = None;
     let mut attempts = 0;
+    let requires_recovery = matches!(
+        class,
+        FixtureClass::Timeout | FixtureClass::MalformedProviderOutput
+    );
 
     for attempt in 1..=request.config.max_attempts {
         attempts = attempt;
@@ -173,11 +177,7 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
         // Attempt one can pass by observing the intended failure. Only a
         // successful recovery attempt should stop retries before the cap.
         let recovered = attempt > 1 && result.success;
-        let retryable = matches!(
-            class,
-            FixtureClass::Timeout | FixtureClass::MalformedProviderOutput
-        ) && !recovered
-            && attempt < request.config.max_attempts;
+        let retryable = requires_recovery && !recovered && attempt < request.config.max_attempts;
         last = Some(result);
         if !retryable {
             break;
@@ -185,6 +185,11 @@ fn run_class(class: FixtureClass, request: &FixtureRequest) -> Result<FixtureRes
     }
 
     let mut result = last.ok_or(FixtureError::NoAttempt)?;
+    if requires_recovery && attempts == 1 {
+        // Observing the intended failure is not the same as recovering.
+        result.success = false;
+        result.expected = "retry reaches a checked completion".to_owned();
+    }
     result.attempts = attempts;
     result.retries = attempts - 1;
     result.run = request.run;
