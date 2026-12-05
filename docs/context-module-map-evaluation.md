@@ -78,10 +78,18 @@ array bytes were not equal even though the ceiling was unchanged. This is
 one repository and four hand-picked navigation goals, not a held-out dataset
 or a model, token, latency, or task-success comparison.
 
-To reproduce, build the binary at `3d35b803b5c81271ed0347ef43599e10e7d1a733` with
-`cargo build --locked --offline --bin krypper` and extract `git archive 3d35b80` to a
-separate directory. Run `krypper context --workspace <archive>/src --goal "<goal>"`
-from outside the archive, once as written and once with `--repository-map`.
+To reproduce, start in a checkout at `3d35b803b5c81271ed0347ef43599e10e7d1a733` and extract
+`git archive 3d35b80` to a separate directory. Build and invoke the binary by its
+explicit path, replacing `/absolute/path/to/archive` with your archive directory:
+
+```sh
+target_dir="$PWD/target"
+cargo build --locked --offline --bin krypper --target-dir "$target_dir"
+"$target_dir/debug/krypper" context --workspace "/absolute/path/to/archive/src" --goal "Locate frontend snapshot capabilities"
+"$target_dir/debug/krypper" context --workspace "/absolute/path/to/archive/src" --goal "Locate frontend snapshot capabilities" --repository-map
+```
+
+Use the other literal goals from the table to repeat the remaining cases.
 Use the archive root instead of `<archive>/src` to repeat the root diagnostic.
 The run above used Rust 1.89.0 on Linux, without calling a model.
 
