@@ -82,6 +82,8 @@ fn matched_payload_budget_compares_bounded_search_with_the_module_map() {
     let mut baseline_bytes = 0;
     let mut map_bytes = 0;
     let mut map_source_bytes = 0;
+    let mut baseline_result_bytes = 0;
+    let mut map_result_bytes = 0;
     let mut task_hits = BTreeMap::<&str, (usize, usize)>::new();
     let mut baseline_micros = Vec::new();
     let mut map_micros = Vec::new();
@@ -100,6 +102,9 @@ fn matched_payload_budget_compares_bounded_search_with_the_module_map() {
             baseline_bytes += search.bytes;
             map_bytes += map.bytes;
             map_source_bytes += map.source_bytes_read;
+            let (baseline_result_len, map_result_len) = measured_result_json_bytes(&search, &map);
+            baseline_result_bytes += baseline_result_len;
+            map_result_bytes += map_result_len;
 
             for expected in task.expected_paths {
                 expected_hits += 1;
@@ -142,6 +147,11 @@ fn matched_payload_budget_compares_bounded_search_with_the_module_map() {
         median_micros(&baseline_micros),
         median_micros(&map_micros),
     );
+    eprintln!(
+        "baseline_avg_result_json_bytes={} module_map_avg_result_json_bytes={}",
+        baseline_result_bytes / (TASKS.len() * REPEAT_RUNS),
+        map_result_bytes / (TASKS.len() * REPEAT_RUNS),
+    );
     eprintln!("task_target_hits={task_hits:?}");
 }
 
@@ -159,6 +169,8 @@ fn matched_payload_budget_covers_a_synthetic_product_layout() {
     let mut baseline_bytes = 0;
     let mut map_bytes = 0;
     let mut map_source_bytes = 0;
+    let mut baseline_result_bytes = 0;
+    let mut map_result_bytes = 0;
     let mut baseline_micros = Vec::new();
     let mut map_micros = Vec::new();
     for task in PRODUCT_TASKS {
@@ -175,6 +187,9 @@ fn matched_payload_budget_covers_a_synthetic_product_layout() {
             baseline_bytes += search.bytes;
             map_bytes += map.bytes;
             map_source_bytes += map.source_bytes_read;
+            let (baseline_result_len, map_result_len) = measured_result_json_bytes(&search, &map);
+            baseline_result_bytes += baseline_result_len;
+            map_result_bytes += map_result_len;
             for expected in task.expected_paths {
                 expected_hits += 1;
                 baseline_hits += usize::from(
@@ -212,6 +227,28 @@ fn matched_payload_budget_covers_a_synthetic_product_layout() {
         median_micros(&baseline_micros),
         median_micros(&map_micros),
     );
+    eprintln!(
+        "baseline_avg_result_json_bytes={} module_map_avg_result_json_bytes={}",
+        baseline_result_bytes / (PRODUCT_TASKS.len() * REPEAT_RUNS),
+        map_result_bytes / (PRODUCT_TASKS.len() * REPEAT_RUNS),
+    );
+}
+
+// Measure envelopes separately from the entry arrays subject to the retrieval cap.
+fn measured_result_json_bytes(
+    search: &RepositoryContext,
+    map: &RepositoryModuleMap,
+) -> (usize, usize) {
+    assert_eq!(
+        serde_json::to_vec(&search.snippets).unwrap().len(),
+        search.bytes
+    );
+    assert_eq!(serde_json::to_vec(&map.modules).unwrap().len(), map.bytes);
+    let search_bytes = serde_json::to_vec(search).unwrap().len();
+    let map_bytes = serde_json::to_vec(map).unwrap().len();
+    assert!(search_bytes > search.bytes);
+    assert!(map_bytes > map.bytes);
+    (search_bytes, map_bytes)
 }
 
 fn measure_pair(
