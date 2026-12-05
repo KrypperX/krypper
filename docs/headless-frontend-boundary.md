@@ -32,7 +32,20 @@ or a separate store. A task may have multiple running turns, or none while
 the task itself is running. Counts do not establish that a worker or provider
 request is alive, confirm a saved pause, or identify a turn to command.
 
-After a cursor expires, explicitly reset a current-state view with a fresh snapshot before following newer metadata. Older history is a separate read from the start; the snapshot cursor does not acknowledge skipped records, replay actions, or restore unsaved output. When switching tasks, retain cursors per task. A cursor from another task in the same session is rejected even when their history positions match. Negotiate the history capability separately if the client needs that follow-up read.
+Handle read failures by their typed variants, not the display text. For
+`FrontendHistoryError::History(TaskHistoryReadError::ExpiredCursor)`,
+explicitly reset a current-state view with a fresh snapshot of the same task
+before following newer metadata, if the snapshot capability was negotiated.
+A missing task is different: either read can fail because the task is not
+in the supplied session. A new cursor cannot fix that; the host must supply
+the correct authorized session and task.
+
+Older history is a separate read from the start; the snapshot cursor does
+not acknowledge skipped records, replay actions, or restore unsaved output.
+When switching tasks, retain cursors per task. A cursor from another task
+in the same session is rejected even when their history positions match.
+Negotiate the history capability separately if the client needs that
+follow-up read.
 
 Run the [headless task-view example](../examples/headless_task_view.rs) with `cargo run --locked --offline --example headless_task_view` after dependencies are cached. It demonstrates a typed expired cursor after an in-memory checkpoint restore, a fresh current-state baseline, and bounded pages of newer lifecycle metadata as JSONL. The host in this example advances a synthetic task without a model or tools; the observer only reads. This is not a live network or TUI integration.
 
