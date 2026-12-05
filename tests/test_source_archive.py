@@ -1,0 +1,103 @@
+"""Exercise the local archive helper against a disposable Git repository."""
+
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "build-source-archive.sh"
+
+
+@unittest.skipUnless(
+    sys.platform.startswith("linux") and all(shutil.which(tool) for tool in ("bash", "git", "gzip")),
+    "local source archive tests require Bash, Git, and gzip on Linux",
+)
+class SourceArchiveTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.outside = Path(temporary.name)
+        self.repo = self.outside / "source tree"
+        self.repo.mkdir()
+        self.environment = {
+            key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+        }
+        self.environment.update(
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+        )
+        self.git("init", "--quiet", "--template=")
+        (self.repo / "LICENSE").write_bytes(b"synthetic license\n")
+        (self.repo / "Cargo.lock").write_bytes(b"synthetic lockfile\n")
+        self.git("add", "LICENSE", "Cargo.lock")
+        self.git(
+            "-c", "user.name=Archive Fixture",
+            "-c", "user.email=archive-fixture@example.invalid",
+            "commit", "--quiet", "-m", "Committed fixture",
+        )
+        self.commit = self.git("rev-parse", "HEAD").decode().strip()
+        self.script = self.repo / "scripts" / SCRIPT.name
+        self.script.parent.mkdir()
+        shutil.copyfile(SCRIPT, self.script)
+
+    def git(self, *arguments):
+        return subprocess.check_output(
+            ["git", *arguments], cwd=self.repo, env=self.environment, timeout=10
+        )
+
+    def archive(self, *arguments, cwd=None):
+        return subprocess.run(
+            ["bash", str(self.script), *arguments],
+            cwd=self.outside if cwd is None else cwd,
+            env=self.environment,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+
+    def test_pinned_archive_uses_committed_content_and_ignores_cwd(self):
+        initial = self.archive(self.commit, cwd=self.repo)
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        self.assertTrue(initial.stdout)
+        (self.repo / "Cargo.lock").write_bytes(b"staged change\n")
+        self.git("add", "Cargo.lock")
+        (self.repo / "Cargo.lock").write_bytes(b"unstaged change\n")
+        (self.repo / "untracked.txt").write_bytes(b"untracked fixture\n")
+
+        explicit = self.archive(self.commit)
+        default = self.archive()
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(initial.stdout, explicit.stdout)
+        self.assertEqual(initial.stdout, default.stdout)
+
+        prefix = f"krypper-{self.commit}/"
+        with tarfile.open(fileobj=io.BytesIO(explicit.stdout), mode="r:gz") as archive:
+            self.assertEqual(
+                {entry.name for entry in archive if entry.isfile()},
+                {prefix + "Cargo.lock", prefix + "LICENSE"},
+            )
+            with archive.extractfile(prefix + "Cargo.lock") as lockfile:
+                self.assertEqual(lockfile.read(), b"synthetic lockfile\n")
+            with archive.extractfile(prefix + "LICENSE") as license_file:
+                self.assertEqual(license_file.read(), b"synthetic license\n")
+
+    def test_invalid_revision_and_tree_do_not_emit_archive_bytes(self):
+        for revision in ("missing-fixture-revision", "HEAD^{tree}"):
+            with self.subTest(revision=revision):
+                result = self.archive(revision)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"existing Git commit", result.stderr)
+
+    def test_extra_arguments_do_not_emit_archive_bytes(self):
+        result = self.archive(self.commit, "unexpected")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertIn(b"Usage:", result.stderr)
