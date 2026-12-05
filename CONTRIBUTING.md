@@ -78,6 +78,20 @@ archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.
 Review the archive contents before sharing it.
 
+For a local staging directory with more than one candidate artifact, use the
+checksum helper to list only the files you intend to include. Give their
+basenames explicitly; the helper does not discover or publish artifacts.
+
+```sh
+python3 scripts/release_checksums.py "$stage" "$archive_name" > "$stage/SHA256SUMS"
+(cd "$stage" && sha256sum --check SHA256SUMS)
+```
+
+Here, `stage` is the staging directory and `archive_name` is a filename in
+it. Add more basenames to checksum more artifacts. Do not use the output if
+the helper fails. The checksum list records file contents, not who built or
+published them.
+
 ### Smoke-test a local install without a model
 
 After reviewing the source archive above, run this from the directory
