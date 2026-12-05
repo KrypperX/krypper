@@ -161,3 +161,48 @@ fn advisory_module_map_reports_current_revision_and_line_after_source_edits() {
     assert!(!current.truncated);
     assert_eq!(fs::read_to_string(path).unwrap(), revised);
 }
+
+#[test]
+fn advisory_module_map_counts_candidate_source_bytes_not_search_bytes() {
+    use krypper::harness::repository_map::collect_repository_module_map;
+    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use std::{fs, path::Path};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(root.join("guide.txt"), "Example: mod illustrative;\n").unwrap();
+    fs::write(root.join("helper.rs"), "pub fn helper() {}\n").unwrap();
+
+    let goal = "Locate parser and lexer modules";
+    let mut session = TaskSession::new_in_workspace(root).unwrap();
+    let task = session.create_task(goal);
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+    let hits = session
+        .search_workspace_tree_text(task_id, turn_id, Path::new("."), "mod ")
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    let empty = collect_repository_module_map(&session, task_id, turn_id, goal).unwrap();
+    assert!(empty.modules.is_empty());
+    assert!(!empty.truncated);
+    assert_eq!(empty.files_examined, 0);
+    assert_eq!(empty.source_bytes_read, 0);
+
+    let parser_source = "// café\nmod parser;\n";
+    let lexer_source = "mod lexer;\n";
+    fs::write(root.join("lib.rs"), parser_source).unwrap();
+    fs::write(root.join("main.rs"), lexer_source).unwrap();
+    let map = collect_repository_module_map(&session, task_id, turn_id, goal).unwrap();
+    assert!(!map.truncated);
+    assert_eq!(map.files_examined, 2);
+    assert_eq!(
+        map.source_bytes_read,
+        parser_source.len() + lexer_source.len()
+    );
+    assert_eq!(map.modules.len(), 2);
+    assert!(map.modules.iter().any(|entry| entry.name == "parser"));
+    assert!(map.modules.iter().any(|entry| entry.name == "lexer"));
+}
