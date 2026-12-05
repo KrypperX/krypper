@@ -155,7 +155,7 @@ fn decision_source_registry_builds_and_forwards_a_fake_adapter() {
 
 #[test]
 fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
-    use super::{AdapterId, ModelDecisionSource, ProviderDecisionSource};
+    use super::{AdapterId, ModelDecisionSource, ModelTokenUsage, ProviderDecisionSource};
     use crate::agent_loop::{BoundedDecisionSource, WorkspaceAction, WorkspaceObservation};
     use crate::brain::ModelError;
     use crate::{DecisionSelection, ToolCallId};
@@ -166,6 +166,7 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
     let received_observation = Rc::new(RefCell::new(None));
     struct TextDecisionSource {
         received_observation: Rc<RefCell<Option<String>>>,
+        usage: Option<ModelTokenUsage>,
     }
     impl BoundedDecisionSource for TextDecisionSource {
         fn choose_action(
@@ -177,6 +178,10 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
         }
     }
     impl ProviderDecisionSource for TextDecisionSource {
+        fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+            self.usage.take()
+        }
+
         fn supports_text_deltas(&self) -> bool {
             true
         }
@@ -193,6 +198,11 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
                 panic!("the provider receives the bounded observation view");
             };
             *self.received_observation.borrow_mut() = Some(contents.clone());
+            self.usage = Some(ModelTokenUsage {
+                prompt_tokens: Some(10),
+                completion_tokens: Some(2),
+                total_tokens: Some(12),
+            });
             on_text("first".to_owned());
             on_text(" second".to_owned());
             Ok(DecisionSelection {
@@ -208,6 +218,7 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
         AdapterId::new("text-test"),
         TextDecisionSource {
             received_observation: Rc::clone(&received_observation),
+            usage: None,
         },
     );
     source
@@ -261,6 +272,7 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
     assert_eq!(selection.action, WorkspaceAction::Cancel);
     assert!(selection.tool_call_id.is_none());
     assert!(source.take_observation_compaction().is_none());
+    assert_eq!(source.take_token_usage(), None);
 
     source.choose_action_with_text_deltas("new decision", &observations, None, None, &mut |_| {});
     assert!(source.last_observation_compaction.is_some());
@@ -274,6 +286,31 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
         WorkspaceAction::Cancel,
     );
     assert!(source.take_observation_compaction().is_none());
+    assert_eq!(source.take_token_usage(), None);
+
+    source.choose_action_with_text_deltas("provider usage", &observations, None, None, &mut |_| {});
+    assert_eq!(source.take_token_usage().unwrap().total_tokens, Some(12));
+
+    source.choose_action_with_text_deltas(
+        "another decision",
+        &observations,
+        None,
+        None,
+        &mut |_| {},
+    );
+    source.set_observation_context_budget(1).unwrap();
+    let rejected = source.choose_action_with_text_deltas(
+        "context cannot fit",
+        &observations,
+        None,
+        None,
+        &mut |_| panic!("decision without a valid context must not emit text"),
+    );
+    assert!(matches!(
+        rejected.action,
+        WorkspaceAction::Unsupported { .. }
+    ));
+    assert_eq!(source.take_token_usage(), None);
 }
 
 #[test]

@@ -693,7 +693,7 @@ impl ModelDecisionSource {
         ) -> Result<DecisionSelection, ModelError>,
     ) -> DecisionSelection {
         if task_cancellation_requested(cancellation) {
-            self.last_observation_compaction = None;
+            self.clear_attempt_diagnostics();
             return DecisionSelection {
                 action: WorkspaceAction::Cancel,
                 tool_call_id: None,
@@ -752,11 +752,18 @@ impl ModelDecisionSource {
         self.last_observation_compaction.take()
     }
 
+    fn clear_attempt_diagnostics(&mut self) {
+        self.last_observation_compaction = None;
+        // Unread token observations describe the previous provider call,
+        // even if the new attempt stops before it can call the provider.
+        let _ = self.source.take_token_usage();
+    }
+
     fn model_observations(
         &mut self,
         observations: &[WorkspaceObservation],
     ) -> Result<Option<Vec<WorkspaceObservation>>, ModelError> {
-        self.last_observation_compaction = None;
+        self.clear_attempt_diagnostics();
         let Some(budget_bytes) = self.observation_context_budget_bytes else {
             return Ok(None);
         };
@@ -834,7 +841,7 @@ impl BoundedDecisionSource for ModelDecisionSource {
         cancellation: Option<&AtomicBool>,
     ) -> WorkspaceAction {
         if task_cancellation_requested(cancellation) {
-            self.last_observation_compaction = None;
+            self.clear_attempt_diagnostics();
             return WorkspaceAction::Cancel;
         }
         match self.model_observations(observations) {
