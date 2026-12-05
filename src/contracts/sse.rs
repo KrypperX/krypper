@@ -8,6 +8,7 @@ pub struct SseFrame {
 /// Maximum number of complete SSE frames accepted from one provider response.
 /// The byte budget is independent and remains the existing 2 MiB response cap.
 pub(crate) const MAX_SSE_FRAME_COUNT: usize = 65_536;
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Incremental, bounded SSE framing. Does not execute or authorize model actions.
 pub struct SseDecoder {
@@ -17,6 +18,7 @@ pub struct SseDecoder {
     limit: usize,
     frame_bytes: usize,
     completed_frames: usize,
+    at_stream_start: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +37,16 @@ impl SseDecoder {
             limit,
             frame_bytes: 0,
             completed_frames: 0,
+            at_stream_start: true,
         }
     }
 
     /// Reject an EOF in the middle of an SSE frame instead of silently
     /// treating a partial provider event as a successful stream.
     pub fn finish(&self) -> Result<(), SseDecodeError> {
-        if self.pending.is_empty() && self.data.is_empty() && self.event.is_none() {
+        let no_pending_line =
+            self.pending.is_empty() || (self.at_stream_start && self.pending == UTF8_BOM);
+        if no_pending_line && self.data.is_empty() && self.event.is_none() {
             Ok(())
         } else {
             Err(SseDecodeError::TruncatedFrame)
@@ -56,6 +61,7 @@ impl SseDecoder {
                 self.data.clear();
                 self.event = None;
                 self.frame_bytes = 0;
+                self.at_stream_start = false;
                 return Err(SseDecodeError::FrameTooLarge);
             }
             self.frame_bytes += 1;
@@ -68,6 +74,13 @@ impl SseDecoder {
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
+            // The SSE UTF-8 framing rule strips one BOM only at stream start.
+            // Keep its bytes charged to the existing raw wire budgets.
+            let line = if std::mem::take(&mut self.at_stream_start) {
+                line.strip_prefix(UTF8_BOM).unwrap_or(&line)
+            } else {
+                line.as_slice()
+            };
             if line.is_empty() {
                 self.frame_bytes = 0;
                 self.completed_frames = self.completed_frames.saturating_add(1);
@@ -84,7 +97,7 @@ impl SseDecoder {
             if line.first() == Some(&b':') {
                 continue;
             }
-            let line = match std::str::from_utf8(&line) {
+            let line = match std::str::from_utf8(line) {
                 Ok(line) => line,
                 Err(_) => {
                     self.pending.clear();

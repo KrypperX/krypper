@@ -167,3 +167,60 @@ impl<R: std::io::Read> std::io::Read for ReadInChunks<R> {
         self.reader.read(&mut output[..len])
     }
 }
+
+#[test]
+fn sse_reader_strips_only_one_leading_bom_across_read_boundaries() {
+    let input = b"\xef\xbb\xbfevent: first\r\ndata: ready\r\n\r\n\xef\xbb\xbfdata: ignored\ndata: \xef\xbb\xbfpreserved\n\n";
+    let expected = [
+        SseFrame {
+            event: Some("first".into()),
+            data: "ready".into(),
+        },
+        SseFrame {
+            event: None,
+            data: "\u{feff}preserved".into(),
+        },
+    ];
+    for capacity in [1, 2, input.len()] {
+        let mut reader = ReadInChunks {
+            reader: std::io::Cursor::new(input),
+            capacity,
+        };
+        let mut frames = Vec::new();
+        consume_sse(&mut reader, input.len(), |frame| {
+            frames.push(frame);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(frames, expected);
+    }
+
+    let mut decoder = SseDecoder::new(64);
+    let frames = decoder
+        .push(b"\xef\xbb\xbf\xef\xbb\xbfdata: ignored\ndata: after\n\n")
+        .unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].data, "after");
+    assert_eq!(decoder.finish(), Ok(()));
+}
+
+#[test]
+fn sse_bom_still_counts_toward_wire_byte_limits() {
+    let input = b"\xef\xbb\xbfdata: x\n\n";
+    let mut decoder = SseDecoder::new(input.len() - 1);
+    assert_eq!(decoder.push(input), Err(SseDecodeError::FrameTooLarge));
+    let mut reader = std::io::Cursor::new(input);
+    assert!(matches!(
+        consume_sse(&mut reader, input.len() - 1, |_: SseFrame| Ok::<_, ()>(())),
+        Err(SseReadError::StreamTooLarge)
+    ));
+}
+
+#[test]
+fn sse_bom_only_is_empty_but_a_partial_bom_is_truncated() {
+    let mut decoder = SseDecoder::new(3);
+    assert!(decoder.push(b"\xef\xbb").unwrap().is_empty());
+    assert_eq!(decoder.finish(), Err(SseDecodeError::TruncatedFrame));
+    assert!(decoder.push(b"\xbf").unwrap().is_empty());
+    assert_eq!(decoder.finish(), Ok(()));
+}
