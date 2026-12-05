@@ -3,8 +3,8 @@
 This dry run builds from one committed source revision, packages the two
 Linux binaries, then runs the CLI from the extracted bundle with an empty
 home and an empty directory as its PATH. The build host needs Bash, Git,
-Rust/Cargo, Python 3, and standard Linux tools including gzip, tar, install
-and sha256sum. The bundle retains the project's Apache-2.0 license and the
+Rust/Cargo, Python 3, and standard Linux tools including gzip, GNU tar,
+chmod, and sha256sum. The bundle retains the project's Apache-2.0 license and the
 MIT notice for the embedded models.dev catalog, along with its recorded
 provenance. This is not an installer, a signed artifact, or proof the
 binaries run on another Linux distribution.
@@ -16,7 +16,7 @@ already cached.
 ```sh
 (
   set -eu
-  for tool in bash git cargo python3 gzip tar install sha256sum; do
+  for tool in bash git cargo python3 gzip tar chmod sha256sum; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       printf 'Missing build host tool: %s\n' "$tool" >&2
       exit 1
@@ -24,6 +24,7 @@ already cached.
   done
   checkout="$PWD"
   revision="$(git rev-parse --verify HEAD)"
+  epoch="$(git --no-replace-objects show -s --format=%ct "$revision")"
   work="$(mktemp -d)"
   printf 'Dry-run directory: %s\n' "$work"
   bash scripts/build-source-archive.sh "$revision" > "$work/source.tar.gz"
@@ -35,14 +36,20 @@ already cached.
   bundle="$work/bundle"
   name="krypper-local-linux-$(uname -m).tar.gz"
   mkdir -p "$bundle/bin" "$work/extracted" "$work/home" "$work/workspace" "$work/runtime-path"
-  install -m 755 "$work/build/release/krypper" "$bundle/bin/"
-  install -m 755 "$work/build/release/krypper-sandbox-runner" "$bundle/bin/"
+  cp "$work/build/release/krypper" "$work/build/release/krypper-sandbox-runner" \
+    "$bundle/bin/"
   cp LICENSE "$bundle/"
   mkdir -p "$bundle/notices/models-dev"
   cp snapshots/models-dev/LICENSE snapshots/models-dev/metadata.json "$bundle/notices/models-dev/"
-  "$bundle/bin/krypper" --version > "$bundle/VERSION"
+  "$work/build/release/krypper" --version > "$bundle/VERSION"
   printf '%s\n' "$revision" > "$bundle/SOURCE_COMMIT"
-  tar -czf "$work/$name.partial" -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT notices
+  chmod 0755 "$bundle/bin/krypper" "$bundle/bin/krypper-sandbox-runner"
+  chmod 0644 "$bundle/LICENSE" "$bundle/VERSION" "$bundle/SOURCE_COMMIT" \
+    "$bundle/notices/models-dev/LICENSE" "$bundle/notices/models-dev/metadata.json"
+  env -u TAR_OPTIONS -u GZIP LC_ALL=C tar --format=ustar --sort=name \
+    --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --mode='a=rX,u+w,a-s,a-t' \
+    --use-compress-program='gzip -n -6' -cf "$work/$name.partial" \
+    -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT notices
   mv -- "$work/$name.partial" "$work/$name"
   python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
   (cd "$work" && sha256sum --check SHA256SUMS)
@@ -66,6 +73,12 @@ already cached.
   test "$(cat smoke.txt)" = 'installed bundle'
 )
 ```
+
+Packaging the same input bytes with matching GNU tar and gzip versions gives
+the same archive bytes. The recipe fixes executable bits by bundle path and
+strips special permission bits from archive entries, including setgid inherited
+by staging directories. Entry order, ownership, commit timestamps, and the gzip
+header are normalized. This does not demonstrate reproducible binary builds.
 
 The test retains the temporary directory for inspection. It checks both
 packaged paths but does not run the sandbox helper. A checksum is not a
