@@ -193,6 +193,7 @@ pub enum HarnessError {
     MissingValue(String),
     MissingFollowUp(FixtureClass),
     MissingRepeatResults(FixtureClass),
+    UnexpectedRepeatFixture(FixtureClass),
     ReadSpec(std::io::Error),
     ParseSpec(serde_json::Error),
     EncodeReport(serde_json::Error),
@@ -239,6 +240,11 @@ impl std::fmt::Display for HarnessError {
             Self::MissingRepeatResults(fixture) => write!(
                 formatter,
                 "expected one result per repeat for fixture {}",
+                fixture.as_str()
+            ),
+            Self::UnexpectedRepeatFixture(fixture) => write!(
+                formatter,
+                "unexpected repeat result for unconfigured fixture {}",
                 fixture.as_str()
             ),
             Self::ReadSpec(error) => write!(formatter, "read spec: {error}"),
@@ -709,6 +715,13 @@ pub fn build_report(
                 || run.fixtures.iter().any(|fixture| fixture.run != run.index)
             {
                 return Err(HarnessError::ReportRunIdentity);
+            }
+            if let Some(fixture) = run
+                .fixtures
+                .iter()
+                .find(|fixture| !spec.fixtures.contains(&fixture.id))
+            {
+                return Err(HarnessError::UnexpectedRepeatFixture(fixture.id));
             }
         }
     }

@@ -373,6 +373,23 @@ fn report_rejects_invalid_repeat_identity_without_changing_sample_counts() {
 }
 
 #[test]
+fn report_rejects_a_sample_outside_the_pinned_fixture_set() {
+    let mut spec = load_spec();
+    spec.fixtures = vec![FixtureClass::ArtifactCreation];
+    let (baseline, mut candidate) = arms(&spec);
+    let mut unscheduled = candidate.runs[0].fixtures[0].clone();
+    unscheduled.id = FixtureClass::BugFix;
+    candidate.runs[0].fixtures.push(unscheduled);
+
+    assert!(matches!(
+        harness::build_report(&spec, provenance(&spec), baseline, candidate),
+        Err(harness::HarnessError::UnexpectedRepeatFixture(
+            FixtureClass::BugFix
+        ))
+    ));
+}
+
+#[test]
 fn regression_thresholds_are_derived_from_observed_baseline_runs() {
     let spec = load_spec();
     let harness = provenance(&spec);
