@@ -560,3 +560,107 @@ fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
         .contains("private-tool-fixture-note"));
     }
 }
+
+#[test]
+fn correct_report_evidence_does_not_override_a_noncompletion_stop() {
+    for (terminal_action, budget, expected_stop, expected_state) in [
+        (
+            WorkspaceAction::Complete {
+                result: "Inventory report ready".into(),
+            },
+            4,
+            GoalTurnStopReason::Completed,
+            TaskState::Succeeded,
+        ),
+        (
+            WorkspaceAction::Continue,
+            4,
+            GoalTurnStopReason::Continued,
+            TaskState::Running,
+        ),
+        (
+            WorkspaceAction::Continue,
+            3,
+            GoalTurnStopReason::ActionBudgetExhausted,
+            TaskState::Failed,
+        ),
+        (
+            WorkspaceAction::Cancel,
+            4,
+            GoalTurnStopReason::Cancelled,
+            TaskState::Cancelled,
+        ),
+    ] {
+        let root = TempRoot::new("verified-report-stop").unwrap();
+        let source_path = root.path().join("source.txt");
+        let source_text = "12\nprivate-source-fixture-note\n";
+        fs::write(&source_path, source_text).unwrap();
+        let goal = "Write a report from the inventory source";
+        let mut session = TaskSession::new_in_workspace(root.path()).unwrap();
+        let task = session.create_task(goal);
+        let task_id = task.id();
+        task.transition(TaskState::Running).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+        let mut decide = |_: &str, observations: &[WorkspaceObservation]| match observations {
+            [] => WorkspaceAction::ReadFile {
+                path: "source.txt".into(),
+            },
+            [WorkspaceObservation::FileRead { contents, .. }] => WorkspaceAction::CreateFile {
+                path: "report.txt".into(),
+                contents: format!("Total items: {}\n", contents.lines().next().unwrap()),
+            },
+            [WorkspaceObservation::FileRead { .. }, WorkspaceObservation::FileCreated { .. }] => {
+                terminal_action.clone()
+            }
+            other => panic!("unexpected report observations: {other:?}"),
+        };
+        let turn =
+            run_goal_turn_with_budget(&mut session, task_id, turn_id, goal, budget, &mut decide)
+                .unwrap();
+        assert_eq!(turn.stop_reason(), expected_stop);
+        let report_path = root.path().join("report.txt");
+        let report = fs::read_to_string(&report_path).unwrap();
+        let verification = reconcile_task_state_with_checks(
+            &mut session,
+            task_id,
+            turn.stop_reason(),
+            &[RequiredCompletionCheck {
+                id: "known_inventory_total".into(),
+                description: "Report matches the independently known fixture total".into(),
+            }],
+            &[CompletionCheckEvidence {
+                check_id: "known_inventory_total".into(),
+                status: if report == "Total items: 12\n" {
+                    CompletionCheckEvidenceStatus::Passed
+                } else {
+                    CompletionCheckEvidenceStatus::Failed
+                },
+                source: CompletionEvidenceSource::DeterministicLocalCheck,
+                summary: "Read the report and compared it to the fixture expectation".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(verification.status, CompletionVerificationStatus::Passed);
+
+        let checkpoint = session.export_checkpoint().unwrap();
+        let restored =
+            TaskSession::restore_checkpoint_in_workspace(&checkpoint, root.path()).unwrap();
+        let task = restored.get_task(task_id).unwrap();
+        assert_eq!(task.state(), expected_state);
+        assert_eq!(fs::read_to_string(&source_path).unwrap(), source_text);
+        assert_eq!(
+            fs::read_to_string(&report_path).unwrap(),
+            "Total items: 12\n"
+        );
+        assert_eq!(
+            task.activity_history()
+                .iter()
+                .filter(|entry| entry.summary().kind() == TaskActivityKind::FileCreated)
+                .count(),
+            1,
+        );
+        assert!(!String::from_utf8_lossy(&checkpoint).contains("private-source-fixture-note"));
+    }
+}
