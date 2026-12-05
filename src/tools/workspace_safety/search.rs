@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::paths::open_workspace_directory;
 use super::syscalls::{fstat_directory, fstat_file, is_not_found, OpenRequest};
 
-pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_SEARCH_QUERY_BYTES: usize = 4 * 1024;
 pub(super) const MAX_SEARCH_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_SEARCH_LOCATIONS: usize = 10_000;
 pub(super) const MAX_TREE_DIRECTORY_DEPTH: usize = 16;

@@ -2,6 +2,7 @@ use crate::agent_loop::WorkspaceObservation;
 use crate::task_lifecycle::{
     TaskSession, WorkspaceReadError, WorkspaceSearchError, WorkspaceSearchLocation,
 };
+use crate::tools::MAX_SEARCH_QUERY_BYTES;
 use ring::digest;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -118,8 +119,9 @@ where
     F: FnMut(&str) -> Result<Vec<WorkspaceSearchLocation>, RepositoryContextError>,
     G: FnMut(&Path) -> Result<String, RepositoryContextError>,
 {
+    let (queries, omitted_oversized_query) = goal_queries(goal);
     let mut context = RepositoryContext {
-        queries: goal_queries(goal),
+        queries,
         ..RepositoryContext::default()
     };
     let mut seen_paths = BTreeSet::new();
@@ -144,12 +146,13 @@ where
             break;
         }
     }
+    context.truncated |= omitted_oversized_query;
     context.bytes = serde_json::to_string(&context.snippets)
         .map_or(0, |encoded| encoded.len().min(MAX_REPOSITORY_CONTEXT_BYTES));
     Ok(context)
 }
 
-fn goal_queries(goal: &str) -> Vec<String> {
+fn goal_queries(goal: &str) -> (Vec<String>, bool) {
     const STOP_WORDS: [&str; 14] = [
         "and",
         "code",
@@ -168,10 +171,15 @@ fn goal_queries(goal: &str) -> Vec<String> {
     ];
     let mut queries = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut omitted_oversized_query = false;
     for token in goal.split(|character: char| {
         !(character.is_ascii_alphanumeric() || matches!(character, '_' | ':' | '-'))
     }) {
         let token = token.trim_matches(|character| matches!(character, ':' | '-'));
+        if token.len() > MAX_SEARCH_QUERY_BYTES {
+            omitted_oversized_query = true;
+            continue;
+        }
         if token.len() < MIN_QUERY_BYTES
             || STOP_WORDS.contains(&token.to_ascii_lowercase().as_str())
             || !seen.insert(token.to_owned())
@@ -183,7 +191,7 @@ fn goal_queries(goal: &str) -> Vec<String> {
             break;
         }
     }
-    queries
+    (queries, omitted_oversized_query)
 }
 
 pub(super) fn is_oversized_error(message: &str) -> bool {

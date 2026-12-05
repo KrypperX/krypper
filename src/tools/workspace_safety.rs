@@ -34,7 +34,7 @@ pub(crate) use replace::{
     apply_patch_file_at_with_revision, preview_replace_text, preview_workspace_patch,
     replace_text_file_at_with_revision, text_revision,
 };
-pub(crate) use search::{search_text_files_at, search_tree_text_files_at};
+pub(crate) use search::{search_text_files_at, search_tree_text_files_at, MAX_SEARCH_QUERY_BYTES};
 pub(crate) use syscalls::encode_workspace_path;
 pub(crate) use types::{
     CliError, DirHandle, FileIdentity, PatchEvidence, RootGuidanceReadError, WorkspaceRoot,

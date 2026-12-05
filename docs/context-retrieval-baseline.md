@@ -58,8 +58,10 @@ only when the selected provider returns them.
 
 - A repository snippet includes `path`, inclusive `start_line`/`end_line`, query, excerpt and a
   revision formed from the first six bytes of SHA-256 over the file content read for that snippet.
-  Goal-derived queries preserve token order and are de-duplicated. This does not claim that
-  filesystem search-result order is stable.
+  Goal-derived queries preserve token order and are de-duplicated. A term above the existing
+  4 KiB search-query limit is skipped without shortening it, and collection reports truncation
+  while still considering later eligible terms. This does not claim that filesystem
+  search-result order is stable.
 - After search, the collector safely reads each candidate again. An unsafe path, unreadable file,
   zero/out-of-range line or line that no longer contains the query is skipped and increments
   `stale_skipped` unless the read hit the file-size cap. A file above 1 MiB during search or

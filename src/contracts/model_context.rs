@@ -37,8 +37,8 @@ pub struct RepositoryContext {
     pub stale_skipped: usize,
     pub oversized_skipped: usize,
     pub neutralized_lines: usize,
-    /// Collection stopped at a snippet or byte limit before examining every
-    /// candidate for the selected queries. Unexamined candidates may be stale.
+    /// Collection omitted an over-limit query or stopped at a snippet or byte
+    /// limit. Unexamined candidates may be stale.
     pub truncated: bool,
 }
 
