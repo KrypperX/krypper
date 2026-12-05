@@ -275,7 +275,12 @@ fn resumed_report_uses_current_facts_without_repeating_a_saved_write() {
 
 #[test]
 fn verified_report_requires_both_human_and_machine_readable_artifacts() {
-    for stale_machine_total in [false, true] {
+    use CompletionVerificationStatus::{Failed, Passed, Unknown};
+    for (stale_machine_total, duplicate_machine_evidence, expected_status) in [
+        (false, false, Passed),
+        (true, false, Failed),
+        (false, true, Unknown),
+    ] {
         let root = TempRoot::new("paired-inventory-report").unwrap();
         let source = root.path().join("counts.txt");
         fs::write(&source, "3\n4\nunrelated-private-source-note\n").unwrap();
@@ -351,7 +356,7 @@ fn verified_report_requires_both_human_and_machine_readable_artifacts() {
             id: id.into(),
             description: description.into(),
         });
-        let evidence = checks.map(|(id, _, passed)| CompletionCheckEvidence {
+        let mut evidence = Vec::from(checks.map(|(id, _, passed)| CompletionCheckEvidence {
             check_id: id.into(),
             status: if passed {
                 CompletionCheckEvidenceStatus::Passed
@@ -360,7 +365,12 @@ fn verified_report_requires_both_human_and_machine_readable_artifacts() {
             },
             source: CompletionEvidenceSource::DeterministicLocalCheck,
             summary: "Read back the corresponding artifact independently".into(),
-        });
+        }));
+        if duplicate_machine_evidence {
+            // A repeated result is ambiguous, even when the bytes are correct
+            // and both copies agree. It must not be treated as one check.
+            evidence.push(evidence[1].clone());
+        }
         let verified = reconcile_task_state_with_checks(
             &mut session,
             task_id,
@@ -369,10 +379,10 @@ fn verified_report_requires_both_human_and_machine_readable_artifacts() {
             &evidence,
         )
         .unwrap();
-        let (expected_status, expected_state) = if stale_machine_total {
-            (CompletionVerificationStatus::Failed, TaskState::Failed)
+        let expected_state = if expected_status == Passed {
+            TaskState::Succeeded
         } else {
-            (CompletionVerificationStatus::Passed, TaskState::Succeeded)
+            TaskState::Failed
         };
         assert_eq!(
             verified.checks[0].status,
