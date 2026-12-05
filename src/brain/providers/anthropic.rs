@@ -207,6 +207,12 @@ impl AnthropicDecisionSource {
     where
         F: FnMut(String) -> Result<(), ModelError>,
     {
+        if task_cancellation_requested(cancellation) {
+            return Ok(DecisionSelection {
+                action: WorkspaceAction::Cancel,
+                tool_call_id: None,
+            });
+        }
         let remaining = self.core.consume_decision_budget()?;
         let request = build_anthropic_request_with_extensions(
             &self.core.model,

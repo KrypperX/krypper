@@ -2043,6 +2043,62 @@ fn cancellation_stops_a_blocked_hosted_sse_response_header_read() {
 }
 
 #[test]
+fn pre_cancelled_native_text_streams_do_not_spend_decision_budget() {
+    use super::{
+        AnthropicDecisionSource, ProviderDecisionSource, ResponsesDecisionSource, ResponsesProvider,
+    };
+    use crate::agent_loop::WorkspaceAction;
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let cancellation = AtomicBool::new(true);
+    // Two cancelled calls with a one-decision budget also exercise the
+    // path that would otherwise surface a budget error on the second call.
+    let assert_cancelled = |source: &mut dyn ProviderDecisionSource| {
+        let mut emitted = Vec::new();
+        for _ in 0..2 {
+            let selection = source
+                .choose_action_with_text_deltas(
+                    "goal",
+                    &[],
+                    None,
+                    Some(&cancellation),
+                    &mut |text| {
+                        emitted.push(text);
+                    },
+                )
+                .unwrap();
+            assert_eq!(selection.action, WorkspaceAction::Cancel);
+            assert_eq!(selection.tool_call_id, None);
+        }
+        assert!(emitted.is_empty());
+    };
+    for provider in [ResponsesProvider::OpenAi, ResponsesProvider::Xai] {
+        let mut source = ResponsesDecisionSource::with_endpoint(
+            "test-model",
+            provider,
+            "local-test-key",
+            1,
+            endpoint.clone(),
+        );
+        assert_cancelled(&mut source);
+        assert_eq!(source.core.remaining_decisions, 1);
+    }
+
+    let mut source =
+        AnthropicDecisionSource::with_endpoint("test-model", "local-test-key", 1, endpoint);
+    assert_cancelled(&mut source);
+    assert_eq!(source.core.remaining_decisions, 1);
+    assert!(matches!(
+        listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+}
+
+#[test]
 fn responses_stream_stops_processing_frames_after_task_cancellation() {
     use super::{ResponsesDecisionSource, ResponsesProvider};
     use crate::agent_loop::WorkspaceAction;
