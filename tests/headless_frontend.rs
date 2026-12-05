@@ -432,3 +432,141 @@ fn bounded_current_view_rebases_a_live_backlog_without_acknowledging_it() {
     );
     assert_eq!(session.export_checkpoint().unwrap(), before_follow);
 }
+
+#[test]
+fn jsonl_frontend_reconnects_after_a_partial_record_without_cancelling_the_task() {
+    use krypper::streaming::{EmitError, JsonlSink, TaskLifecycleTransition};
+    use std::io::{self, Write};
+
+    #[derive(Default)]
+    struct DisconnectDuringSecondFrame {
+        bytes: Vec<u8>,
+        flushed_first: bool,
+        wrote_partial: bool,
+    }
+
+    impl Write for DisconnectDuringSecondFrame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.wrote_partial {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let written = if self.flushed_first {
+                self.wrote_partial = true;
+                bytes.len() / 2
+            } else {
+                bytes.len()
+            };
+            self.bytes.extend_from_slice(&bytes[..written]);
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed_first = true;
+            Ok(())
+        }
+    }
+
+    fn parse_complete_lines(bytes: &[u8]) -> Vec<StreamEnvelope> {
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        bytes[..bytes.len() - 1]
+            .split(|byte| *byte == b'\n')
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect()
+    }
+
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_SNAPSHOT_CAPABILITY, TASK_HISTORY_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let task = session.create_task("PRIVATE_HEADLESS_RECONNECT_GOAL");
+    task.transition(TaskState::Running).unwrap();
+    let id = task.id();
+    let baseline = client.task_snapshot(&session, id).unwrap();
+    let task = session.get_task_mut(id).unwrap();
+    task.create_turn().unwrap();
+    task.create_turn().unwrap();
+    let before_disconnect = session.export_checkpoint().unwrap();
+
+    let mut old = StreamEmitter::new(JsonlSink::new(DisconnectDuringSecondFrame::default()));
+    let failure = client
+        .prepare_task_history(&session, id, Some(baseline.history_baseline), 8)
+        .unwrap()
+        .deliver(&mut old)
+        .unwrap_err();
+    assert!(
+        matches!(failure.cause, EmitError::Sink(err) if err.kind() == io::ErrorKind::BrokenPipe)
+    );
+    assert_eq!(
+        failure.acknowledged.lifecycle_position(),
+        baseline.history_baseline.lifecycle_position() + 1
+    );
+    assert_eq!(
+        failure.acknowledged.activity_position(),
+        baseline.history_baseline.activity_position()
+    );
+    let bytes = old.into_inner().into_inner().bytes;
+    let split = bytes.iter().rposition(|byte| *byte == b'\n').unwrap() + 1;
+    let accepted = parse_complete_lines(&bytes[..split]);
+    assert_eq!(accepted.len(), 1);
+    assert!(split < bytes.len());
+    assert!(serde_json::from_slice::<StreamEnvelope>(&bytes[split..]).is_err());
+    assert_eq!(
+        client.task_snapshot(&session, id).unwrap().state,
+        TaskState::Running
+    );
+    assert_eq!(session.export_checkpoint().unwrap(), before_disconnect);
+
+    // Only the host can cancel. The observer reconnects after that separately
+    // authorized transition, using the prefix it actually accepted.
+    session.get_task_mut(id).unwrap().cancel().unwrap();
+    let before_reconnect = session.export_checkpoint().unwrap();
+    let mut new = StreamEmitter::new(JsonlSink::new(Vec::new()));
+    let recovered = client
+        .prepare_task_history(&session, id, Some(failure.acknowledged), 8)
+        .unwrap()
+        .deliver(&mut new)
+        .unwrap();
+    assert!(!recovered.has_more);
+    let new_bytes = new.into_inner().into_inner();
+    let fresh = parse_complete_lines(&new_bytes);
+    assert_eq!(accepted[0].sequence, 1);
+    assert_eq!(fresh[0].sequence, 1);
+
+    let mut uninterrupted = StreamEmitter::new(HeadlessSink::default());
+    let expected = client
+        .prepare_task_history(&session, id, Some(baseline.history_baseline), 8)
+        .unwrap()
+        .deliver(&mut uninterrupted)
+        .unwrap();
+    let expected_records = uninterrupted.into_inner().0;
+    assert_eq!(recovered, expected);
+    assert_eq!(
+        accepted
+            .iter()
+            .chain(&fresh)
+            .map(|record| &record.event)
+            .collect::<Vec<_>>(),
+        expected_records
+            .iter()
+            .map(|record| &record.event)
+            .collect::<Vec<_>>()
+    );
+    assert!(fresh.iter().any(|record| matches!(
+        record.event,
+        StreamEvent::TaskLifecycleChanged {
+            transition: TaskLifecycleTransition::Task {
+                to: TaskState::Cancelled,
+                ..
+            },
+            ..
+        }
+    )));
+    let final_snapshot = client.task_snapshot(&session, id).unwrap();
+    assert_eq!(final_snapshot.state, TaskState::Cancelled);
+    assert_eq!(final_snapshot.history_baseline, recovered.acknowledged);
+    assert!(!String::from_utf8_lossy(&new_bytes).contains("PRIVATE_HEADLESS_RECONNECT_GOAL"));
+    assert_eq!(session.export_checkpoint().unwrap(), before_reconnect);
+}
