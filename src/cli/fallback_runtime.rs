@@ -249,8 +249,9 @@ impl FallbackRuntime for CliFallbackRuntime {
         root_project_guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
     ) -> FallbackProviderResponse {
+        // An early return before provider entry has no compaction report.
+        self.last_observation_compaction = None;
         if self.is_cancelled() || task_cancellation_requested(cancellation) {
-            self.last_observation_compaction = None;
             return FallbackProviderResponse::complete(WorkspaceAction::Cancel);
         }
         let mut source = match self.source_for(selection) {
@@ -778,6 +779,42 @@ mod tests {
         );
         assert_eq!(response.action(), &WorkspaceAction::Cancel);
         assert!(!forwarded.load(Ordering::SeqCst));
+        assert!(runtime.take_observation_compaction().is_none());
+
+        cancellation.store(false, Ordering::SeqCst);
+        runtime.initial_source = Some((
+            selection.clone(),
+            ModelDecisionSource::from_source_for_test(
+                AdapterId::new("cli-fallback-cancellation-test"),
+                CancellationProbe {
+                    forwarded: Arc::clone(&forwarded),
+                },
+            ),
+        ));
+        runtime.decide_with_cancellation(
+            &selection,
+            "another attempt",
+            &observations,
+            None,
+            Some(&cancellation),
+        );
+        assert!(runtime.last_observation_compaction.is_some());
+
+        let invalid_selection = RoutingSelection {
+            provider: Some("unsupported-fixture-provider".to_owned()),
+            ..selection
+        };
+        let response = runtime.decide_with_cancellation(
+            &invalid_selection,
+            "invalid selection",
+            &[],
+            None,
+            Some(&cancellation),
+        );
+        assert_eq!(
+            response.action().decision_failure_code(),
+            Some(DecisionFailureCode::InvalidModelName),
+        );
         assert!(runtime.take_observation_compaction().is_none());
     }
 
