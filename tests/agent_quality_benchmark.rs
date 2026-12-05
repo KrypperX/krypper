@@ -313,6 +313,30 @@ fn repeat_runs_publish_distributions_and_wilson_intervals() {
 }
 
 #[test]
+fn a_duplicate_fixture_sample_does_not_replace_a_missing_repeat() {
+    let spec = load_spec();
+    assert!(spec.repeat_runs >= 2);
+    let (baseline, mut candidate) = arms(&spec);
+    let id = FixtureClass::ArtifactCreation;
+    let missing = candidate.runs[1]
+        .fixtures
+        .iter()
+        .position(|sample| sample.id == id)
+        .expect("known fixture in second repeat");
+    let mut sample = candidate.runs[1].fixtures.remove(missing);
+    sample.run = candidate.runs[0].index;
+    candidate.runs[0].fixtures.push(sample);
+    assert_eq!(candidate.fixture_values(id).len(), spec.repeat_runs);
+
+    assert!(matches!(
+        harness::build_report(&spec, provenance(&spec), baseline, candidate),
+        Err(harness::HarnessError::MissingRepeatResults(
+            FixtureClass::ArtifactCreation
+        ))
+    ));
+}
+
+#[test]
 fn regression_thresholds_are_derived_from_observed_baseline_runs() {
     let spec = load_spec();
     let harness = provenance(&spec);
