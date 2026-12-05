@@ -277,3 +277,72 @@ fn frontend_errors_expose_safe_text_and_keep_typed_causes() {
         "task does not exist in this session"
     );
 }
+
+#[test]
+fn switching_tasks_never_reuses_the_previous_snapshot_cursor() {
+    // The host has authorized both reads. The fixture tests cursor scoping, not access control.
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_SNAPSHOT_CAPABILITY, TASK_HISTORY_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let first = session.create_task("PRIVATE_FIRST_FRONTEND_GOAL").id();
+    let next = session.create_task("PRIVATE_NEXT_FRONTEND_GOAL").id();
+    for id in [first, next] {
+        session
+            .get_task_mut(id)
+            .unwrap()
+            .transition(TaskState::Running)
+            .unwrap();
+    }
+    let first_view = client.task_snapshot(&session, first).unwrap();
+    let next_view = client.task_snapshot(&session, next).unwrap();
+    assert_eq!(first_view.session_id, next_view.session_id);
+    assert_eq!(
+        first_view.history_baseline.lifecycle_position(),
+        next_view.history_baseline.lifecycle_position()
+    );
+
+    session
+        .get_task_mut(next)
+        .unwrap()
+        .transition(TaskState::Succeeded)
+        .unwrap();
+    let before = session.export_checkpoint().unwrap();
+    assert_eq!(
+        client
+            .prepare_task_history(&session, next, Some(first_view.history_baseline), 1)
+            .unwrap_err(),
+        FrontendHistoryError::History(TaskHistoryReadError::CursorForDifferentTask)
+    );
+
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let page = client
+        .prepare_task_history(&session, next, Some(next_view.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(!page.has_more);
+    let records = sink.into_inner().0;
+    assert_eq!(records.len(), 1);
+    assert!(matches!(
+        &records[0].event,
+        StreamEvent::TaskLifecycleChanged { task_id, history_position, .. }
+            if task_id == &next.to_string()
+                && *history_position == next_view.history_baseline.lifecycle_position() + 1
+    ));
+    assert_eq!(
+        client.task_snapshot(&session, next).unwrap().state,
+        TaskState::Succeeded
+    );
+    assert_eq!(
+        client.task_snapshot(&session, first).unwrap().state,
+        TaskState::Running
+    );
+    assert!(!serde_json::to_string(&records)
+        .unwrap()
+        .contains("PRIVATE_"));
+    assert_eq!(session.export_checkpoint().unwrap(), before);
+}
