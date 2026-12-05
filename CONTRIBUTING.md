@@ -59,13 +59,22 @@ never put those credentials or private request content in a pull request.
 ## Local source archive dry run
 
 On Linux, generate a source archive from a committed revision using Bash,
-Git and gzip. Use the full commit ID when recording build evidence:
+Git and gzip, then verify it with Python 3 and `sha256sum`. Run the whole
+block from the checkout root. Each run creates a private staging directory
+and uses the full commit ID when recording evidence.
 
 ```sh
-commit="$(git rev-parse --verify HEAD)"
-bash scripts/build-source-archive.sh "$commit" > "krypper-$commit.tar.gz"
-sha256sum "krypper-$commit.tar.gz"
+commit="$(git rev-parse --verify HEAD)" &&
+  stage="$(mktemp -d)" &&
+  archive_name="krypper-$commit.tar.gz" &&
+  bash scripts/build-source-archive.sh "$commit" > "$stage/$archive_name.partial" &&
+  mv -- "$stage/$archive_name.partial" "$stage/$archive_name" &&
+  python3 scripts/release_checksums.py --write "$stage" "$archive_name" &&
+  (cd "$stage" && sha256sum --check SHA256SUMS)
 ```
+
+If any command fails, stop and start again with a fresh directory. Discard
+any `.partial` file from the failed run without checksumming or installing it.
 
 The archive uses the committed Git tree, not staged, modified or untracked
 files. It ignores local Git replacement refs, omits checkout metadata and
@@ -78,17 +87,24 @@ archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.
 Review the archive contents before sharing it.
 
+Do not share the staging directory between runs or change its artifacts
+during verification. The helper checksums only the completed artifact
+basenames you pass to it; it does not discover or publish files. With
+`--write`, a failed generation leaves any existing list intact. The list
+records file contents, not who built or published them.
+
 ### Smoke-test a local install without a model
 
-After reviewing the source archive above, run this from the directory
-containing it, with `commit` still set to the archived revision. This installs
-a debug build into a disposable directory, not into your usual Cargo bin path.
-Add `--offline` to `cargo install` if the locked dependencies are cached.
+Only continue after the archive and checksum block succeeds and you have
+reviewed the archive. Keep `stage`, `archive_name` and `commit` from that run.
+This installs a debug build into a disposable directory, not into your usual
+Cargo bin path. Add `--offline` to `cargo install` if the locked dependencies
+are cached.
 
 ```sh
 (
   set -eu
-  archive="$PWD/krypper-$commit.tar.gz"
+  archive="$stage/$archive_name"
   pilot="$(mktemp -d)"
   printf 'Pilot directory: %s\n' "$pilot"
   mkdir "$pilot/home" "$pilot/workspace"
