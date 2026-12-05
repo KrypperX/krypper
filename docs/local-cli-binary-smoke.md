@@ -3,8 +3,8 @@
 This dry run builds from one committed source revision, packages the two
 Linux binaries, then runs the CLI from the extracted bundle with an empty
 home and an empty directory as its PATH. The build host needs Bash, Git,
-Rust/Cargo, Python 3, and standard Linux tools including gzip, tar, install
-and sha256sum. The bundle retains the project's Apache-2.0 license and the
+Rust/Cargo, Python 3, and standard Linux tools including gzip, GNU tar,
+install, and sha256sum. The bundle retains the project's Apache-2.0 license and the
 MIT notice for the embedded models.dev catalog, along with its recorded
 provenance. This is not an installer, a signed artifact, or proof the
 binaries run on another Linux distribution.
@@ -24,6 +24,7 @@ already cached.
   done
   checkout="$PWD"
   revision="$(git rev-parse --verify HEAD)"
+  epoch="$(git --no-replace-objects show -s --format=%ct "$revision")"
   work="$(mktemp -d)"
   printf 'Dry-run directory: %s\n' "$work"
   bash scripts/build-source-archive.sh "$revision" > "$work/source.tar.gz"
@@ -42,7 +43,10 @@ already cached.
   cp snapshots/models-dev/LICENSE snapshots/models-dev/metadata.json "$bundle/notices/models-dev/"
   "$bundle/bin/krypper" --version > "$bundle/VERSION"
   printf '%s\n' "$revision" > "$bundle/SOURCE_COMMIT"
-  tar -czf "$work/$name.partial" -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT notices
+  env -u TAR_OPTIONS -u GZIP LC_ALL=C tar --format=ustar --sort=name \
+    --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --mode='a=rX,u+w' \
+    --use-compress-program='gzip -n -6' -cf "$work/$name.partial" \
+    -C "$bundle" bin LICENSE VERSION SOURCE_COMMIT notices
   mv -- "$work/$name.partial" "$work/$name"
   python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
   (cd "$work" && sha256sum --check SHA256SUMS)
@@ -66,6 +70,11 @@ already cached.
   test "$(cat smoke.txt)" = 'installed bundle'
 )
 ```
+
+Packaging the same input bytes with matching GNU tar and gzip versions gives
+the same archive bytes: entry order, archive permissions and ownership,
+timestamps from the pinned commit, and gzip header are normalized. This
+does not demonstrate that rebuilding the Linux binaries gives identical bytes.
 
 The test retains the temporary directory for inspection. It checks both
 packaged paths but does not run the sandbox helper. A checksum is not a
