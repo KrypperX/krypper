@@ -337,19 +337,19 @@ pub(crate) fn search_tree_text_files_at(
         .map(|(locations, _)| locations)
 }
 
-/// Advisory map retrieval only: report bounded source omissions without interpreting invalid text.
+/// Advisory retrieval only: report bounded source omissions without interpreting invalid text.
 pub(crate) fn search_tree_text_files_advisory_at(
     root: &WorkspaceRoot,
     directory_path: &OsStr,
     query: &str,
 ) -> Result<TreeSearchResult, CliError> {
-    search_tree_text_files_with_policy(root, directory_path, query, TreeSearchPolicy::AdvisoryMap)
+    search_tree_text_files_with_policy(root, directory_path, query, TreeSearchPolicy::Advisory)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TreeSearchPolicy {
     Strict,
-    AdvisoryMap,
+    Advisory,
 }
 
 #[derive(Default)]
@@ -452,7 +452,7 @@ fn search_tree_text_files_with_policy(
 
             let size = status.size;
             if size > MAX_FILE_SIZE as u64 {
-                if policy == TreeSearchPolicy::AdvisoryMap {
+                if policy == TreeSearchPolicy::Advisory {
                     omissions.oversized += 1;
                     continue;
                 }
@@ -497,7 +497,7 @@ fn search_tree_text_files_with_policy(
             // All bytes actually read have already been charged, even for an omitted file.
             let contents = match String::from_utf8(bytes) {
                 Ok(contents) => contents,
-                Err(_) if policy == TreeSearchPolicy::AdvisoryMap => {
+                Err(_) if policy == TreeSearchPolicy::Advisory => {
                     omissions.non_utf8 += 1;
                     continue;
                 }

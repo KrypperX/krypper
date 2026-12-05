@@ -463,6 +463,56 @@ mod tests {
     }
 
     #[test]
+    fn impact_keeps_small_references_when_regular_contents_are_omitted() {
+        let workspace = TempWorkspace::new();
+        fs::write(workspace.path().join("lib.rs"), "pub fn old_api() {}\n").unwrap();
+        fs::write(
+            workspace.path().join("caller.rs"),
+            "fn call() { old_api(); }\n",
+        )
+        .unwrap();
+        let invalid = workspace.path().join("invalid.bin");
+        let oversized = workspace.path().join("oversized.bin");
+        let (session, task_id, turn_id) = running_session(workspace.path());
+        let plan = WorkspacePlan::try_from_actions(
+            vec![WorkspaceAction::ReplaceText {
+                path: PathBuf::from("lib.rs"),
+                match_text: "old_api".to_owned(),
+                replacement_text: "new_api".to_owned(),
+            }],
+            1,
+        )
+        .unwrap();
+
+        for path in [&invalid, &oversized] {
+            if path == &invalid {
+                fs::write(path, b"\xff").unwrap();
+            } else {
+                fs::write(path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+            }
+            assert!(session
+                .search_workspace_tree_text(task_id, turn_id, Path::new("."), "old_api")
+                .is_err());
+            let analysis = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+            let report = analysis.report;
+            assert_eq!(report.coverage, Some(ImpactCoverage::Partial));
+            assert!(report
+                .references
+                .iter()
+                .any(|entry| { entry.path == "caller.rs" && entry.symbol == "old_api" }));
+            assert!(report
+                .unknowns
+                .iter()
+                .any(|note| note.contains("source files")));
+            assert!(!report
+                .unknowns
+                .iter()
+                .any(|note| { note.contains("invalid.bin") || note.contains("oversized.bin") }));
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn dot_prefixed_edit_path_uses_the_same_reference_as_plain_path() {
         let workspace = TempWorkspace::new();
         fs::create_dir(workspace.path().join("src")).unwrap();

@@ -71,7 +71,7 @@ pub fn collect_repository_module_map(
         goal,
         |query| {
             session
-                .search_advisory_module_locations(task_id, turn_id, query)
+                .search_advisory_workspace_locations(task_id, turn_id, query)
                 .map_err(repository_search_error)
         },
         |path| read_workspace(session, task_id, turn_id, path),
