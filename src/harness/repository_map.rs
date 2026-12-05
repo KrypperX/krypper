@@ -5,6 +5,7 @@ use super::context::{
     RepositoryContextError,
 };
 use crate::task_lifecycle::{TaskSession, WorkspaceSearchLocation};
+use crate::tools::AdvisorySearchOmissions;
 use serde::Serialize;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,7 @@ pub struct RepositoryModuleMap {
     pub files_examined: usize,
     /// Total bytes returned by safe reads, including a final file discarded at the source cap.
     pub source_bytes_read: usize,
+    /// Stale or unusable sources, including invalid UTF-8 omitted by advisory search.
     pub stale_skipped: usize,
     pub oversized_skipped: usize,
     /// Serialized module entries, capped at 4 KiB.
@@ -85,7 +87,7 @@ where
 {
     collect_repository_module_map_with_advisory_sources(
         goal,
-        |query| search(query).map(|locations| (locations, 0)),
+        |query| search(query).map(|locations| (locations, AdvisorySearchOmissions::default())),
         read,
     )
 }
@@ -96,14 +98,20 @@ fn collect_repository_module_map_with_advisory_sources<F, G>(
     mut read: G,
 ) -> Result<RepositoryModuleMap, RepositoryContextError>
 where
-    F: FnMut(&str) -> Result<(Vec<WorkspaceSearchLocation>, usize), RepositoryContextError>,
+    F: FnMut(
+        &str,
+    ) -> Result<
+        (Vec<WorkspaceSearchLocation>, AdvisorySearchOmissions),
+        RepositoryContextError,
+    >,
     G: FnMut(&Path) -> Result<String, RepositoryContextError>,
 {
     let mut map = RepositoryModuleMap::default();
     let locations = match search(QUERY) {
-        Ok((locations, oversized_files)) => {
-            map.oversized_skipped = oversized_files;
-            map.truncated = oversized_files != 0;
+        Ok((locations, omissions)) => {
+            map.oversized_skipped = omissions.oversized;
+            map.stale_skipped = omissions.non_utf8;
+            map.truncated = omissions.oversized != 0 || omissions.non_utf8 != 0;
             locations
         }
         Err(RepositoryContextError::TaskUnavailable) => {
