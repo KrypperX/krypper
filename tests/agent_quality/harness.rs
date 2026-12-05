@@ -192,6 +192,7 @@ pub enum HarnessError {
     DuplicateOption(String),
     MissingValue(String),
     MissingFollowUp(FixtureClass),
+    DuplicateFollowUp(FixtureClass),
     MissingRepeatResults(FixtureClass),
     UnexpectedRepeatFixture(FixtureClass),
     ReadSpec(std::io::Error),
@@ -235,6 +236,11 @@ impl std::fmt::Display for HarnessError {
             Self::MissingFollowUp(fixture) => write!(
                 formatter,
                 "missing follow-up linkage for {}",
+                fixture.as_str()
+            ),
+            Self::DuplicateFollowUp(fixture) => write!(
+                formatter,
+                "multiple follow-up links for selected fixture {}",
                 fixture.as_str()
             ),
             Self::MissingRepeatResults(fixture) => write!(
@@ -292,12 +298,15 @@ impl Spec {
         self.baseline.config.validate()?;
         self.candidate.config.validate()?;
         for fixture in &self.fixtures {
-            if !self
+            let mut matches = self
                 .follow_ups
                 .iter()
-                .any(|entry| entry.fixture == *fixture)
-            {
+                .filter(|entry| entry.fixture == *fixture);
+            if matches.next().is_none() {
                 return Err(HarnessError::MissingFollowUp(*fixture));
+            }
+            if matches.next().is_some() {
+                return Err(HarnessError::DuplicateFollowUp(*fixture));
             }
         }
         Ok(())

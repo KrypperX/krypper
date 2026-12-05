@@ -536,6 +536,38 @@ fn provenance_and_typed_config_fields_are_retained_and_validated() {
 }
 
 #[test]
+fn spec_requires_unambiguous_follow_up_for_each_selected_fixture() {
+    let mut spec = load_spec();
+    let selected = FixtureClass::ArtifactCreation;
+    spec.fixtures = vec![selected];
+    spec.validate()
+        .expect("a subset can reuse the follow-up catalog");
+
+    let follow_up = spec
+        .follow_ups
+        .iter()
+        .find(|entry| entry.fixture == selected)
+        .expect("selected fixture follow-up")
+        .clone();
+    spec.follow_ups.retain(|entry| entry.fixture != selected);
+    assert!(matches!(
+        spec.validate(),
+        Err(harness::HarnessError::MissingFollowUp(id)) if id == selected
+    ));
+
+    spec.follow_ups.push(follow_up.clone());
+    spec.validate().expect("exactly one selected follow-up");
+    spec.follow_ups.push(harness::FollowUp {
+        action: "alternate follow-up".to_owned(),
+        ..follow_up
+    });
+    assert!(matches!(
+        spec.validate(),
+        Err(harness::HarnessError::DuplicateFollowUp(id)) if id == selected
+    ));
+}
+
+#[test]
 fn spec_loading_preserves_io_and_json_causes() {
     use std::error::Error;
 
