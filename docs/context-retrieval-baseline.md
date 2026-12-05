@@ -66,6 +66,8 @@ only when the selected provider returns them.
   zero/out-of-range line or line that no longer contains the query is skipped and increments
   `stale_skipped` unless the read hit the file-size cap. A file above 1 MiB during search or
   excerpt reading, or a 16 MiB search scan-limit error, increments `oversized_skipped`.
+  A size limit that ends a search marks the collection incomplete without skipping later
+  eligible searches. A size rejection during excerpt reading does not itself end a search.
   Other search failures stop context collection.
 - Repository snippet paths must be representable as UTF-8. A native path that cannot be
   represented is skipped before the excerpt read and counted with stale/unusable candidates.
