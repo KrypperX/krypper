@@ -642,7 +642,7 @@ fn bounded_current_view_rebases_a_live_backlog_without_acknowledging_it() {
 }
 
 #[test]
-fn prepared_history_page_leaves_later_host_cancellation_for_the_next_poll() {
+fn prepared_history_page_leaves_later_host_cancellation_for_a_later_bounded_page() {
     use krypper::streaming::TaskLifecycleTransition;
 
     let viewer = FrontendProtocol::negotiate(
@@ -669,7 +669,9 @@ fn prepared_history_page_leaves_later_host_cancellation_for_the_next_poll() {
 
     // The host changes state after the viewer has prepared its page, but
     // before the sink receives it. has_more only describes that earlier read.
-    session.get_task_mut(task_id).unwrap().cancel().unwrap();
+    let task = session.get_task_mut(task_id).unwrap();
+    task.create_turn().unwrap();
+    task.cancel().unwrap();
     let after_cancel = session.export_checkpoint().unwrap();
     let cancelled = viewer.task_snapshot(&session, task_id).unwrap();
     assert_eq!(cancelled.state, TaskState::Cancelled);
@@ -686,26 +688,48 @@ fn prepared_history_page_leaves_later_host_cancellation_for_the_next_poll() {
             if history_position == baseline.history_baseline.lifecycle_position() + 1
     ));
 
-    let mut sink = StreamEmitter::new(HeadlessSink::default());
-    let next = viewer
-        .prepare_task_history(&session, task_id, Some(first.acknowledged), 8)
-        .unwrap()
-        .deliver(&mut sink)
-        .unwrap();
-    assert!(!next.has_more);
-    assert_eq!(next.acknowledged, cancelled.history_baseline);
-    let records = sink.into_inner().0;
-    assert_eq!(
-        records.len() as u64,
-        next.acknowledged.lifecycle_position() - first.acknowledged.lifecycle_position()
-    );
-    for (index, record) in records.iter().enumerate() {
+    let unread =
+        cancelled.history_baseline.lifecycle_position() - first.acknowledged.lifecycle_position();
+    assert!(unread > 1, "fixture must require multiple one-record pages");
+    let mut cursor = first.acknowledged;
+    let mut records = Vec::new();
+    for index in 0..unread {
+        let mut sink = StreamEmitter::new(HeadlessSink::default());
+        let page = viewer
+            .prepare_task_history(&session, task_id, Some(cursor), 1)
+            .unwrap()
+            .deliver(&mut sink)
+            .unwrap();
+        assert_eq!(page.has_more, index + 1 < unread);
+        assert_eq!(
+            page.acknowledged.lifecycle_position(),
+            cursor.lifecycle_position() + 1
+        );
+        assert_eq!(
+            page.acknowledged.activity_position(),
+            cursor.activity_position()
+        );
+        cursor = page.acknowledged;
+        let page_records = sink.into_inner().0;
+        assert_eq!(page_records.len(), 1);
         assert!(matches!(
-            record.event,
+            page_records[0].event,
             StreamEvent::TaskLifecycleChanged { history_position, .. }
-                if history_position == first.acknowledged.lifecycle_position() + index as u64 + 1
+                if history_position == cursor.lifecycle_position()
         ));
+        records.extend(page_records);
     }
+    assert_eq!(cursor, cancelled.history_baseline);
+    assert!(matches!(
+        records.last().unwrap().event,
+        StreamEvent::TaskLifecycleChanged {
+            transition: TaskLifecycleTransition::Task {
+                to: TaskState::Cancelled,
+                ..
+            },
+            ..
+        }
+    ));
     assert_eq!(
         records
             .iter()
