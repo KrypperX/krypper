@@ -71,8 +71,9 @@ The archive uses the committed Git tree, not staged, modified or untracked
 files. It ignores local Git replacement refs, omits checkout metadata and
 preserves tracked license files. Run the helper from a Krypper Git checkout
 without repository overrides such as `GIT_DIR` or `GIT_WORK_TREE`.
-The gzip header omits the filename and timestamp so repeated
-builds on the same toolchain can be compared. A checksum verifies the
+The helper fixes the gzip compression level, ignores ambient `GZIP` options,
+and omits the filename and timestamp from the gzip header. Compare repeated
+builds with the same Git/gzip versions and archive attributes. A checksum verifies the
 archive bytes, not the origin of an untrusted archive. This is a local source
 artifact, not a signed release, a binary package or a registry publication.
 Review the archive contents before sharing it.

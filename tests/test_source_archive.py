@@ -26,7 +26,7 @@ class SourceArchiveTest(unittest.TestCase):
         self.repo = self.outside / "source tree"
         self.repo.mkdir()
         self.environment = {
-            key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+            key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "GZIP"
         }
         self.environment.update(
             GIT_CONFIG_NOSYSTEM="1",
@@ -87,6 +87,19 @@ class SourceArchiveTest(unittest.TestCase):
                 self.assertEqual(lockfile.read(), b"synthetic lockfile\n")
             with archive.extractfile(prefix + "LICENSE") as license_file:
                 self.assertEqual(license_file.read(), b"synthetic license\n")
+
+    def test_archive_bytes_ignore_ambient_gzip_options(self):
+        original = self.archive(self.commit)
+        self.assertEqual(original.returncode, 0, original.stderr)
+        self.assertTrue(original.stdout)
+        self.environment["GZIP"] = "-1"
+
+        overridden = self.archive(self.commit)
+        self.assertEqual(overridden.returncode, 0, overridden.stderr)
+        self.assertTrue(
+            original.stdout == overridden.stdout,
+            "ambient GZIP options must not change the archive",
+        )
 
     def test_pinned_commit_is_not_changed_by_a_local_replacement_ref(self):
         original = self.archive(self.commit)
