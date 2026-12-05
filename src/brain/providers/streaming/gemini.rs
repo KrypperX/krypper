@@ -1,7 +1,7 @@
 //! Bounded assembly of Gemini Developer API GenerateContent SSE candidates.
 
 use crate::brain::limits::MAX_STREAMED_TOOL_ARGUMENT_BYTES;
-use crate::brain::parse_gemini::gemini_response_object;
+use crate::brain::parse_gemini::{gemini_has_partial_call_fields, gemini_response_object};
 use crate::brain::{ModelError, ModelProvider};
 use crate::contracts::sse::SseFrame;
 use serde_json::{json, Value};
@@ -67,8 +67,7 @@ impl GeminiStream {
                 if let Some(call) = part.get("functionCall") {
                     if self.function_call.is_some()
                         || !call.get("args").is_some_and(Value::is_object)
-                        || call.get("partialArgs").is_some()
-                        || call.get("willContinue").is_some()
+                        || gemini_has_partial_call_fields(call)
                     {
                         return Err(invalid("expected one complete streamed function call"));
                     }

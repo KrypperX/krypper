@@ -33,6 +33,11 @@ pub(crate) fn gemini_response_object(response: &Value) -> Result<&Map<String, Va
     Ok(object)
 }
 
+/// GenerateContent decisions require complete, non-continuing arguments.
+pub(crate) fn gemini_has_partial_call_fields(call: &Value) -> bool {
+    call.get("partialArgs").is_some() || call.get("willContinue").is_some()
+}
+
 #[allow(dead_code)] // action-only compatibility wrapper retained for internal callers
 pub(crate) fn parse_gemini_response(
     response: &[u8],
@@ -113,6 +118,12 @@ pub(crate) fn parse_gemini_response_with_metadata(
                     return Err(ModelError::ProviderInvalidToolCall(
                         provider,
                         "function call is malformed",
+                    ));
+                }
+                if gemini_has_partial_call_fields(call) {
+                    return Err(ModelError::ProviderInvalidToolCall(
+                        provider,
+                        "provider returned an unsupported partial function call",
                     ));
                 }
                 calls.push(call);
