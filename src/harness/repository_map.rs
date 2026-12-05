@@ -49,7 +49,7 @@ pub struct RepositoryModuleEntry {
     pub line: usize,
     /// SHA-256 prefix of the source file containing the declaration.
     pub revision: String,
-    /// Conventional Rust paths only; `None` means a `#[path = ...]` attribute was present.
+    /// Conventional Rust paths only; no candidates are emitted when an override may apply.
     pub conventional_path_candidates: Option<Vec<String>>,
 }
 
@@ -169,14 +169,28 @@ where
 
         let revision = revision_of(&contents);
         let mut custom_path_attribute = false;
+        let mut attribute_depth = 0_usize;
+        let mut attribute = String::new();
         for (index, line) in lines.iter().enumerate() {
             let line_number = index + 1;
             let trimmed = line.trim_start();
             if trimmed.is_empty() || trimmed.starts_with("//") {
                 continue;
             }
-            if trimmed.starts_with("#[") {
-                custom_path_attribute |= trimmed.starts_with("#[path");
+            if attribute_depth > 0 || trimmed.starts_with("#[") {
+                attribute.push_str(trimmed);
+                attribute.push(' ');
+                for byte in trimmed.bytes() {
+                    match byte {
+                        b'[' => attribute_depth += 1,
+                        b']' => attribute_depth = attribute_depth.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+                if attribute_depth == 0 {
+                    custom_path_attribute |= attribute_may_override_module_path(&attribute);
+                    attribute.clear();
+                }
                 continue;
             }
             if let Some(name) = parse_module_declaration(line) {
@@ -468,6 +482,29 @@ fn parse_module_declaration(line: &str) -> Option<String> {
     Some(identifier.to_owned())
 }
 
+// Examine masked attribute tokens only; never parse a path string or evaluate a cfg.
+fn attribute_may_override_module_path(attribute: &str) -> bool {
+    let identifier = |c: char| c.is_alphanumeric() || c == '_';
+    let attribute = attribute
+        .strip_prefix("#[")
+        .unwrap_or_default()
+        .trim_start();
+    let kind = attribute.split(|c: char| !identifier(c)).next();
+    match kind {
+        Some("path") => true,
+        Some("cfg_attr") => attribute.match_indices("path").any(|(offset, name)| {
+            !attribute[..offset]
+                .chars()
+                .next_back()
+                .is_some_and(identifier)
+                && attribute[offset + name.len()..]
+                    .trim_start()
+                    .starts_with('=')
+        }),
+        _ => false,
+    }
+}
+
 fn conventional_module_paths(declared_in: &Path, name: &str) -> Vec<String> {
     let parent = declared_in.parent().unwrap_or_else(|| Path::new("."));
     let file_name = declared_in.file_name().and_then(|name| name.to_str());
@@ -535,6 +572,43 @@ mod tests {
         assert!(!map.modules.iter().any(|entry| entry.name == "comment_only"));
         assert!(map.bytes <= MAX_REPOSITORY_MAP_CONTEXT_BYTES);
         assert!(!map.truncated);
+    }
+
+    #[test]
+    fn module_map_withholds_candidates_for_possible_conditional_path_overrides() {
+        let contents = concat!(
+            "#[cfg_attr(unix, path=\"unix_impl.rs\")]\n",
+            "mod platform;\n",
+            "#[cfg_attr(\n",
+            "    unix,\n",
+            "    cfg_attr(feature = \"alt\", path\n",
+            "        = \"alternate.rs\")\n",
+            ")]\n",
+            "mod nested;\n",
+            "#[cfg_attr(unix, allow(dead_code))]\n",
+            "#[doc = \"path = not a path override\"]\n",
+            "mod ordinary;\n",
+        );
+        let map = collect_repository_module_map_with_sources(
+            "modules",
+            |_| Ok(search_locations("src/lib.rs", contents)),
+            |_| Ok(contents.to_owned()),
+        )
+        .unwrap();
+
+        let by_name = |name| map.modules.iter().find(|entry| entry.name == name).unwrap();
+        assert_eq!(map.modules.len(), 3);
+        assert_eq!(by_name("platform").conventional_path_candidates, None);
+        assert_eq!(by_name("nested").conventional_path_candidates, None);
+        assert_eq!(
+            by_name("ordinary").conventional_path_candidates.as_deref(),
+            Some(
+                &[
+                    "src/ordinary.rs".to_owned(),
+                    "src/ordinary/mod.rs".to_owned()
+                ][..]
+            )
+        );
     }
 
     #[test]
