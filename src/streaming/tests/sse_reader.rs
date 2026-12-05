@@ -80,6 +80,34 @@ fn sse_reader_rejects_excessive_empty_and_heartbeat_frames() {
 }
 
 #[test]
+fn sse_reader_delivers_the_last_allowed_frame_but_not_the_overflow_frame() {
+    let mut input = b": heartbeat\n\n".repeat(crate::contracts::sse::MAX_SSE_FRAME_COUNT - 1);
+    input.extend_from_slice(b"data: last allowed\n\n");
+    let last_allowed_end = input.len();
+    input.extend_from_slice(b"data: overflow\n\n");
+
+    for capacity in [17, 4096] {
+        for (wire, overflow) in [(&input[..last_allowed_end], false), (&input[..], true)] {
+            let mut reader = ReadInChunks {
+                reader: std::io::Cursor::new(wire),
+                capacity,
+            };
+            let mut seen = Vec::new();
+            let result = consume_sse(&mut reader, 2 * 1024 * 1024, |frame| {
+                seen.push(frame.data);
+                Ok::<_, ()>(())
+            });
+            if overflow {
+                assert!(matches!(result, Err(SseReadError::TooManyFrames)));
+            } else {
+                result.expect("the exact frame limit is permitted");
+            }
+            assert_eq!(seen, ["last allowed"]);
+        }
+    }
+}
+
+#[test]
 fn sse_reader_accepts_a_long_stream_within_both_limits() {
     let input = b"data: x\n\n".repeat(20_000);
     let mut reader = std::io::Cursor::new(input);
