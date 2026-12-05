@@ -56,3 +56,47 @@ class ReleaseChecksumsTest(unittest.TestCase):
         result = self.run_checksums("alias.tar.gz")
         self.assertEqual(result.returncode, 2)
         self.assertFalse(result.stdout)
+
+    def test_alias_of_manifest_is_not_a_staged_artifact(self):
+        import os
+
+        manifest = self.root / "SHA256SUMS"
+        manifest.write_bytes(b"prior manifest\n")
+        alias = self.root / "alias.txt"
+        try:
+            os.link(manifest, alias)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"hard links unavailable: {error}")
+        result = self.run_checksums("alias.txt")
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(result.stdout)
+        self.assertIn(b"refers to SHA256SUMS", result.stderr)
+
+    def test_case_variant_is_allowed_only_for_a_distinct_file(self):
+        manifest = self.root / "SHA256SUMS"
+        manifest.write_bytes(b"prior manifest\n")
+        lower = self.root / "sha256sums"
+        if lower.exists():
+            result = self.run_checksums(lower.name)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(result.stdout)
+        else:
+            lower.write_bytes(b"distinct artifact\n")
+            result = self.run_checksums(lower.name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.endswith(b"  sha256sums\n"))
+
+    def test_write_preserves_existing_manifest_on_failure_then_replaces_it(self):
+        manifest = self.root / "SHA256SUMS"
+        manifest.write_bytes(b"prior manifest\n")
+        failure = self.run_checksums("--write", "a.tar.gz", "missing.zip")
+        self.assertEqual(failure.returncode, 2)
+        self.assertEqual(manifest.read_bytes(), b"prior manifest\n")
+
+        expected = self.run_checksums("a.tar.gz")
+        success = self.run_checksums("--write", "a.tar.gz")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertFalse(success.stdout)
+        self.assertEqual(manifest.read_bytes(), expected.stdout)
+        self.assertEqual(list(self.root.glob(".SHA256SUMS.*")), [])
