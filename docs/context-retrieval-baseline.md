@@ -89,8 +89,12 @@ only when the selected provider returns them.
 - The module map independently reports stale, oversized and truncated sources. It parses only
   bounded Rust module declarations and remains opt-in; its path-candidate output does not show that
   a model will select the right file. Like excerpts, the map skips source paths that cannot be
-  represented as UTF-8 rather than publishing a substitute path. A direct or conditional Rust
-  path override suppresses conventional candidates; the map does not evaluate build settings.
+  represented as UTF-8 rather than publishing a substitute path. This opt-in map can skip an
+  individual regular file whose size already exceeds 1 MiB before opening it; it reports that
+  omission and marks the map incomplete. Containment, ignore rules, read-time errors, UTF-8 and
+  aggregate ceilings are unchanged. Direct/native search and ordinary snippets remain strict.
+  A direct or conditional Rust path override suppresses conventional candidates; the map does
+  not evaluate build settings.
 - Observation compaction changes only a model-facing copy. It preserves structured outcome
   metadata, compacts older text first, and annotates shortened text with original byte count and a
   digest. The TaskSession observations remain authoritative. If required structure cannot fit, the

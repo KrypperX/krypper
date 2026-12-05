@@ -1,7 +1,8 @@
 //! Opt-in Rust module mapping built on the existing workspace search and read boundaries.
 
 use super::context::{
-    is_oversized_error, read_workspace, revision_of, search_workspace, RepositoryContextError,
+    is_oversized_error, read_workspace, repository_search_error, revision_of,
+    RepositoryContextError,
 };
 use crate::task_lifecycle::{TaskSession, WorkspaceSearchLocation};
 use serde::Serialize;
@@ -61,25 +62,50 @@ pub fn collect_repository_module_map(
     turn_id: Uuid,
     goal: &str,
 ) -> Result<RepositoryModuleMap, RepositoryContextError> {
-    collect_repository_module_map_with_sources(
+    collect_repository_module_map_with_advisory_sources(
         goal,
-        |query| search_workspace(session, task_id, turn_id, query),
+        |query| {
+            session
+                .search_advisory_module_locations(task_id, turn_id, query)
+                .map_err(repository_search_error)
+        },
         |path| read_workspace(session, task_id, turn_id, path),
     )
 }
 
+#[cfg(test)]
 fn collect_repository_module_map_with_sources<F, G>(
     goal: &str,
     mut search: F,
-    mut read: G,
+    read: G,
 ) -> Result<RepositoryModuleMap, RepositoryContextError>
 where
     F: FnMut(&str) -> Result<Vec<WorkspaceSearchLocation>, RepositoryContextError>,
     G: FnMut(&Path) -> Result<String, RepositoryContextError>,
 {
+    collect_repository_module_map_with_advisory_sources(
+        goal,
+        |query| search(query).map(|locations| (locations, 0)),
+        read,
+    )
+}
+
+fn collect_repository_module_map_with_advisory_sources<F, G>(
+    goal: &str,
+    mut search: F,
+    mut read: G,
+) -> Result<RepositoryModuleMap, RepositoryContextError>
+where
+    F: FnMut(&str) -> Result<(Vec<WorkspaceSearchLocation>, usize), RepositoryContextError>,
+    G: FnMut(&Path) -> Result<String, RepositoryContextError>,
+{
     let mut map = RepositoryModuleMap::default();
     let locations = match search(QUERY) {
-        Ok(locations) => locations,
+        Ok((locations, oversized_files)) => {
+            map.oversized_skipped = oversized_files;
+            map.truncated = oversized_files != 0;
+            locations
+        }
         Err(RepositoryContextError::TaskUnavailable) => {
             return Err(RepositoryContextError::TaskUnavailable);
         }

@@ -82,12 +82,16 @@ pub(super) fn search_workspace(
 ) -> Result<Vec<WorkspaceSearchLocation>, RepositoryContextError> {
     session
         .search_workspace_tree_text(task_id, turn_id, Path::new("."), query)
-        .map_err(|error| match error {
-            WorkspaceSearchError::TaskTurn(error) => workspace_read_error(error),
-            error @ WorkspaceSearchError::Search { .. } => {
-                RepositoryContextError::SearchFailed(error.to_string())
-            }
-        })
+        .map_err(repository_search_error)
+}
+
+pub(super) fn repository_search_error(error: WorkspaceSearchError) -> RepositoryContextError {
+    match error {
+        WorkspaceSearchError::TaskTurn(error) => workspace_read_error(error),
+        error @ WorkspaceSearchError::Search { .. } => {
+            RepositoryContextError::SearchFailed(error.to_string())
+        }
+    }
 }
 
 pub(super) fn read_workspace(
