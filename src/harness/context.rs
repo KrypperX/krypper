@@ -181,16 +181,16 @@ fn goal_queries(goal: &str) -> (Vec<String>, bool) {
         let token = token.trim_matches(|character| matches!(character, ':' | '-'));
         if token.len() > MAX_SEARCH_QUERY_BYTES {
             omitted_oversized_query = true;
-            continue;
-        }
-        if token.len() < MIN_QUERY_BYTES
-            || STOP_WORDS.contains(&token.to_ascii_lowercase().as_str())
-            || !seen.insert(token.to_owned())
+        } else if queries.len() < MAX_REPOSITORY_QUERIES
+            && token.len() >= MIN_QUERY_BYTES
+            && !STOP_WORDS.contains(&token.to_ascii_lowercase().as_str())
+            && seen.insert(token.to_owned())
         {
-            continue;
+            queries.push(token.to_owned());
         }
-        queries.push(token.to_owned());
-        if queries.len() == MAX_REPOSITORY_QUERIES {
+        // Once all search slots are filled, examine only term lengths until
+        // an over-limit omission is known or the goal ends.
+        if omitted_oversized_query && queries.len() == MAX_REPOSITORY_QUERIES {
             break;
         }
     }
@@ -1142,6 +1142,29 @@ mod tests {
         assert_eq!(context.stale_skipped, 1);
         assert_eq!(context.snippets.len(), 1);
         assert_eq!(context.snippets[0].path, "current.txt");
+    }
+
+    #[test]
+    fn repository_context_reports_over_limit_terms_after_the_search_slots_fill() {
+        let over_limit = "z".repeat(MAX_SEARCH_QUERY_BYTES + 1);
+        for (tail, expected_truncated) in [("fourth", false), (over_limit.as_str(), true)] {
+            let goal = format!("alpha beta gamma {tail}");
+            let mut searched = Vec::new();
+            let context = collect_repository_context_with_sources(
+                &goal,
+                |query| {
+                    searched.push(query.to_owned());
+                    Ok(Vec::new())
+                },
+                |_| unreachable!("fixture has no matching files"),
+            )
+            .unwrap();
+
+            assert_eq!(searched, ["alpha", "beta", "gamma"]);
+            assert_eq!(context.queries, searched);
+            assert_eq!(context.truncated, expected_truncated);
+            assert_eq!(context.oversized_skipped, 0);
+        }
     }
 
     #[test]
