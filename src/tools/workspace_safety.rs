@@ -36,7 +36,7 @@ pub(crate) use replace::{
 };
 pub(crate) use search::{
     search_text_files_at, search_tree_text_files_advisory_at, search_tree_text_files_at,
-    MAX_SEARCH_QUERY_BYTES,
+    AdvisorySearchOmissions, MAX_SEARCH_QUERY_BYTES,
 };
 pub(crate) use syscalls::encode_workspace_path;
 pub(crate) use types::{

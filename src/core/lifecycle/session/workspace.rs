@@ -11,8 +11,8 @@ use crate::tools::{
     apply_patch_file_at_with_revision, create_directory_at, create_text_file_at,
     list_task_directory_names_at, read_project_guidance_at, read_root_agents_md_at,
     read_text_file_at, replace_text_file_at_with_revision, search_text_files_at,
-    search_tree_text_files_advisory_at, search_tree_text_files_at, FileIdentity, PatchEvidence,
-    WorkspaceRoot,
+    search_tree_text_files_advisory_at, search_tree_text_files_at, AdvisorySearchOmissions,
+    FileIdentity, PatchEvidence, WorkspaceRoot,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -280,7 +280,7 @@ impl TaskSession {
         task_id: Uuid,
         turn_id: Uuid,
         query: &str,
-    ) -> Result<(Vec<WorkspaceSearchLocation>, usize), WorkspaceSearchError> {
+    ) -> Result<(Vec<WorkspaceSearchLocation>, AdvisorySearchOmissions), WorkspaceSearchError> {
         let task = self
             .running_workspace_task(task_id, turn_id)
             .map_err(WorkspaceSearchError::from)?;
@@ -291,10 +291,10 @@ impl TaskSession {
                 message: format!("task workspace could not be resolved: {}", error.message()),
             })?;
         let result = search_tree_text_files_advisory_at(root, Path::new(".").as_os_str(), query);
-        let (locations, oversized) = result.map_err(|error| WorkspaceSearchError::Search {
+        let (locations, omissions) = result.map_err(|error| WorkspaceSearchError::Search {
             message: error.message().to_owned(),
         })?;
-        Ok((workspace_search_locations(Ok(locations))?, oversized))
+        Ok((workspace_search_locations(Ok(locations))?, omissions))
     }
 
     /// Creates one UTF-8 file for a currently running turn owned by this session.

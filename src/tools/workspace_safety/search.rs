@@ -337,7 +337,7 @@ pub(crate) fn search_tree_text_files_at(
         .map(|(locations, _)| locations)
 }
 
-/// Advisory map retrieval only: omit oversized regular sources identified before opening.
+/// Advisory map retrieval only: report bounded source omissions without interpreting invalid text.
 pub(crate) fn search_tree_text_files_advisory_at(
     root: &WorkspaceRoot,
     directory_path: &OsStr,
@@ -352,7 +352,13 @@ enum TreeSearchPolicy {
     AdvisoryMap,
 }
 
-type TreeSearchResult = (Vec<(PathBuf, usize)>, usize);
+#[derive(Default)]
+pub(crate) struct AdvisorySearchOmissions {
+    pub(crate) oversized: usize,
+    pub(crate) non_utf8: usize,
+}
+
+type TreeSearchResult = (Vec<(PathBuf, usize)>, AdvisorySearchOmissions);
 
 fn search_tree_text_files_with_policy(
     root: &WorkspaceRoot,
@@ -379,19 +385,19 @@ fn search_tree_text_files_with_policy(
         open_workspace_relative_with_resolved_path(root, directory_path, true)?;
     let directory = DirHandle::from_file(directory_file);
     if is_git_metadata_path(&resolved_directory_path) {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), AdvisorySearchOmissions::default()));
     }
     let mut bytes_scanned = 0_usize;
     let Some(ignore_rules) =
         ignore_rules_for_directory(root, directory_path, &directory, &mut bytes_scanned)?
     else {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), AdvisorySearchOmissions::default()));
     };
     let mut pending = VecDeque::new();
     pending.push_back((relative_directory, 0, directory, ignore_rules));
     let mut locations = Vec::new();
     let mut entries_considered = 0_usize;
-    let mut oversized_files = 0_usize;
+    let mut omissions = AdvisorySearchOmissions::default();
 
     while let Some((relative_directory, depth, directory, ignore_rules)) = pending.pop_front() {
         let remaining_entries = MAX_TREE_DIRECTORY_ENTRIES - entries_considered;
@@ -447,7 +453,7 @@ fn search_tree_text_files_with_policy(
             let size = status.size;
             if size > MAX_FILE_SIZE as u64 {
                 if policy == TreeSearchPolicy::AdvisoryMap {
-                    oversized_files += 1;
+                    omissions.oversized += 1;
                     continue;
                 }
                 return Err(CliError::new("file exceeds 1 MiB"));
@@ -488,14 +494,21 @@ fn search_tree_text_files_with_policy(
             }
             bytes_scanned += bytes.len();
 
-            let contents =
-                String::from_utf8(bytes).map_err(|_| CliError::new("file is not valid UTF-8"))?;
+            // All bytes actually read have already been charged, even for an omitted file.
+            let contents = match String::from_utf8(bytes) {
+                Ok(contents) => contents,
+                Err(_) if policy == TreeSearchPolicy::AdvisoryMap => {
+                    omissions.non_utf8 += 1;
+                    continue;
+                }
+                Err(_) => return Err(CliError::new("file is not valid UTF-8")),
+            };
             append_search_locations(&contents, query, &relative_path, &mut locations)?;
         }
     }
 
     locations.sort_unstable();
-    Ok((locations, oversized_files))
+    Ok((locations, omissions))
 }
 
 fn append_search_locations(

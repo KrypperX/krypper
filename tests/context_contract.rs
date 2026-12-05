@@ -73,11 +73,47 @@ fn advisory_module_map_can_omit_one_large_file_without_relaxing_native_search() 
     assert_eq!(map.modules[0].name, "parser");
     assert_eq!(map.modules[0].declared_in, "lib.rs");
 
-    fs::write(root.join("z-invalid.txt"), [0xff]).unwrap();
-    assert!(
-        collect_repository_module_map(&session, task_id, turn_id, "Locate parser")
-            .unwrap_err()
-            .to_string()
-            .contains("file is not valid UTF-8")
-    );
+    fs::write(root.join("z-invalid.txt"), b"mod hidden;\xff").unwrap();
+    let map = collect_repository_module_map(&session, task_id, turn_id, "Locate parser").unwrap();
+    assert_eq!(map.oversized_skipped, 1);
+    assert_eq!(map.stale_skipped, 1);
+    assert!(map.truncated);
+    assert_eq!(map.modules.len(), 1);
+    assert_eq!(map.modules[0].declared_in, "lib.rs");
+    let json = serde_json::to_string(&map).unwrap();
+    assert!(!json.contains("z-invalid.txt"));
+    assert!(!json.contains("hidden"));
+
+    fs::remove_file(root.join("a-large.log")).unwrap();
+    assert!(session
+        .search_workspace_tree_text(task_id, turn_id, Path::new("."), "mod ")
+        .unwrap_err()
+        .to_string()
+        .contains("file is not valid UTF-8"));
+}
+
+#[test]
+fn omitted_non_utf8_files_still_charge_the_advisory_scan_budget() {
+    use krypper::harness::repository_map::collect_repository_module_map;
+    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use std::fs;
+
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(fixture.path().join("a-lib.rs"), "mod parser;\n").unwrap();
+    let non_utf8 = vec![0xff; 1024 * 1024];
+    for file in 0..16 {
+        fs::write(fixture.path().join(format!("z-{file:02}.bin")), &non_utf8).unwrap();
+    }
+    let mut session = TaskSession::new_in_workspace(fixture.path()).unwrap();
+    let task = session.create_task("parser");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let turn_id = task.create_turn().unwrap();
+    task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+    let map = collect_repository_module_map(&session, task_id, turn_id, "parser").unwrap();
+    assert!(map.truncated);
+    assert!(map.modules.is_empty());
+    assert_eq!(map.oversized_skipped, 1);
+    assert_eq!(map.files_examined, 0);
 }
