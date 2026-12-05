@@ -10,7 +10,7 @@ module boundaries, observability contract, and migration rules.
 Build the binary from the repository root:
 
 ```sh
-cargo build --release
+cargo build --release --locked
 cargo run -- show README.md
 cargo run -- list
 cargo run -- list docs
@@ -25,6 +25,34 @@ The release binary is `target/release/krypper`. Run it with the directory you
 want to work in as the process current directory. For example, to list another
 workspace, run `/path/to/krypper/target/release/krypper list` after changing to
 that workspace.
+
+To install just the main CLI from a checkout into a separate user-owned
+directory, run from the repository root:
+
+```sh
+cargo install --path . --bin krypper --locked --root "$HOME/.local/krypper"
+"$HOME/.local/krypper/bin/krypper" --version
+```
+
+`--version` prints the built package version, not the Git commit. The main-only
+install does not include the Linux sandbox runner required by Landlock-confined
+offline process actions. On Linux, if you use the
+[offline process profile](offline-cargo-profile.md), install both binaries
+into the same root so the CLI can find its sibling runner:
+
+```sh
+cargo install --path . --bin krypper --bin krypper-sandbox-runner --locked --root "$HOME/.local/krypper"
+```
+
+Installing the runner does not replace the profile's host and configuration
+prerequisites. Use the same install root to remove the installed binaries:
+
+```sh
+cargo uninstall --root "$HOME/.local/krypper" krypper
+```
+
+This removes the binaries installed by Cargo, not workspace files or Krypper
+settings. It does not require a registry release.
 
 `show` writes a regular UTF-8 file to stdout without adding output. Its relative
 path must resolve inside the current directory. Symlinks may be followed when
