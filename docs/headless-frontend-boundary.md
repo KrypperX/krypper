@@ -23,7 +23,7 @@ Run the [headless task-view example](../examples/headless_task_view.rs) with `ca
 
 ## Smallest client spike (proposed)
 
-Start with a headless test consuming real Krypper JSON/JSONL, not an invented event bus. Feed a saved pause, detach, read two bounded history pages, reject a stale cursor without writing, then resume the same task and verify that completed work does not repeat. Assert typed outcomes, same task ID, monotonic positions, and no private provider or tool data in history. Treat disconnection and explicit cancellation as distinct conditions. Proposed behavior for a slow consumer: bounded client buffering; on a gap, stop deriving state from deltas and refresh from the authoritative snapshot rather than replaying effects. No remote transport, action replay or new on-disk store.
+Start with a headless test consuming real Krypper JSON/JSONL, not an invented event bus. Feed a saved pause, detach, read two bounded history pages, reject a stale cursor without writing, then resume the same task and verify that completed work does not repeat. Assert typed outcomes, same task ID, monotonic positions, and no private provider or tool data in history. Treat disconnection and explicit cancellation as distinct conditions. A current-state viewer can cap its page budget and refresh from the authoritative snapshot when backlog remains. The headless fixture exercises that choice in a live in-memory session: skipped records remain separately readable, and the viewer follows only newer records from the fresh baseline. This is not an acknowledgement of the skipped history or a transport backpressure guarantee. No remote transport, action replay or new on-disk store.
 
 | Component | Owns | Must not own |
 | --- | --- | --- |

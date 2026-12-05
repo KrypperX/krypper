@@ -346,3 +346,89 @@ fn switching_tasks_never_reuses_the_previous_snapshot_cursor() {
         .contains("PRIVATE_"));
     assert_eq!(session.export_checkpoint().unwrap(), before);
 }
+
+#[test]
+fn bounded_current_view_rebases_a_live_backlog_without_acknowledging_it() {
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_SNAPSHOT_CAPABILITY, TASK_HISTORY_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let task = session.create_task("PRIVATE_HEADLESS_BACKLOG_GOAL");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    let old = client.task_snapshot(&session, task_id).unwrap();
+
+    // The host advances the task while the read-only viewer is behind.
+    let task = session.get_task_mut(task_id).unwrap();
+    task.create_turn().unwrap();
+    let newest = task.create_turn().unwrap();
+    let before_rebase = session.export_checkpoint().unwrap();
+
+    // This current-state viewer allocates only a single page, then stops
+    // deriving a view from deltas if additional backlog remains.
+    let mut sink = StreamEmitter::new(HeadlessSink::default());
+    let partial = client
+        .prepare_task_history(&session, task_id, Some(old.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut sink)
+        .unwrap();
+    assert!(partial.has_more);
+    assert_eq!(sink.into_inner().0.len(), 1);
+
+    let fresh = client.task_snapshot(&session, task_id).unwrap();
+    assert_eq!(fresh.latest_turn.unwrap().id(), newest);
+    assert_eq!(
+        fresh.history_baseline.lifecycle_position(),
+        partial.acknowledged.lifecycle_position() + 1
+    );
+    assert_eq!(session.export_checkpoint().unwrap(), before_rebase);
+
+    // The skipped record remains independently readable; a snapshot cursor
+    // describes a current view, not consumption of older history.
+    let mut backlog_sink = StreamEmitter::new(HeadlessSink::default());
+    let backlog = client
+        .prepare_task_history(&session, task_id, Some(partial.acknowledged), 1)
+        .unwrap()
+        .deliver(&mut backlog_sink)
+        .unwrap();
+    assert!(!backlog.has_more);
+    assert_eq!(backlog_sink.into_inner().0.len(), 1);
+    assert_eq!(backlog.acknowledged, fresh.history_baseline);
+
+    let later = session
+        .get_task_mut(task_id)
+        .unwrap()
+        .create_turn()
+        .unwrap();
+    let before_follow = session.export_checkpoint().unwrap();
+    let mut follow_sink = StreamEmitter::new(HeadlessSink::default());
+    let follow = client
+        .prepare_task_history(&session, task_id, Some(fresh.history_baseline), 1)
+        .unwrap()
+        .deliver(&mut follow_sink)
+        .unwrap();
+    let records = follow_sink.into_inner().0;
+    assert!(!follow.has_more);
+    assert_eq!(records.len(), 1);
+    assert!(matches!(
+        records[0].event,
+        StreamEvent::TaskLifecycleChanged { history_position, .. }
+            if history_position == fresh.history_baseline.lifecycle_position() + 1
+    ));
+    assert!(!serde_json::to_string(&records)
+        .unwrap()
+        .contains("PRIVATE_"));
+    assert_eq!(
+        client
+            .task_snapshot(&session, task_id)
+            .unwrap()
+            .latest_turn
+            .unwrap()
+            .id(),
+        later
+    );
+    assert_eq!(session.export_checkpoint().unwrap(), before_follow);
+}
