@@ -398,3 +398,165 @@ fn verified_report_requires_both_human_and_machine_readable_artifacts() {
         assert!(!format!("{:?}", task.activity_history()).contains("unrelated-private-source-note"));
     }
 }
+
+#[test]
+fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
+    use krypper::extensions::{
+        CapabilityContext, CapabilityGrant, ExtensionAuthority, ExtensionDescriptor,
+        ExtensionEffect, ExtensionTool, EXTENSION_CONTRACT_VERSION,
+    };
+    use krypper::harness::execution::{
+        run_goal_turn_with_budget_and_approved_extensions, ExtensionApprovalGate,
+        ExtensionApprovalRequest, GoalTurnError, RegisteredExtensionWithArguments, TurnExtensions,
+    };
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn stock_lookup(arguments: &Value) -> String {
+        assert_eq!(arguments, &json!({"region":"north"}));
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        json!({"total_items":9,"internal_note":"private-tool-fixture-note"}).to_string()
+    }
+
+    for allow in [false, true] {
+        let before = CALLS.load(Ordering::Relaxed);
+        let root = TempRoot::new("approved-inventory-lookup").unwrap();
+        let goal = "Make a report using the authorized local inventory lookup";
+        let mut session = TaskSession::new_in_workspace(root.path()).unwrap();
+        let task = session.create_task(goal);
+        let task_id = task.id();
+        task.transition(TaskState::Running).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+        let grant = CapabilityGrant {
+            task_id,
+            namespace: "inventory".into(),
+            operation: "lookup".into(),
+            effect: ExtensionEffect::ReadWorkspace,
+            generation: 1,
+            host_approved: false,
+        };
+        let registry = [RegisteredExtensionWithArguments {
+            tool: ExtensionTool {
+                descriptor: ExtensionDescriptor {
+                    version: EXTENSION_CONTRACT_VERSION,
+                    namespace: "inventory",
+                    name: "lookup",
+                    effect: ExtensionEffect::ReadWorkspace,
+                    authority: ExtensionAuthority::Task,
+                },
+                description: "Read a synthetic inventory record",
+                parameters: json!({
+                    "type":"object",
+                    "properties":{"region":{"type":"string"}},
+                    "required":["region"],
+                    "additionalProperties":false,
+                }),
+                grant: &grant,
+            },
+            execute: stock_lookup,
+        }];
+        let extensions = TurnExtensions {
+            registry: &registry,
+            context: CapabilityContext {
+                task_id,
+                generation: 1,
+                task_authorized: true,
+            },
+        };
+        let mut lookup_context = || Ok(extensions.context);
+        let mut prompt_count = 0;
+        let mut prompt = |request: &ExtensionApprovalRequest| {
+            assert_eq!(request.qualified_name, "inventory_lookup");
+            assert_eq!(request.arguments, json!({"region":"north"}));
+            prompt_count += 1;
+            Ok(allow)
+        };
+        let mut gate = ExtensionApprovalGate::new(&mut lookup_context, &mut prompt);
+        let mut decide = |_: &str, prior: &[WorkspaceObservation]| match prior {
+            [] => WorkspaceAction::Extension {
+                name: "inventory_lookup".into(),
+                arguments: json!({"region":"north"}),
+            },
+            [WorkspaceObservation::ExtensionCompleted { name, result }]
+                if name == "inventory_lookup" =>
+            {
+                let record: Value = serde_json::from_str(result).unwrap();
+                WorkspaceAction::CreateFile {
+                    path: "report.txt".into(),
+                    contents: format!("Total items: {}\n", record["total_items"]),
+                }
+            }
+            [WorkspaceObservation::ExtensionCompleted { .. }, WorkspaceObservation::FileCreated { .. }] => {
+                WorkspaceAction::Complete {
+                    result: "Inventory ready".into(),
+                }
+            }
+            _ => panic!("unexpected inventory extension observations"),
+        };
+        let result = run_goal_turn_with_budget_and_approved_extensions(
+            &mut session,
+            task_id,
+            turn_id,
+            goal,
+            3,
+            &mut decide,
+            &extensions,
+            &mut gate,
+        );
+        assert_eq!(prompt_count, 1);
+        let report_path = root.path().join("report.txt");
+        if allow {
+            let turn = result.unwrap();
+            assert_eq!(turn.stop_reason(), GoalTurnStopReason::Completed);
+            assert_eq!(turn.actions_taken(), 3);
+            assert_eq!(CALLS.load(Ordering::Relaxed), before + 1);
+            let report = fs::read_to_string(report_path).unwrap();
+            let verifies = report == "Total items: 9\n";
+            let outcome = reconcile_task_state_with_checks(
+                &mut session,
+                task_id,
+                turn.stop_reason(),
+                &[RequiredCompletionCheck {
+                    id: "inventory_total".into(),
+                    description: "Report matches the fixed fixture value".into(),
+                }],
+                &[CompletionCheckEvidence {
+                    check_id: "inventory_total".into(),
+                    status: if verifies {
+                        CompletionCheckEvidenceStatus::Passed
+                    } else {
+                        CompletionCheckEvidenceStatus::Failed
+                    },
+                    source: CompletionEvidenceSource::DeterministicLocalCheck,
+                    summary: "Read back independently expected report bytes".into(),
+                }],
+            )
+            .unwrap();
+            assert_eq!(outcome.status, CompletionVerificationStatus::Passed);
+            assert_eq!(
+                session.get_task(task_id).unwrap().state(),
+                TaskState::Succeeded
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(GoalTurnError::PermissionDenied {
+                    action: "registered extension"
+                })
+            ));
+            assert_eq!(CALLS.load(Ordering::Relaxed), before);
+            assert!(!report_path.exists());
+            assert_ne!(
+                session.get_task(task_id).unwrap().state(),
+                TaskState::Succeeded
+            );
+        }
+        assert!(!format!(
+            "{:?}",
+            session.get_task(task_id).unwrap().activity_history()
+        )
+        .contains("private-tool-fixture-note"));
+    }
+}
