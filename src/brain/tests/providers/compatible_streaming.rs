@@ -72,6 +72,16 @@ fn incomplete_or_corrupt_create_file_stream_fails_without_file_effects_or_retry(
         ),
         terminal_tool_finish()
     );
+    let groq_usage_conflict = json!({
+        "choices": [],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        "x_groq": {"usage": {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6}}
+    });
+    let groq_metadata_error = json!({
+        "choices": [],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        "x_groq": {"error": {"code": "server_error"}}
+    });
     for (scenario, body) in [
         ("missing DONE", prefix.clone()),
         (
@@ -83,6 +93,14 @@ fn incomplete_or_corrupt_create_file_stream_fails_without_file_effects_or_retry(
         (
             "truncated field after DONE",
             format!("{prefix}data: [DONE]\n\ndata: {{"),
+        ),
+        (
+            "conflicting usage in the terminal chunk",
+            format!("{prefix}data: {groq_usage_conflict}\n\ndata: [DONE]\n\n"),
+        ),
+        (
+            "provider metadata error in the usage chunk",
+            format!("{prefix}data: {groq_metadata_error}\n\ndata: [DONE]\n\n"),
         ),
     ] {
         let (address, stop_server, server) = mock_server_recording_until_stopped(ok(body));
@@ -115,6 +133,7 @@ fn incomplete_or_corrupt_create_file_stream_fails_without_file_effects_or_retry(
         assert!(!workspace.path().join(name).exists(), "{scenario}");
         assert_eq!(requests.len(), 1, "unexpected replay after {scenario}");
         assert_eq!(request_body(&requests[0])["stream"], true, "{scenario}");
+        assert!(source.take_token_usage().is_none(), "{scenario}");
     }
 }
 
