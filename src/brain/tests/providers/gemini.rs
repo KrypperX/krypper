@@ -344,10 +344,26 @@ fn gemini_invalid_call_responses_fail_without_executing_workspace_actions() {
         body[key] = value;
         body.to_string()
     });
+    let unsupported_continuations = [
+        (
+            "partialArgs",
+            json!([{"jsonPath":"$.contents","stringValue":"partial"}]),
+        ),
+        ("willContinue", json!(true)),
+    ]
+    .map(|(key, value)| {
+        let mut part = gemini_function_call(
+            "create_file",
+            json!({"path":"must-not-exist.txt","contents":"unfinished decision"}),
+        );
+        part["functionCall"][key] = value;
+        gemini_response_with_finish_reason(vec![part], "STOP")
+    });
     for response in invalid_responses
         .into_iter()
         .chain(stopped_before_completion)
         .chain(rejected_by_provider)
+        .chain(unsupported_continuations)
     {
         let (address, stop_server, server) = mock_server_recording_until_stopped(ok(response));
         let workspace = TempDir::new();
