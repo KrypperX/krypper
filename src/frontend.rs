@@ -153,6 +153,11 @@ impl FrontendProtocol {
     /// task view. The host must already have authorized the caller to read it.
     /// The snapshot carries neither tool authority nor a saved checkpoint.
     ///
+    /// Use [`FrontendTaskSnapshot::state`] for task status. A successful
+    /// [`FrontendTaskSnapshot::latest_turn`] does not imply task success:
+    /// required completion checks can still leave the task failed. Reading
+    /// a snapshot does not run those checks or disclose their evidence.
+    ///
     /// The state counts use the task's existing turns, without copying them.
     /// A snapshot-only frontend can observe a task even when it does not
     /// support history pages. A newer pending turn does not imply that the
