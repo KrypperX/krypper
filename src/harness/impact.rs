@@ -481,6 +481,23 @@ mod tests {
             .unknowns
             .iter()
             .any(|reason| reason.contains("cannot be represented as UTF-8")));
+
+        // Native search is literal, but an impact reference must be a whole identifier.
+        fs::write(
+            workspace.path().join(native_path),
+            "fn example() { old_api_suffix(); }\n",
+        )
+        .unwrap();
+        let direct = session
+            .search_workspace_tree_text(task_id, turn_id, Path::new("."), "old_api")
+            .unwrap();
+        assert!(direct.iter().any(|hit| hit.path == native_path));
+        let (report, _) = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+        assert!(report.references.iter().any(|entry| {
+            entry.path == utf8_path && entry.symbol == "old_api" && entry.line == 2
+        }));
+        assert_eq!(report.coverage, Some(ImpactCoverage::Complete));
+        assert!(report.unknowns.is_empty());
         assert_eq!(
             fs::read_to_string(workspace.path().join("lib.rs")).unwrap(),
             "pub fn old_api() {}\n"

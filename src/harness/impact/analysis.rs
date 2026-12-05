@@ -139,11 +139,6 @@ pub(crate) fn analyze_plan(
                 }
             };
         for location in locations {
-            let Some(reference_path) = location.path.to_str() else {
-                // A replacement string could name a different workspace file.
-                unrepresentable_reference_path = true;
-                continue;
-            };
             if report.references.len() == MAX_IMPACT_REFERENCES {
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.truncated = true;
@@ -152,20 +147,36 @@ pub(crate) fn analyze_plan(
                 ));
                 break;
             }
+            let source_range = || {
+                let line = location.line;
+                match location.path.to_str() {
+                    Some(path) => format!("{path}:{line}"),
+                    None => format!("at an unrepresentable path on line {line}"),
+                }
+            };
             let Ok(contents) = session.read_workspace_file(task_id, turn_id, &location.path) else {
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.unknowns.push(format!(
-                    "source range {}:{} changed or became unreadable during analysis",
-                    reference_path, location.line
+                    "source range {} changed or became unreadable during analysis",
+                    source_range()
                 ));
                 continue;
             };
             let Some(line) = contents.lines().nth(location.line.saturating_sub(1)) else {
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.unknowns.push(format!(
-                    "source range {}:{} became stale during analysis",
-                    reference_path, location.line
+                    "source range {} became stale during analysis",
+                    source_range()
                 ));
+                continue;
+            };
+            let ranges = identifier_ranges(line, symbol);
+            if ranges.is_empty() {
+                continue;
+            }
+            let Some(reference_path) = location.path.to_str() else {
+                // Only a confirmed reference reduces coverage; literal search can match substrings.
+                unrepresentable_reference_path = true;
                 continue;
             };
             let changed_file = changed.iter().find(|file| {
@@ -177,7 +188,7 @@ pub(crate) fn analyze_plan(
                     .as_deref()
                     .and_then(|before| corresponding_after_line(before, &file.after, location.line))
             });
-            for (start_column, end_column) in identifier_ranges(line, symbol) {
+            for (start_column, end_column) in ranges {
                 if report.references.len() == MAX_IMPACT_REFERENCES {
                     report.coverage = Some(ImpactCoverage::Partial);
                     report.truncated = true;
