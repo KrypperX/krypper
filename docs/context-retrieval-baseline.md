@@ -64,6 +64,9 @@ only when the selected provider returns them.
   zero/out-of-range line or line that no longer contains the query is skipped and increments
   `stale_skipped`. A file above 1 MiB or a 16 MiB scan-limit error increments
   `oversized_skipped`; other search failures stop context collection.
+- Repository snippet paths must be representable as UTF-8. A native path that cannot be
+  represented is skipped before the excerpt read and counted with stale/unusable candidates.
+  The collector does not substitute a replacement-character path that might name another file.
 - Repository lines containing one of five known instruction-like markers are replaced with a
   neutralized placeholder and counted. Empty results are rendered explicitly as “no bounded matches
   were available”; the prompt does not invent replacement content. If an empty result has stale or

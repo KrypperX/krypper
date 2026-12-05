@@ -221,6 +221,10 @@ fn append_locations<F>(
             context.stale_skipped += 1;
             continue;
         }
+        let Some(display_path) = location.path.to_str() else {
+            context.stale_skipped += 1;
+            continue;
+        };
         let Ok(contents) = read(&location.path) else {
             context.stale_skipped += 1;
             continue;
@@ -248,7 +252,7 @@ fn append_locations<F>(
         }
         let revision = revision_of(&contents);
         let snippet = RepositorySnippet {
-            path: location.path.to_string_lossy().into_owned(),
+            path: display_path.to_owned(),
             start_line,
             end_line,
             revision,
@@ -935,6 +939,45 @@ mod tests {
         .unwrap();
         assert!(empty.contains("no bounded matches were available; no content was added."));
         assert!(!empty.contains("Collection may be incomplete"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn context_snippets_do_not_relabel_native_paths_as_other_files() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let native = PathBuf::from(OsString::from_vec(b"src/part-\xff.rs".to_vec()));
+        let valid = PathBuf::from("src/part-�.rs");
+        assert_eq!(native.to_string_lossy(), valid.to_str().unwrap());
+        let mut reads = 0;
+        let context = collect_repository_context_with_sources(
+            "needle",
+            |_| {
+                Ok(vec![
+                    WorkspaceSearchLocation {
+                        path: native.clone(),
+                        line: 1,
+                    },
+                    WorkspaceSearchLocation {
+                        path: valid.clone(),
+                        line: 1,
+                    },
+                ])
+            },
+            |path| {
+                assert_eq!(path, valid);
+                reads += 1;
+                Ok("needle: correct source".into())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(reads, 1);
+        assert_eq!(context.stale_skipped, 1);
+        assert_eq!(context.snippets.len(), 1);
+        assert_eq!(context.snippets[0].path, valid.to_str().unwrap());
+        assert_eq!(context.snippets[0].excerpt, "needle: correct source");
     }
 
     #[test]
