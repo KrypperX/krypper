@@ -42,11 +42,18 @@ findings linked to concrete evidence and follow-up actions.
 
 ## Mixed-artifact report check
 
-The independent workspace-report fixture also delivers a human-readable summary
-and a machine-readable JSON record. It reads both outputs back against the same
-fixed source facts. A correct summary does not make the task succeed if the JSON
-total is stale, even when the scripted turn says it completed. This does not
-change the pinned benchmark classes or measure model quality.
+The independent workspace-report tests deliver a human-readable summary and a
+machine-readable JSON record. They read both outputs back against the same fixed
+source facts. A correct summary does not make the task succeed if the JSON total
+is stale, even when the scripted turn says it completed. Duplicate evidence for
+the JSON check is ambiguous even when the JSON bytes are correct.
+
+Other report cases distinguish evidence about the artifact from the task's
+lifecycle. Partial evidence stays unknown after a completed turn. A separate
+case verifies that a correct report can pass its artifact check without turning
+continuation, budget exhaustion, or cancellation into successful completion.
+These are offline contract tests, not extra pinned benchmark classes or
+measurements of model quality.
 
 ## Limits
 
