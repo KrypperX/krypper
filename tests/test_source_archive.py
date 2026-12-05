@@ -88,6 +88,27 @@ class SourceArchiveTest(unittest.TestCase):
             with archive.extractfile(prefix + "LICENSE") as license_file:
                 self.assertEqual(license_file.read(), b"synthetic license\n")
 
+    def test_pinned_commit_is_not_changed_by_a_local_replacement_ref(self):
+        original = self.archive(self.commit)
+        self.assertEqual(original.returncode, 0, original.stderr)
+
+        (self.repo / "Cargo.lock").write_bytes(b"alternate synthetic lockfile\n")
+        self.git("add", "Cargo.lock")
+        self.git(
+            "-c", "user.name=Archive Fixture",
+            "-c", "user.email=archive-fixture@example.invalid",
+            "commit", "--quiet", "-m", "Alternate fixture",
+        )
+        self.git("replace", self.commit, "HEAD")
+
+        archived = self.archive(self.commit)
+        self.assertEqual(archived.returncode, 0, archived.stderr)
+        self.assertTrue(
+            original.stdout == archived.stdout,
+            "the archive must preserve the selected commit's original tree",
+        )
+        self.assertIn(self.commit.encode(), self.git("replace", "--list").splitlines())
+
     def test_invalid_revision_and_tree_do_not_emit_archive_bytes(self):
         for revision in ("missing-fixture-revision", "HEAD^{tree}"):
             with self.subTest(revision=revision):
