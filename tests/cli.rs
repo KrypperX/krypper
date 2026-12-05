@@ -3756,6 +3756,33 @@ fn context_command_prints_bounded_attributed_json_and_neutralizes_directives() {
 }
 
 #[test]
+fn context_command_skips_an_over_limit_goal_term_without_losing_the_next_hit() {
+    let directory = TempDir::new();
+    fs::write(directory.path().join("sample.txt"), "needle: source\n").unwrap();
+    let too_long = "z".repeat(4097);
+    let goal = format!("{too_long} needle");
+    let output = run(Some(directory.path()), &["context", "--goal", &goal]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let value: serde_json::Value = serde_json::from_str(stdout(&output)).unwrap();
+    assert_eq!(value["queries"], serde_json::json!(["needle"]));
+    assert_eq!(value["snippets"].as_array().unwrap().len(), 1);
+    assert_eq!(value["snippets"][0]["path"], "sample.txt");
+    assert_eq!(value["snippets"][0]["query"], "needle");
+    assert_eq!(value["truncated"], true);
+    assert_eq!(value["oversized_skipped"], 0);
+    assert!(!stdout(&output).contains(&too_long));
+
+    // Exactly at the search cap, the term is still eligible and not reported as omitted.
+    let at_cap = "z".repeat(4096);
+    let output = run(Some(directory.path()), &["context", "--goal", &at_cap]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(stdout(&output)).unwrap();
+    assert_eq!(value["queries"], serde_json::json!([at_cap]));
+    assert_eq!(value["truncated"], false);
+}
+
+#[test]
 fn context_command_degrades_oversized_sources() {
     let directory = TempDir::new();
     fs::write(

@@ -20,7 +20,7 @@ pub(crate) use workspace_safety::{
     preview_replace_text, preview_workspace_patch, read_project_guidance_at,
     read_root_agents_md_at, read_text_file, read_text_file_at, replace_text_file_at_with_revision,
     search_text_files_at, search_tree_text_files_at, text_revision, CliError, FileIdentity,
-    PatchEvidence, RootGuidanceReadError, WorkspaceRoot, MAX_PATCH_BYTES,
+    PatchEvidence, RootGuidanceReadError, WorkspaceRoot, MAX_PATCH_BYTES, MAX_SEARCH_QUERY_BYTES,
 };
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use crate::agent_loop::WorkspaceObservation;
 use crate::task_lifecycle::{
     TaskSession, WorkspaceReadError, WorkspaceSearchError, WorkspaceSearchLocation,
 };
+use crate::tools::MAX_SEARCH_QUERY_BYTES;
 use ring::digest;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -63,6 +64,9 @@ pub fn collect_repository_context(
     turn_id: Uuid,
     goal: &str,
 ) -> Result<RepositoryContext, RepositoryContextError> {
+    session
+        .validate_running_turn(task_id, turn_id)
+        .map_err(workspace_read_error)?;
     collect_repository_context_with_sources(
         goal,
         |query| search_workspace(session, task_id, turn_id, query),
@@ -118,8 +122,9 @@ where
     F: FnMut(&str) -> Result<Vec<WorkspaceSearchLocation>, RepositoryContextError>,
     G: FnMut(&Path) -> Result<String, RepositoryContextError>,
 {
+    let (queries, omitted_oversized_query) = goal_queries(goal);
     let mut context = RepositoryContext {
-        queries: goal_queries(goal),
+        queries,
         ..RepositoryContext::default()
     };
     let mut seen_paths = BTreeSet::new();
@@ -144,12 +149,13 @@ where
             break;
         }
     }
+    context.truncated |= omitted_oversized_query;
     context.bytes = serde_json::to_string(&context.snippets)
         .map_or(0, |encoded| encoded.len().min(MAX_REPOSITORY_CONTEXT_BYTES));
     Ok(context)
 }
 
-fn goal_queries(goal: &str) -> Vec<String> {
+fn goal_queries(goal: &str) -> (Vec<String>, bool) {
     const STOP_WORDS: [&str; 14] = [
         "and",
         "code",
@@ -168,22 +174,27 @@ fn goal_queries(goal: &str) -> Vec<String> {
     ];
     let mut queries = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut omitted_oversized_query = false;
     for token in goal.split(|character: char| {
         !(character.is_ascii_alphanumeric() || matches!(character, '_' | ':' | '-'))
     }) {
         let token = token.trim_matches(|character| matches!(character, ':' | '-'));
-        if token.len() < MIN_QUERY_BYTES
-            || STOP_WORDS.contains(&token.to_ascii_lowercase().as_str())
-            || !seen.insert(token.to_owned())
+        if token.len() > MAX_SEARCH_QUERY_BYTES {
+            omitted_oversized_query = true;
+        } else if queries.len() < MAX_REPOSITORY_QUERIES
+            && token.len() >= MIN_QUERY_BYTES
+            && !STOP_WORDS.contains(&token.to_ascii_lowercase().as_str())
+            && seen.insert(token.to_owned())
         {
-            continue;
+            queries.push(token.to_owned());
         }
-        queries.push(token.to_owned());
-        if queries.len() == MAX_REPOSITORY_QUERIES {
+        // Once all search slots are filled, examine only term lengths until
+        // an over-limit omission is known or the goal ends.
+        if omitted_oversized_query && queries.len() == MAX_REPOSITORY_QUERIES {
             break;
         }
     }
-    queries
+    (queries, omitted_oversized_query)
 }
 
 pub(super) fn is_oversized_error(message: &str) -> bool {
@@ -1070,10 +1081,16 @@ mod tests {
             (first_id, running),
             (first_id, pending),
         ] {
-            assert_eq!(
-                collect_repository_context(&session, task, turn, "needle"),
-                Err(RepositoryContextError::TaskUnavailable)
-            );
+            for goal in [
+                "needle",
+                "find the file",
+                &"x".repeat(MAX_SEARCH_QUERY_BYTES + 1),
+            ] {
+                assert_eq!(
+                    collect_repository_context(&session, task, turn, goal),
+                    Err(RepositoryContextError::TaskUnavailable)
+                );
+            }
             assert_eq!(
                 read_workspace(&session, task, turn, Path::new("input.txt")),
                 Err(RepositoryContextError::TaskUnavailable)
@@ -1125,6 +1142,29 @@ mod tests {
         assert_eq!(context.stale_skipped, 1);
         assert_eq!(context.snippets.len(), 1);
         assert_eq!(context.snippets[0].path, "current.txt");
+    }
+
+    #[test]
+    fn repository_context_reports_over_limit_terms_after_the_search_slots_fill() {
+        let over_limit = "z".repeat(MAX_SEARCH_QUERY_BYTES + 1);
+        for (tail, expected_truncated) in [("fourth", false), (over_limit.as_str(), true)] {
+            let goal = format!("alpha beta gamma {tail}");
+            let mut searched = Vec::new();
+            let context = collect_repository_context_with_sources(
+                &goal,
+                |query| {
+                    searched.push(query.to_owned());
+                    Ok(Vec::new())
+                },
+                |_| unreachable!("fixture has no matching files"),
+            )
+            .unwrap();
+
+            assert_eq!(searched, ["alpha", "beta", "gamma"]);
+            assert_eq!(context.queries, searched);
+            assert_eq!(context.truncated, expected_truncated);
+            assert_eq!(context.oversized_skipped, 0);
+        }
     }
 
     #[test]
