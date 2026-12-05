@@ -224,3 +224,34 @@ fn sse_bom_only_is_empty_but_a_partial_bom_is_truncated() {
     assert!(decoder.push(b"\xbf").unwrap().is_empty());
     assert_eq!(decoder.finish(), Ok(()));
 }
+
+#[test]
+fn sse_reader_applies_existing_utf8_validation_to_heartbeat_comments() {
+    for input in [
+        b": heartbeat \xff\ndata: not-delivered\n\n".as_slice(),
+        b"\xef\xbb\xbf: heartbeat \xff\ndata: not-delivered\n\n",
+    ] {
+        for capacity in [1, input.len()] {
+            let mut reader = ReadInChunks {
+                reader: std::io::Cursor::new(input),
+                capacity,
+            };
+            let mut delivered = 0;
+            let result = consume_sse(&mut reader, 1024, |_: SseFrame| {
+                delivered += 1;
+                Ok::<_, ()>(())
+            });
+            assert!(matches!(
+                result,
+                Err(SseReadError::Decode(SseDecodeError::InvalidUtf8))
+            ));
+            assert_eq!(delivered, 0);
+        }
+    }
+    let mut decoder = SseDecoder::new(64);
+    let frames = decoder
+        .push("\u{feff}: heartbeat café\r\ndata: ok\r\n\r\n".as_bytes())
+        .unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].data, "ok");
+}
