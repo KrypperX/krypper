@@ -249,7 +249,8 @@ impl FallbackRuntime for CliFallbackRuntime {
         root_project_guidance: Option<&str>,
         cancellation: Option<&AtomicBool>,
     ) -> FallbackProviderResponse {
-        // An early return before provider entry has no compaction report.
+        // An early return before provider entry has no attempt diagnostics.
+        self.last_token_usage = None;
         self.last_observation_compaction = None;
         if self.is_cancelled() || task_cancellation_requested(cancellation) {
             return FallbackProviderResponse::complete(WorkspaceAction::Cancel);
@@ -677,7 +678,7 @@ mod tests {
 
     #[test]
     fn cli_fallback_runtime_forwards_task_cancellation_to_the_selected_provider() {
-        use crate::brain::{AdapterId, ProviderDecisionSource};
+        use crate::brain::{AdapterId, ModelTokenUsage, ProviderDecisionSource};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 
@@ -707,7 +708,17 @@ mod tests {
             }
         }
 
-        impl ProviderDecisionSource for CancellationProbe {}
+        const USAGE: ModelTokenUsage = ModelTokenUsage {
+            prompt_tokens: Some(10),
+            completion_tokens: Some(2),
+            total_tokens: Some(12),
+        };
+
+        impl ProviderDecisionSource for CancellationProbe {
+            fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+                self.forwarded.load(Ordering::SeqCst).then_some(USAGE)
+            }
+        }
 
         let directory = TempDir::new();
         #[cfg(unix)]
@@ -765,6 +776,7 @@ mod tests {
         assert_eq!(response.action(), &WorkspaceAction::Cancel);
         assert!(forwarded.load(Ordering::SeqCst));
         assert!(runtime.last_observation_compaction.is_some());
+        assert_eq!(runtime.last_token_usage, Some(USAGE));
 
         // The next attempted decision starts cancelled and has no report of
         // its own. The previous report was deliberately left unread.
@@ -780,6 +792,7 @@ mod tests {
         assert_eq!(response.action(), &WorkspaceAction::Cancel);
         assert!(!forwarded.load(Ordering::SeqCst));
         assert!(runtime.take_observation_compaction().is_none());
+        assert_eq!(runtime.take_token_usage(), None);
 
         cancellation.store(false, Ordering::SeqCst);
         runtime.initial_source = Some((
@@ -799,6 +812,7 @@ mod tests {
             Some(&cancellation),
         );
         assert!(runtime.last_observation_compaction.is_some());
+        assert_eq!(runtime.last_token_usage, Some(USAGE));
 
         let invalid_selection = RoutingSelection {
             provider: Some("unsupported-fixture-provider".to_owned()),
@@ -816,6 +830,7 @@ mod tests {
             Some(DecisionFailureCode::InvalidModelName),
         );
         assert!(runtime.take_observation_compaction().is_none());
+        assert_eq!(runtime.take_token_usage(), None);
     }
 
     #[cfg(unix)]
