@@ -26,8 +26,32 @@ const MAX_IMPACT_REFERENCES: usize = 64;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImpactCheckedPlan {
     pub(crate) plan: WorkspacePlan,
+    pub(crate) analysis: ImpactAnalysis,
+}
+
+/// Internal snapshot for repeated review and execution checks, not a provider-facing contract.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ImpactAnalysis {
     pub(crate) report: ImpactReport,
     pub(crate) expected_revisions: BTreeMap<PathBuf, String>,
+    omitted_references: Vec<OmittedReference>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct OmittedReference {
+    path: PathBuf,
+    symbol: String,
+    line: usize,
+    start_column: usize,
+    end_column: usize,
+    kind: ImpactReferenceKind,
+    may_remain_after_plan: bool,
+}
+
+impl fmt::Debug for OmittedReference {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("OmittedReference(<redacted>)")
+    }
 }
 
 impl ImpactCheckedPlan {
@@ -38,7 +62,7 @@ impl ImpactCheckedPlan {
 
     /// Returns the final bounded source-impact report.
     pub fn report(&self) -> &ImpactReport {
-        &self.report
+        &self.analysis.report
     }
 }
 
@@ -409,7 +433,11 @@ mod tests {
         )
         .expect("valid plan");
 
-        let (report, revisions) = analyze_plan(&session, task_id, turn_id, &plan)
+        let ImpactAnalysis {
+            report,
+            expected_revisions: revisions,
+            ..
+        } = analyze_plan(&session, task_id, turn_id, &plan)
             .expect("analyze bounded source and test references");
 
         assert_eq!(report.files[0].public_api_status, PublicApiStatus::Changed);
@@ -467,7 +495,8 @@ mod tests {
             1,
         )
         .unwrap();
-        let (report, _) = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+        let ImpactAnalysis { report, .. } =
+            analyze_plan(&session, task_id, turn_id, &plan).unwrap();
 
         let reported_lines: Vec<_> = report
             .references
@@ -492,7 +521,8 @@ mod tests {
             .search_workspace_tree_text(task_id, turn_id, Path::new("."), "old_api")
             .unwrap();
         assert!(direct.iter().any(|hit| hit.path == native_path));
-        let (report, _) = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+        let ImpactAnalysis { report, .. } =
+            analyze_plan(&session, task_id, turn_id, &plan).unwrap();
         assert!(report.references.iter().any(|entry| {
             entry.path == utf8_path && entry.symbol == "old_api" && entry.line == 2
         }));
@@ -621,7 +651,7 @@ mod tests {
         )
         .expect("valid bounded plan");
 
-        let (report, _) = analyze_plan(&session, task_id, turn_id, &plan)
+        let ImpactAnalysis { report, .. } = analyze_plan(&session, task_id, turn_id, &plan)
             .expect("analyze bounded source and visible workspace paths");
 
         assert_eq!(report.coverage, Some(ImpactCoverage::Complete));
@@ -650,7 +680,7 @@ mod tests {
         )
         .expect("valid bounded plan");
 
-        let (report, _) = analyze_plan(&session, task_id, turn_id, &plan)
+        let ImpactAnalysis { report, .. } = analyze_plan(&session, task_id, turn_id, &plan)
             .expect("analyze bounded source references");
 
         assert_eq!(report.references.len(), MAX_IMPACT_REFERENCES);
@@ -700,7 +730,7 @@ mod tests {
             )
             .expect("bounded plan");
 
-            let (report, _) =
+            let ImpactAnalysis { report, .. } =
                 analyze_plan(&session, task_id, turn_id, &plan).expect("analyze changed text");
 
             assert_eq!(report.coverage, Some(ImpactCoverage::Partial));
@@ -721,7 +751,7 @@ mod tests {
         )
         .expect("bounded plan");
 
-        let (report, _) =
+        let ImpactAnalysis { report, .. } =
             analyze_plan(&session, task_id, turn_id, &plan).expect("analyze new file public API");
 
         assert_eq!(report.files[0].public_api_status, PublicApiStatus::Changed);
@@ -792,6 +822,60 @@ mod tests {
         assert_eq!(fs::read_to_string(outside).unwrap(), "outside\n");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn changed_omitted_reference_rejects_the_checked_plan() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let workspace = TempWorkspace::new();
+        let target = workspace.path().join("source.rs");
+        let hidden = workspace.path().join(OsStr::from_bytes(b"ref-\xff.rs"));
+        fs::write(&target, "pub fn old_api() {}\n").unwrap();
+        fs::write(&hidden, "fn caller() { old_api(); }\n").unwrap();
+        let (mut session, task_id, turn_id) = running_session(workspace.path());
+        let plan = WorkspacePlan::try_from_actions(
+            vec![WorkspaceAction::ReplaceText {
+                path: PathBuf::from("source.rs"),
+                match_text: "old_api".to_owned(),
+                replacement_text: "new_api".to_owned(),
+            }],
+            1,
+        )
+        .unwrap();
+        let analysis = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+        assert_eq!(analysis.report.coverage, Some(ImpactCoverage::Partial));
+        fs::write(&hidden, "fn caller() { old_api(); old_api(); }\n").unwrap();
+        let fresh = analyze_plan(&session, task_id, turn_id, &plan).unwrap();
+        assert_eq!(analysis.report, fresh.report);
+        assert_eq!(analysis.expected_revisions, fresh.expected_revisions);
+        assert_ne!(analysis, fresh);
+        let checked = ImpactCheckedPlan { plan, analysis };
+        let mut control =
+            |_goal: &str, _observations: &[WorkspaceObservation]| WorkspaceAction::Complete {
+                result: "must not complete".to_owned(),
+            };
+        let result = run_goal_turn_with_impact_checked_plan(
+            &mut session,
+            task_id,
+            turn_id,
+            "rename source",
+            2,
+            Ok(checked),
+            &mut control,
+        )
+        .unwrap();
+        assert_eq!(result.stop_reason(), GoalTurnStopReason::ActionFailed);
+        assert!(matches!(
+            result.outcome(),
+            Some(TurnOutcome::Failure { .. })
+        ));
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "pub fn old_api() {}\n"
+        );
+    }
+
     #[test]
     fn stale_checked_plan_fails_before_any_planned_mutation() {
         let workspace = TempWorkspace::new();
@@ -806,13 +890,9 @@ mod tests {
             1,
         )
         .expect("bounded plan");
-        let (report, expected_revisions) =
+        let analysis =
             analyze_plan(&session, task_id, turn_id, &plan).expect("initial impact analysis");
-        let checked = ImpactCheckedPlan {
-            plan,
-            report,
-            expected_revisions,
-        };
+        let checked = ImpactCheckedPlan { plan, analysis };
         fs::write(workspace.path().join("source.rs"), "concurrent edit\n")
             .expect("change source after analysis");
         let mut control =

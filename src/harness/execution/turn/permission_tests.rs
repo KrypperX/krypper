@@ -39,14 +39,9 @@ fn checked_plan(
     turn_id: Uuid,
     plan: WorkspacePlan,
 ) -> crate::harness::impact::ImpactCheckedPlan {
-    let (report, expected_revisions) =
-        crate::harness::impact::analyze_plan(session, task_id, turn_id, &plan)
-            .expect("impact analysis");
-    crate::harness::impact::ImpactCheckedPlan {
-        plan,
-        report,
-        expected_revisions,
-    }
+    let analysis = crate::harness::impact::analyze_plan(session, task_id, turn_id, &plan)
+        .expect("impact analysis");
+    crate::harness::impact::ImpactCheckedPlan { plan, analysis }
 }
 
 fn extension_panics(_: &Value) -> String {

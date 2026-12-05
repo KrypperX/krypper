@@ -2,11 +2,11 @@ use super::{workspace_mutation_target, WorkspaceObservation};
 use crate::brain::{OllamaDecisionSource, WorkspacePlan, WorkspacePlanError};
 use crate::harness::context::collect_repository_context;
 use crate::harness::impact::{
-    analyze_plan, ImpactAnalysisError, ImpactCheckedPlan, ImpactCoverage, ImpactReport,
-    PublicApiStatus,
+    analyze_plan, ImpactAnalysis, ImpactAnalysisError, ImpactCheckedPlan, ImpactCoverage,
+    ImpactReport, PublicApiStatus,
 };
 use crate::task_lifecycle::TaskSession;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 /// Reads root guidance before proposing targets, then supplies applicable nested guidance before
@@ -169,10 +169,10 @@ fn check_and_review_impact_plan(
         return Err(WorkspacePlanError::GuidanceTargetsChanged);
     }
     let proposal = proposal.with_project_guidance_context(current_guidance);
-    let (initial_report, _) =
+    let initial_analysis =
         analyze_plan(session, task_id, turn_id, &proposal).map_err(map_impact_error)?;
     let guidance = proposal.project_guidance_context().map(str::to_owned);
-    if initial_report.files.is_empty() {
+    if initial_analysis.report.files.is_empty() {
         let plan = if correction_operations_already_charged {
             proposal
         } else {
@@ -184,52 +184,49 @@ fn check_and_review_impact_plan(
         };
         return Ok(ImpactCheckedPlan {
             plan,
-            report: initial_report,
-            expected_revisions: Default::default(),
+            analysis: initial_analysis,
         });
     }
 
     let mut review_slots_used = 0;
-    let mut report_sent = None;
+    let mut analysis_sent = None;
     let mut reviewed = proposal.clone();
-    if impact_needs_model_review(&initial_report) {
+    if impact_needs_model_review(&initial_analysis.report) {
         reviewed = request_impact_review(
             decision_source,
             goal,
             observations,
             action_budget,
             &reviewed,
-            &initial_report,
+            &initial_analysis.report,
             guidance.as_deref(),
             correction_operations_already_charged,
             review_slots_used,
         )?;
         review_slots_used = 1;
-        report_sent = Some(initial_report.clone());
+        analysis_sent = Some(initial_analysis);
         reviewed = reviewed.with_project_guidance_context(guidance.clone());
     }
 
-    let (mut report, mut expected_revisions) =
-        analyze_reviewed_plan(session, task_id, turn_id, &reviewed, &guidance)?;
-    if report_sent.is_none() && impact_needs_model_review(&report) {
+    let mut analysis = analyze_reviewed_plan(session, task_id, turn_id, &reviewed, &guidance)?;
+    if analysis_sent.is_none() && impact_needs_model_review(&analysis.report) {
         reviewed = request_impact_review(
             decision_source,
             goal,
             observations,
             action_budget,
             &reviewed,
-            &report,
+            &analysis.report,
             guidance.as_deref(),
             correction_operations_already_charged,
             review_slots_used,
         )?;
         review_slots_used = 1;
-        report_sent = Some(report.clone());
+        analysis_sent = Some(analysis);
         reviewed = reviewed.with_project_guidance_context(guidance.clone());
-        (report, expected_revisions) =
-            analyze_reviewed_plan(session, task_id, turn_id, &reviewed, &guidance)?;
+        analysis = analyze_reviewed_plan(session, task_id, turn_id, &reviewed, &guidance)?;
     }
-    if report_sent.as_ref().is_some_and(|sent| sent != &report) {
+    if analysis_sent.as_ref().is_some_and(|sent| sent != &analysis) {
         if review_slots_used >= 2 {
             return Err(WorkspacePlanError::InvalidOperation);
         }
@@ -239,7 +236,7 @@ fn check_and_review_impact_plan(
             observations,
             action_budget,
             &reviewed,
-            &report,
+            &analysis.report,
             guidance.as_deref(),
             correction_operations_already_charged,
             review_slots_used,
@@ -249,14 +246,13 @@ fn check_and_review_impact_plan(
         }
         let confirmation = confirmation.with_project_guidance_context(guidance.clone());
         review_slots_used += 1;
-        let (confirmed_report, confirmed_revisions) =
+        let confirmed_analysis =
             analyze_reviewed_plan(session, task_id, turn_id, &confirmation, &guidance)?;
-        if confirmed_report != report || confirmed_revisions != expected_revisions {
+        if confirmed_analysis != analysis {
             return Err(WorkspacePlanError::InvalidOperation);
         }
         reviewed = confirmation;
-        report = confirmed_report;
-        expected_revisions = confirmed_revisions;
+        analysis = confirmed_analysis;
     }
 
     let plan = if correction_operations_already_charged {
@@ -275,11 +271,7 @@ fn check_and_review_impact_plan(
     } else {
         decision_source.accept_plan_with_project_guidance(reviewed, action_budget, guidance)?
     };
-    Ok(ImpactCheckedPlan {
-        plan,
-        report,
-        expected_revisions,
-    })
+    Ok(ImpactCheckedPlan { plan, analysis })
 }
 
 fn impact_needs_model_review(report: &ImpactReport) -> bool {
@@ -339,13 +331,7 @@ fn analyze_reviewed_plan(
     turn_id: Uuid,
     plan: &WorkspacePlan,
     expected_guidance: &Option<String>,
-) -> Result<
-    (
-        crate::harness::impact::ImpactReport,
-        BTreeMap<std::path::PathBuf, String>,
-    ),
-    WorkspacePlanError,
-> {
+) -> Result<ImpactAnalysis, WorkspacePlanError> {
     let targets = plan_mutation_targets(plan);
     let current_guidance = if targets.is_empty() {
         session.read_root_project_guidance(task_id)

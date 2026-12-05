@@ -1,16 +1,16 @@
 use super::{
     changed_identifiers, changed_lines, corresponding_after_line, identifier_ranges,
     public_api_changes, reference_kind, unique_mutation_targets, workspace_path_comparison_key,
-    ChangedFile, ImpactAnalysisError, ImpactCoverage, ImpactEvidenceConfidence, ImpactFile,
-    ImpactReference, ImpactReport, PublicApiStatus, MAX_IMPACT_FILES, MAX_IMPACT_REFERENCES,
-    MAX_SYMBOL_QUERIES,
+    ChangedFile, ImpactAnalysis, ImpactAnalysisError, ImpactCoverage, ImpactEvidenceConfidence,
+    ImpactFile, ImpactReference, ImpactReport, OmittedReference, PublicApiStatus, MAX_IMPACT_FILES,
+    MAX_IMPACT_REFERENCES, MAX_SYMBOL_QUERIES,
 };
 use crate::brain::WorkspacePlan;
 use crate::contracts::goal_turn::{workspace_mutation_target, WorkspaceAction};
 use crate::task_lifecycle::TaskSession;
 use crate::tools::{preview_replace_text, preview_workspace_patch, text_revision};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use uuid::Uuid;
 
 pub(crate) fn analyze_plan(
@@ -18,7 +18,7 @@ pub(crate) fn analyze_plan(
     task_id: Uuid,
     turn_id: Uuid,
     plan: &WorkspacePlan,
-) -> Result<(ImpactReport, BTreeMap<PathBuf, String>), ImpactAnalysisError> {
+) -> Result<ImpactAnalysis, ImpactAnalysisError> {
     let targets = unique_mutation_targets(plan)?;
     if targets.len() > MAX_IMPACT_FILES {
         return Err(ImpactAnalysisError::TooManyFiles);
@@ -125,7 +125,7 @@ pub(crate) fn analyze_plan(
             "symbol search was limited to {MAX_SYMBOL_QUERIES} identifiers; remaining references are unknown"
         ));
     }
-    let mut unrepresentable_reference_path = false;
+    let mut omitted_references = Vec::new();
     'symbol_search: for symbol in candidates.iter().take(MAX_SYMBOL_QUERIES) {
         let locations =
             match session.search_workspace_tree_text(task_id, turn_id, Path::new("."), symbol) {
@@ -139,7 +139,7 @@ pub(crate) fn analyze_plan(
                 }
             };
         for location in locations {
-            if report.references.len() == MAX_IMPACT_REFERENCES {
+            if report.references.len() + omitted_references.len() == MAX_IMPACT_REFERENCES {
                 report.coverage = Some(ImpactCoverage::Partial);
                 report.truncated = true;
                 report.unknowns.push(format!(
@@ -174,11 +174,7 @@ pub(crate) fn analyze_plan(
             if ranges.is_empty() {
                 continue;
             }
-            let Some(reference_path) = location.path.to_str() else {
-                // Only a confirmed reference reduces coverage; literal search can match substrings.
-                unrepresentable_reference_path = true;
-                continue;
-            };
+            let reference_path = location.path.to_str();
             let changed_file = changed.iter().find(|file| {
                 workspace_path_comparison_key(&file.path, cfg!(windows))
                     == workspace_path_comparison_key(&location.path, cfg!(windows))
@@ -188,8 +184,15 @@ pub(crate) fn analyze_plan(
                     .as_deref()
                     .and_then(|before| corresponding_after_line(before, &file.after, location.line))
             });
+            let kind = reference_kind(&location.path, line);
+            let may_remain_after_plan = match changed_file {
+                None => true,
+                Some(_) => {
+                    after_line.is_none_or(|after| !identifier_ranges(after, symbol).is_empty())
+                }
+            };
             for (start_column, end_column) in ranges {
-                if report.references.len() == MAX_IMPACT_REFERENCES {
+                if report.references.len() + omitted_references.len() == MAX_IMPACT_REFERENCES {
                     report.coverage = Some(ImpactCoverage::Partial);
                     report.truncated = true;
                     report.unknowns.push(format!(
@@ -197,25 +200,34 @@ pub(crate) fn analyze_plan(
                     ));
                     break 'symbol_search;
                 }
-                report.references.push(ImpactReference {
-                    symbol: symbol.clone(),
-                    path: reference_path.to_owned(),
-                    line: location.line,
-                    start_column,
-                    end_column,
-                    kind: reference_kind(&location.path, line),
-                    confidence: ImpactEvidenceConfidence::ExactSourceRange,
-                    may_remain_after_plan: match changed_file {
-                        None => true,
-                        Some(_) => after_line
-                            .is_none_or(|after| !identifier_ranges(after, symbol).is_empty()),
-                    },
-                });
+                if let Some(path) = reference_path {
+                    report.references.push(ImpactReference {
+                        symbol: symbol.clone(),
+                        path: path.to_owned(),
+                        line: location.line,
+                        start_column,
+                        end_column,
+                        kind,
+                        confidence: ImpactEvidenceConfidence::ExactSourceRange,
+                        may_remain_after_plan,
+                    });
+                } else {
+                    // Retain exact native identity only inside the bounded comparison snapshot.
+                    omitted_references.push(OmittedReference {
+                        path: location.path.clone(),
+                        symbol: symbol.clone(),
+                        line: location.line,
+                        start_column,
+                        end_column,
+                        kind,
+                        may_remain_after_plan,
+                    });
+                }
             }
         }
     }
 
-    if unrepresentable_reference_path {
+    if !omitted_references.is_empty() {
         report.coverage = Some(ImpactCoverage::Partial);
         report.unknowns.push(
             "reference locations with paths that cannot be represented as UTF-8 were omitted"
@@ -237,5 +249,9 @@ pub(crate) fn analyze_plan(
     report.limitations.push(
         "workspace search respects applicable .gitignore rules and skips .git metadata directories; references in ignored paths are outside this report's scope".to_owned(),
     );
-    Ok((report, expected_revisions))
+    Ok(ImpactAnalysis {
+        report,
+        expected_revisions,
+        omitted_references,
+    })
 }
