@@ -272,3 +272,129 @@ fn resumed_report_uses_current_facts_without_repeating_a_saved_write() {
         .collect();
     assert_eq!(write_turns, [first_turn, next_turn]);
 }
+
+#[test]
+fn verified_report_requires_both_human_and_machine_readable_artifacts() {
+    for stale_machine_total in [false, true] {
+        let root = TempRoot::new("paired-inventory-report").unwrap();
+        let source = root.path().join("counts.txt");
+        fs::write(&source, "3\n4\nunrelated-private-source-note\n").unwrap();
+
+        let goal = "Write a human-readable inventory summary and a JSON record";
+        let mut session = TaskSession::new_in_workspace(root.path()).unwrap();
+        let task = session.create_task(goal);
+        let task_id = task.id();
+        task.transition(TaskState::Running).unwrap();
+        let turn_id = task.create_turn().unwrap();
+        task.transition_turn(turn_id, TurnState::Running).unwrap();
+
+        let total_from_source = |source: &str| {
+            source
+                .lines()
+                .take(2)
+                .map(|line| line.parse::<u32>().unwrap())
+                .sum::<u32>()
+        };
+        let mut decisions = |_: &str, observations: &[WorkspaceObservation]| match observations {
+            [] => WorkspaceAction::ReadFile {
+                path: "counts.txt".into(),
+            },
+            [WorkspaceObservation::FileRead { contents, .. }] => WorkspaceAction::CreateFile {
+                path: "report.txt".into(),
+                contents: format!("Total items: {}\n", total_from_source(contents)),
+            },
+            [WorkspaceObservation::FileRead { contents, .. }, WorkspaceObservation::FileCreated { .. }] =>
+            {
+                let total_items = if stale_machine_total {
+                    6
+                } else {
+                    total_from_source(contents)
+                };
+                WorkspaceAction::CreateFile {
+                    path: "report.json".into(),
+                    contents: serde_json::json!({"total_items": total_items}).to_string(),
+                }
+            }
+            [WorkspaceObservation::FileRead { .. }, WorkspaceObservation::FileCreated { .. }, WorkspaceObservation::FileCreated { .. }] => {
+                WorkspaceAction::Complete {
+                    result: "Both reports ready".into(),
+                }
+            }
+            _ => panic!("unexpected mixed-artifact fixture observation"),
+        };
+        let result =
+            run_goal_turn_with_budget(&mut session, task_id, turn_id, goal, 4, &mut decisions)
+                .unwrap();
+        assert_eq!(result.stop_reason(), GoalTurnStopReason::Completed);
+        assert_eq!(result.actions_taken(), 4);
+
+        // Read both outputs back. Expected facts are fixture constants, not
+        // derived from one output or the scripted producer's completion claim.
+        let text = fs::read_to_string(root.path().join("report.txt")).unwrap();
+        let json = fs::read_to_string(root.path().join("report.json")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let checks = [
+            (
+                "human_report",
+                "Human summary matches the fixture total",
+                text == "Total items: 7\n",
+            ),
+            (
+                "machine_report",
+                "JSON artifact matches the fixture total and shape",
+                parsed == serde_json::json!({"total_items": 7}),
+            ),
+        ];
+        assert!(checks[0].2);
+        assert_eq!(checks[1].2, !stale_machine_total);
+        let required = checks.map(|(id, description, _)| RequiredCompletionCheck {
+            id: id.into(),
+            description: description.into(),
+        });
+        let evidence = checks.map(|(id, _, passed)| CompletionCheckEvidence {
+            check_id: id.into(),
+            status: if passed {
+                CompletionCheckEvidenceStatus::Passed
+            } else {
+                CompletionCheckEvidenceStatus::Failed
+            },
+            source: CompletionEvidenceSource::DeterministicLocalCheck,
+            summary: "Read back the corresponding artifact independently".into(),
+        });
+        let verified = reconcile_task_state_with_checks(
+            &mut session,
+            task_id,
+            result.stop_reason(),
+            &required,
+            &evidence,
+        )
+        .unwrap();
+        let (expected_status, expected_state) = if stale_machine_total {
+            (CompletionVerificationStatus::Failed, TaskState::Failed)
+        } else {
+            (CompletionVerificationStatus::Passed, TaskState::Succeeded)
+        };
+        assert_eq!(
+            verified.checks[0].status,
+            CompletionVerificationStatus::Passed
+        );
+        assert_eq!(verified.checks[1].status, expected_status);
+        assert_eq!(verified.status, expected_status);
+        let task = session.get_task(task_id).unwrap();
+        assert_eq!(task.state(), expected_state);
+        assert_eq!(
+            task.activity_history()
+                .iter()
+                .filter(|event| event.summary().kind() == TaskActivityKind::FileCreated)
+                .count(),
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(&source).unwrap(),
+            "3\n4\nunrelated-private-source-note\n"
+        );
+        assert!(!text.contains("unrelated-private-source-note"));
+        assert!(!json.contains("unrelated-private-source-note"));
+        assert!(!format!("{:?}", task.activity_history()).contains("unrelated-private-source-note"));
+    }
+}

@@ -40,6 +40,14 @@ effects, latency, tokens and cost units. The report publishes distributions, Wil
 intervals where sample sizes allow, thresholds derived from observed baseline runs, and
 findings linked to concrete evidence and follow-up actions.
 
+## Mixed-artifact report check
+
+The independent workspace-report fixture also delivers a human-readable summary
+and a machine-readable JSON record. It reads both outputs back against the same
+fixed source facts. A correct summary does not make the task succeed if the JSON
+total is stale, even when the scripted turn says it completed. This does not
+change the pinned benchmark classes or measure model quality.
+
 ## Limits
 
 Provider-backed and expensive end-to-end tests remain outside ordinary offline CI. The
