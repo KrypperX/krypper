@@ -119,6 +119,34 @@ class SourceArchiveTest(unittest.TestCase):
             self.assertEqual(executable.mtime, 1700000100)
             self.assertEqual(regular.mtime, 1700000100)
 
+    def test_annotated_version_tag_reproduces_its_pinned_commit_after_head_advances(self):
+        tag = "v0.1.0-fixture"
+        self.git(
+            "-c", "user.name=Archive Fixture",
+            "-c", "user.email=archive-fixture@example.invalid",
+            "tag", "--annotate", "--message", "Local archive fixture", tag, self.commit,
+        )
+        self.assertEqual(self.git("cat-file", "-t", tag).strip(), b"tag")
+        pinned = self.archive(self.commit)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+
+        (self.repo / "Cargo.lock").write_bytes(b"newer lockfile at HEAD\n")
+        self.git("add", "Cargo.lock")
+        self.git(
+            "-c", "user.name=Archive Fixture",
+            "-c", "user.email=archive-fixture@example.invalid",
+            "commit", "--quiet", "-m", "Advance checkout past tagged fixture",
+        )
+        by_tag = self.archive(f"refs/tags/{tag}")
+        by_head = self.archive()
+        self.assertEqual(by_tag.returncode, 0, by_tag.stderr)
+        self.assertEqual(by_head.returncode, 0, by_head.stderr)
+        self.assertEqual(by_tag.stdout, pinned.stdout)
+        self.assertNotEqual(by_tag.stdout, by_head.stdout)
+        with tarfile.open(fileobj=io.BytesIO(by_tag.stdout), mode="r:gz") as archive:
+            with archive.extractfile(f"krypper-{self.commit}/Cargo.lock") as lockfile:
+                self.assertEqual(lockfile.read(), b"synthetic lockfile\n")
+
     def test_archive_bytes_ignore_ambient_gzip_options(self):
         original = self.archive(self.commit)
         self.assertEqual(original.returncode, 0, original.stderr)
