@@ -369,8 +369,10 @@ checkpoint appends to the same task history. New version 2 cursors bind the
 TaskSession/task IDs and the projected lifecycle/activity records through
 their independent positions. They remain valid across checkpoint updates only
 when that acknowledged prefix is unchanged; changed or truncated prefixes
-expire. Earlier version 1 cursors remain bound to the exact checkpoint bytes
-that created them. A page has at most 128 records per log; a smaller limit can
+expire. The cursor tracks the acknowledged history, not the output format.
+You can switch between `snapshot` and `events` when requesting the next page.
+Earlier version 1 cursors remain bound to the exact checkpoint bytes that
+created them. A page has at most 128 records per log; a smaller limit can
 be selected (1–128). In `events` format, envelope sequences start at 1 for each
 command invocation and describe delivery order within that page; they are not
 replay cursors or a combined chronology for the two logs. Deduplicate with
