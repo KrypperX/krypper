@@ -1029,6 +1029,43 @@ mod tests {
     }
 
     #[test]
+    fn non_whitespace_changes_without_identifier_deltas_are_partial() {
+        for (replacement, expected) in [
+            ("count < 10", ImpactCoverage::Partial),
+            ("count > 20", ImpactCoverage::Partial),
+            ("count  >  10", ImpactCoverage::Complete),
+        ] {
+            let workspace = TempWorkspace::new();
+            let before = "fn eligible(count: u32) -> bool { count > 10 }\n";
+            let path = workspace.path().join("source.rs");
+            fs::write(&path, before).unwrap();
+            let (session, task_id, turn_id) = running_session(workspace.path());
+            let plan = WorkspacePlan::try_from_actions(
+                vec![WorkspaceAction::ReplaceText {
+                    path: PathBuf::from("source.rs"),
+                    match_text: "count > 10".to_owned(),
+                    replacement_text: replacement.to_owned(),
+                }],
+                1,
+            )
+            .unwrap();
+            let report = analyze_plan(&session, task_id, turn_id, &plan)
+                .unwrap()
+                .report;
+            assert_eq!(report.coverage, Some(expected), "{replacement}");
+            assert_eq!(
+                report
+                    .unknowns
+                    .iter()
+                    .any(|note| note.contains("non-whitespace changes without identifier changes")),
+                expected == ImpactCoverage::Partial,
+                "{replacement}"
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), before);
+        }
+    }
+
+    #[test]
     fn short_or_unicode_changed_identifiers_are_reported_as_unknown() {
         for (before, after) in [
             ("fn go() { x(); }\n", "fn go() { y(); }\n"),

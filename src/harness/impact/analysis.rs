@@ -83,14 +83,32 @@ pub(crate) fn analyze_plan(
             ));
         }
         let (changed_symbols, reordered) = changed_identifiers(&old_lines, &new_lines);
-        symbols.extend(changed_symbols);
         if reordered {
             report.coverage = Some(ImpactCoverage::Partial);
             report.unknowns.push(
                 "identifier order changed among symbols with unchanged counts; impact is unknown"
                     .to_owned(),
             );
+        } else if changed_symbols.is_empty() {
+            // The identifier scan cannot establish the impact of, for example,
+            // changing a comparison operator or a numeric threshold.
+            let old_bytes = old_lines
+                .iter()
+                .flat_map(|line| line.bytes())
+                .filter(|byte| !byte.is_ascii_whitespace());
+            let new_bytes = new_lines
+                .iter()
+                .flat_map(|line| line.bytes())
+                .filter(|byte| !byte.is_ascii_whitespace());
+            if !old_bytes.eq(new_bytes) {
+                report.coverage = Some(ImpactCoverage::Partial);
+                report.unknowns.push(
+                    "non-whitespace changes without identifier changes; impact is unknown"
+                        .to_owned(),
+                );
+            }
         }
+        symbols.extend(changed_symbols);
         let (public_api_status, public_api_symbols) = public_api_changes(&file.before, &file.after);
         if public_api_status == PublicApiStatus::Unknown {
             report.coverage = Some(ImpactCoverage::Partial);
