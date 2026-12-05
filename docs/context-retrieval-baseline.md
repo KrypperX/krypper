@@ -83,7 +83,8 @@ only when the selected provider returns them.
   result locations is still an error, not a truncated result.
 - The module map independently reports stale, oversized and truncated sources. It parses only
   bounded Rust module declarations and remains opt-in; its path-candidate output does not show that
-  a model will select the right file.
+  a model will select the right file. Like excerpts, the map skips source paths that cannot be
+  represented as UTF-8 rather than publishing a substitute path.
 - Observation compaction changes only a model-facing copy. It preserves structured outcome
   metadata, compacts older text first, and annotates shortened text with original byte count and a
   digest. The TaskSession observations remain authoritative. If required structure cannot fit, the
