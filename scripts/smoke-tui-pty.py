@@ -126,12 +126,12 @@ def smoke_signal(binary, signum, active=False, stall=False):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     proc = None
     try:
-        # A default SIGTSTP is ignored for an orphaned process group. Keep
-        # the launcher in the same session, outside the child's group, so
-        # the regression would actually stop the unhandled child.
-        grouping = {"process_group": 0} if signum == signal.SIGTSTP else {
-            "start_new_session": True,
-        }
+        # Keep a non-orphaned group for signals with a job-control stop
+        # disposition; otherwise an unhandled stop may be silently ignored.
+        if signum in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
+            grouping = {"process_group": 0}
+        else:
+            grouping = {"start_new_session": True}
         proc = subprocess.Popen(
             [str(binary), "--take-terminal"],
             stdin=slave, stdout=slave, stderr=slave,
@@ -226,7 +226,8 @@ def main():
     smoke_signal(binary, signal.SIGTERM, stall=True)
     smoke_signal(binary, signal.SIGINT)
     smoke_signal(binary, signal.SIGHUP)
-    smoke_signal(binary, signal.SIGTSTP, active=True)
+    for signum in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
+        smoke_signal(binary, signum, active=True)
     smoke_signal(binary, signal.SIGQUIT)
 
 

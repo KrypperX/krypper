@@ -81,6 +81,8 @@ impl Shutdown {
             // The offline fixture has no resume handshake with its launcher.
             // Return terminal ownership through normal cleanup, not a stop.
             signal_hook::consts::SIGTSTP,
+            signal_hook::consts::SIGTTIN,
+            signal_hook::consts::SIGTTOU,
         ] {
             signal_hook::flag::register_usize(
                 signal,

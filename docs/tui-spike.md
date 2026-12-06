@@ -49,16 +49,18 @@ recovery coverage beyond this offline fixture is not implied. Escape
 allows normal terminal cleanup. On Unix, external SIGHUP, SIGTERM, SIGINT and
 SIGQUIT also request cleanup and exit with status 128 plus the signal number
 when cleanup succeeds. If the terminal has already disconnected, restoration
-can still fail. An external SIGTSTP also cleans up and exits rather than
-suspending this offline spike with borrowed terminal state. Suspend/resume
-is not supported. Typing Ctrl+C inside the TUI still cancels only its current
-task. The Unix implementation restores keyboard input first and uses a
-separate nonblocking terminal writer. If the terminal stops accepting output,
+can still fail. If the launcher sends a catchable job-control stop signal
+(SIGTSTP, SIGTTIN or SIGTTOU) while the TUI still owns the terminal, the same
+cleanup-and-exit path runs instead of suspending. The launcher must not
+reassign the terminal before that exit; background terminal access and
+suspend/resume are not supported. Typing Ctrl+C inside the TUI still cancels
+only its current task. The Unix implementation restores keyboard input first
+and uses a separate nonblocking terminal writer. If the terminal stops accepting output,
 the fixture exits with an error instead of waiting indefinitely; the display
 may not accept restoration commands or the diagnostic. Redirected error output
 is best-effort: a reader that stops draining cannot block exit. An
-uncatchable stop or kill (SIGSTOP or SIGKILL) still bypasses cleanup. If a Unix shell remains
-in a broken terminal mode, run `reset` from that terminal.
+uncatchable stop or kill (SIGSTOP or SIGKILL) still bypasses cleanup. If a Unix
+shell remains in a broken terminal mode, run `reset` from that terminal.
 
 For a local Linux performance spot check, explicitly use the release binary:
 
