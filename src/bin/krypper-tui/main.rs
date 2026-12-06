@@ -67,28 +67,63 @@ fn run() -> io::Result<ExitCode> {
     )
 }
 
+#[cfg(unix)]
+const SHUTDOWN_SIGNALS: [libc::c_int; 7] = [
+    signal_hook::consts::SIGHUP,
+    signal_hook::consts::SIGINT,
+    signal_hook::consts::SIGQUIT,
+    signal_hook::consts::SIGTERM,
+    // The offline fixture returns terminal ownership via exit, not suspension.
+    signal_hook::consts::SIGTSTP,
+    signal_hook::consts::SIGTTIN,
+    signal_hook::consts::SIGTTOU,
+];
+
+#[cfg(unix)]
+fn require_unblocked_shutdown_signals() -> io::Result<()> {
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: A null new-mask pointer makes this a read-only query. The old
+    // mask points to writable storage, initialized by pthread_sigmask on success.
+    let result =
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr()) };
+    if result != 0 {
+        return Err(io::Error::from_raw_os_error(result));
+    }
+    // SAFETY: The successful query initialized the mask.
+    let mask = unsafe { mask.assume_init() };
+    for signal in SHUTDOWN_SIGNALS {
+        // SAFETY: mask is initialized and signal is a native signal constant.
+        match unsafe { libc::sigismember(&mask, signal) } {
+            0 => {}
+            1 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                    "launcher blocks required shutdown signal {signal}; refusing terminal takeover"
+                ),
+                ))
+            }
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    Ok(())
+}
+
 struct Shutdown(Arc<AtomicUsize>);
 
 impl Shutdown {
     fn install() -> io::Result<Self> {
         let requested = Arc::new(AtomicUsize::new(0));
         #[cfg(unix)]
-        for signal in [
-            signal_hook::consts::SIGHUP,
-            signal_hook::consts::SIGINT,
-            signal_hook::consts::SIGQUIT,
-            signal_hook::consts::SIGTERM,
-            // The offline fixture has no resume handshake with its launcher.
-            // Return terminal ownership through normal cleanup, not a stop.
-            signal_hook::consts::SIGTSTP,
-            signal_hook::consts::SIGTTIN,
-            signal_hook::consts::SIGTTOU,
-        ] {
-            signal_hook::flag::register_usize(
-                signal,
-                Arc::clone(&requested),
-                128 + signal as usize,
-            )?;
+        {
+            require_unblocked_shutdown_signals()?;
+            for signal in SHUTDOWN_SIGNALS {
+                signal_hook::flag::register_usize(
+                    signal,
+                    Arc::clone(&requested),
+                    128 + signal as usize,
+                )?;
+            }
         }
         Ok(Self(requested))
     }

@@ -179,6 +179,36 @@ def smoke_signal(binary, signum, active=False, stall=False):
         os.close(master)
 
 
+def smoke_blocked_shutdown_signals(binary):
+    master, slave = pty.openpty()
+    try:
+        before = termios.tcgetattr(slave)
+        for signum in (
+            signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM,
+            signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU,
+        ):
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signum})
+            try:
+                refused = subprocess.run(
+                    [str(binary), "--take-terminal"], stdin=slave, stdout=slave,
+                    stderr=subprocess.PIPE, start_new_session=True, timeout=5,
+                    check=False,
+                )
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            detail = f"launcher blocks required shutdown signal {int(signum)}".encode()
+            if (
+                refused.returncode != 1
+                or detail not in refused.stderr
+                or select.select([master], [], [], 0)[0]
+                or termios.tcgetattr(slave) != before
+            ):
+                raise RuntimeError(f"did not refuse blocked {signum.name} before takeover")
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 def smoke_stalled_stderr(binary):
     read_fd, write_fd = os.pipe()
     try:
@@ -220,6 +250,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
+    smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)
     smoke_signal(binary, signal.SIGTERM, active=True)

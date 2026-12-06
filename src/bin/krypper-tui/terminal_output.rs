@@ -1,7 +1,41 @@
 use std::io::{self, Write};
 
 #[cfg(unix)]
-pub(super) type TerminalOutput = std::fs::File;
+pub(super) struct TerminalOutput(std::fs::File);
+
+#[cfg(unix)]
+impl Write for TerminalOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        retry_terminal_write(|| self.0.write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+#[cfg(unix)]
+fn retry_terminal_write<T>(mut write: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    use std::time::{Duration, Instant};
+    const BUDGET: Duration = Duration::from_millis(200);
+    const RETRY_DELAY: Duration = Duration::from_millis(5);
+
+    // A healthy PTY can briefly hit its high-water mark between reads.
+    // Keep the descriptor nonblocking and give a stalled write a finite budget.
+    let start = Instant::now();
+    loop {
+        match write() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let remaining = BUDGET.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                std::thread::sleep(RETRY_DELAY.min(remaining));
+            }
+            result => return result,
+        }
+    }
+}
 #[cfg(not(unix))]
 pub(super) type TerminalOutput = io::Stdout;
 
@@ -10,7 +44,7 @@ pub(super) fn open() -> io::Result<(TerminalOutput, TerminalOutput)> {
     {
         let display = nonblocking_tty(&io::stdout())?;
         let cleanup = display.try_clone()?;
-        Ok((display, cleanup))
+        Ok((TerminalOutput(display), TerminalOutput(cleanup)))
     }
     #[cfg(not(unix))]
     Ok((io::stdout(), io::stdout()))
@@ -96,6 +130,32 @@ mod tests {
     use super::write_bounded;
     use std::sync::mpsc::{self, TryRecvError};
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn short_backpressure_does_not_abort_the_write() {
+        use std::io;
+        let mut attempts = 0;
+        let written = super::retry_terminal_write(|| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(3)
+            }
+        });
+        assert_eq!(written.unwrap(), 3);
+        assert_eq!(attempts, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_backpressure_still_returns_an_error() {
+        use std::io;
+        let error = super::retry_terminal_write::<()>(|| Err(io::ErrorKind::WouldBlock.into()))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn a_stalled_diagnostic_writer_does_not_prevent_returning_failure() {

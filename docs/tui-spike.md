@@ -46,8 +46,9 @@ This checks streamed text, cancellation, completion and terminal-mode
 restoration. It does not test a native Windows console; the Windows runner's
 in-memory tests alone are not console acceptance. Layout, interaction and
 recovery coverage beyond this offline fixture is not implied. Escape
-allows normal terminal cleanup. On Unix, external SIGHUP, SIGTERM, SIGINT and
-SIGQUIT also request cleanup and exit with status 128 plus the signal number
+allows normal terminal cleanup. On Unix the launcher must leave the handled
+shutdown signals unblocked; the spike rejects a blocked signal before changing
+terminal state. External SIGHUP, SIGTERM, SIGINT and SIGQUIT also request cleanup and exit with status 128 plus the signal number
 when cleanup succeeds. If the terminal has already disconnected, restoration
 can still fail. If the launcher sends a catchable job-control stop signal
 (SIGTSTP, SIGTTIN or SIGTTOU) while the TUI still owns the terminal, the same
@@ -55,9 +56,10 @@ cleanup-and-exit path runs instead of suspending. The launcher must not
 reassign the terminal before that exit; background terminal access and
 suspend/resume are not supported. Typing Ctrl+C inside the TUI still cancels
 only its current task. The Unix implementation restores keyboard input first
-and uses a separate nonblocking terminal writer. If the terminal stops accepting output,
-the fixture exits with an error instead of waiting indefinitely; the display
-may not accept restoration commands or the diagnostic. Redirected error output
+and uses a separate nonblocking terminal writer. It briefly retries a
+temporarily full output queue; if a write cannot make progress, the fixture
+exits with an error instead of waiting indefinitely. The display may not accept
+restoration commands or the diagnostic. Redirected error output
 is best-effort: a reader that stops draining cannot block exit. An
 uncatchable stop or kill (SIGSTOP or SIGKILL) still bypasses cleanup. If a Unix
 shell remains in a broken terminal mode, run `reset` from that terminal.
