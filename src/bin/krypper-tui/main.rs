@@ -1,0 +1,398 @@
+//! Explicit, offline TUI integration spike; the regular CLI is unchanged.
+
+mod adapter;
+mod terminal_output;
+mod view;
+
+use adapter::Run;
+use crossterm::cursor::Show;
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use std::io::{self, IsTerminal};
+use std::process::ExitCode;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+
+const STEP: Duration = Duration::from_millis(300);
+const INPUT_LIMIT: usize = 256;
+#[cfg(unix)]
+const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            terminal_output::report_error(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> io::Result<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|arg| arg != "--take-terminal") || args.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "run krypper-tui --take-terminal in a standalone terminal you control",
+        ));
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "krypper-tui requires an interactive terminal",
+        ));
+    }
+    // The caller explicitly grants exclusive use of an ordinary terminal screen.
+    // Terminal handles alone cannot tell us whether a launcher owns its display.
+    let shutdown = Shutdown::install()?;
+    let (mut display, cleanup) = terminal_output::open()?;
+    if let Some(code) = shutdown.exit_code() {
+        return Ok(code);
+    }
+    let guard = TerminalGuard::enable_raw_mode(cleanup)?;
+    let started = execute!(display, EnterAlternateScreen);
+    run_terminal_session(
+        || started,
+        || {
+            let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
+            interact(&mut terminal, &shutdown)
+        },
+        || guard.finish(),
+    )
+}
+
+#[cfg(unix)]
+const SHUTDOWN_SIGNALS: [libc::c_int; 7] = [
+    signal_hook::consts::SIGHUP,
+    signal_hook::consts::SIGINT,
+    signal_hook::consts::SIGQUIT,
+    signal_hook::consts::SIGTERM,
+    // The offline fixture returns terminal ownership via exit, not suspension.
+    signal_hook::consts::SIGTSTP,
+    signal_hook::consts::SIGTTIN,
+    signal_hook::consts::SIGTTOU,
+];
+
+#[cfg(unix)]
+fn require_unblocked_shutdown_signals() -> io::Result<()> {
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: A null new-mask pointer makes this a read-only query. The old
+    // mask points to writable storage, initialized by pthread_sigmask on success.
+    let result =
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr()) };
+    if result != 0 {
+        return Err(io::Error::from_raw_os_error(result));
+    }
+    // SAFETY: The successful query initialized the mask.
+    let mask = unsafe { mask.assume_init() };
+    for signal in SHUTDOWN_SIGNALS {
+        // SAFETY: mask is initialized and signal is a native signal constant.
+        match unsafe { libc::sigismember(&mask, signal) } {
+            0 => {}
+            1 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                    "launcher blocks required shutdown signal {signal}; refusing terminal takeover"
+                ),
+                ))
+            }
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    Ok(())
+}
+
+struct Shutdown(Arc<AtomicUsize>);
+
+impl Shutdown {
+    fn install() -> io::Result<Self> {
+        let requested = Arc::new(AtomicUsize::new(0));
+        #[cfg(unix)]
+        {
+            require_unblocked_shutdown_signals()?;
+            for signal in SHUTDOWN_SIGNALS {
+                signal_hook::flag::register_usize(
+                    signal,
+                    Arc::clone(&requested),
+                    128 + signal as usize,
+                )?;
+            }
+        }
+        Ok(Self(requested))
+    }
+
+    fn requested(&self) -> bool {
+        self.exit_code().is_some()
+    }
+
+    fn exit_code(&self) -> Option<ExitCode> {
+        let code = self.0.load(Ordering::Relaxed);
+        if code == 0 {
+            None
+        } else {
+            Some(ExitCode::from(code as u8))
+        }
+    }
+
+    fn wait_for_event(&self, next_step: Option<Instant>) -> io::Result<bool> {
+        let timeout = next_step.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        // On Unix the signal handler only sets a flag. Bound the input wait so
+        // the event loop observes it even when no keys or frames are pending.
+        #[cfg(unix)]
+        let timeout = Some(timeout.map_or(SHUTDOWN_POLL, |delay| delay.min(SHUTDOWN_POLL)));
+        let result = match timeout {
+            Some(delay) => event::poll(delay),
+            None => Ok(true),
+        };
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && self.requested() => {
+                Ok(false)
+            }
+            result => result,
+        }
+    }
+}
+
+fn run_terminal_session<T>(
+    enter_screen: impl FnOnce() -> io::Result<()>,
+    interact: impl FnOnce() -> io::Result<T>,
+    restore: impl FnOnce() -> io::Result<()>,
+) -> io::Result<T> {
+    let run = enter_screen().and_then(|()| interact());
+    session_result(run, restore())
+}
+
+struct TerminalGuard {
+    active: bool,
+    output: terminal_output::TerminalOutput,
+}
+
+impl TerminalGuard {
+    fn enable_raw_mode(output: terminal_output::TerminalOutput) -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        Ok(Self {
+            active: true,
+            output,
+        })
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        let restoration = restore_terminal(&mut self.output);
+        self.active = false;
+        restoration
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        // Partial setup and unwinding still get best-effort restoration.
+        if self.active {
+            let _ = restore_terminal(&mut self.output);
+        }
+    }
+}
+
+fn restore_terminal(output: &mut terminal_output::TerminalOutput) -> io::Result<()> {
+    restore_steps(
+        output,
+        terminal::disable_raw_mode,
+        |output| execute!(output, LeaveAlternateScreen),
+        |output| execute!(output, Show),
+    )
+}
+
+fn restore_steps<W>(
+    output: &mut W,
+    disable_raw: impl FnOnce() -> io::Result<()>,
+    leave_screen: impl FnOnce(&mut W) -> io::Result<()>,
+    show_cursor: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    // Restore keyboard input first; a stalled or broken display must not keep it raw.
+    let raw_mode = disable_raw();
+    let screen = leave_screen(output);
+    let cursor = show_cursor(output);
+    raw_mode.and(screen).and(cursor)
+}
+
+fn session_result<T>(run: io::Result<T>, restoration: io::Result<()>) -> io::Result<T> {
+    match (run, restoration) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(restoration)) => Err(io::Error::new(
+            restoration.kind(),
+            format!("failed to restore terminal: {restoration}"),
+        )),
+        (Err(error), Err(restoration)) => Err(io::Error::new(
+            error.kind(),
+            format!("{error}; additionally failed to restore terminal: {restoration}"),
+        )),
+    }
+}
+
+fn interact(
+    terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
+    shutdown: &Shutdown,
+) -> io::Result<ExitCode> {
+    let mut input = String::new();
+    let mut prompt = String::new();
+    let mut run: Option<Run> = None;
+    let mut next_step = None;
+    let mut redraw = true;
+
+    loop {
+        if let Some(code) = shutdown.exit_code() {
+            if let Some(active) = run.as_mut() {
+                active.cancel()?;
+            }
+            return Ok(code);
+        }
+        if next_step.is_some_and(|deadline| Instant::now() >= deadline) {
+            if let Some(active) = run.as_mut() {
+                active.step()?;
+                next_step = active.running()?.then(|| Instant::now() + STEP);
+            }
+            redraw = true;
+        }
+
+        if redraw {
+            let snapshot = run.as_ref().map(Run::snapshot).transpose()?;
+            let transcript = run.as_ref().map(Run::text);
+            terminal.draw(|frame| {
+                view::render(
+                    frame,
+                    &input,
+                    &prompt,
+                    transcript.as_deref().unwrap_or(""),
+                    snapshot,
+                )
+            })?;
+            redraw = false;
+        }
+
+        if !shutdown.wait_for_event(next_step)? || shutdown.requested() {
+            continue;
+        }
+        let event = match event::read() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && shutdown.requested() => {
+                continue;
+            }
+            result => result?,
+        };
+        match event {
+            Event::Resize(..) => redraw = true,
+            Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                match key.code {
+                    KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                        if let Some(active) = run.as_mut() {
+                            active.cancel()?;
+                        }
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    KeyCode::Char('c')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && key.kind == KeyEventKind::Press =>
+                    {
+                        if let Some(active) = run.as_mut() {
+                            active.cancel()?;
+                        }
+                        next_step = None;
+                        redraw = true;
+                    }
+                    KeyCode::Enter
+                        if key.kind == KeyEventKind::Press
+                            && next_step.is_none()
+                            && !input.trim().is_empty() =>
+                    {
+                        prompt = std::mem::take(&mut input);
+                        run = Some(Run::start()?);
+                        next_step = Some(Instant::now() + STEP);
+                        redraw = true;
+                    }
+                    KeyCode::Char(ch)
+                        if next_step.is_none()
+                            && !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            && !ch.is_control()
+                            && input.len() + ch.len_utf8() <= INPUT_LIMIT =>
+                    {
+                        input.push(ch);
+                        redraw = true;
+                    }
+                    KeyCode::Backspace if next_step.is_none() => {
+                        input.pop();
+                        redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn terminal_restoration_tries_all_steps_and_reports_failure_after_normal_exit() {
+        for failed in 0..3 {
+            let steps = Cell::new(0);
+            let step = |step_number| {
+                assert_eq!(steps.get(), step_number);
+                steps.set(step_number + 1);
+                if step_number == failed {
+                    Err(io::Error::other("fixture cleanup failure"))
+                } else {
+                    Ok(())
+                }
+            };
+            let result = restore_steps(&mut (), || step(0), |_| step(1), |_| step(2));
+            assert_eq!(steps.get(), 3);
+            let error = session_result(Ok(()), result).unwrap_err();
+            assert!(error.to_string().contains("failed to restore terminal"));
+            assert!(error.to_string().contains("fixture cleanup failure"));
+        }
+    }
+
+    #[test]
+    fn terminal_setup_failure_is_reported_with_failed_rollback() {
+        let error = run_terminal_session::<()>(
+            || {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "enter screen failed",
+                ))
+            },
+            || panic!("interaction must not start after failed setup"),
+            || Err(io::Error::other("raw mode rollback failed")),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.to_string().contains("enter screen failed"));
+        assert!(error.to_string().contains("raw mode rollback failed"));
+    }
+
+    #[test]
+    fn terminal_restoration_failure_does_not_hide_an_interaction_error() {
+        let result = session_result::<()>(
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "fixture interaction failure",
+            )),
+            Err(io::Error::other("fixture cleanup failure")),
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.to_string().contains("fixture interaction failure"));
+        assert!(error.to_string().contains("fixture cleanup failure"));
+    }
+}

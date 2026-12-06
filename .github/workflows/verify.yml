@@ -58,6 +58,13 @@ jobs:
       - name: Test Rust targets
         if: runner.os != 'Windows'
         run: cargo test --all-targets --locked
+      - name: Test the opt-in offline TUI adapter and renderer
+        run: cargo test --features tui --bin krypper-tui --locked
+      - name: Exercise the opt-in TUI in a native Unix pseudo-terminal
+        if: runner.os != 'Windows'
+        run: |
+          cargo build --features tui --bin krypper-tui --locked
+          python3 scripts/smoke-tui-pty.py target/debug/krypper-tui
       - name: Test Linux sandbox crate
         if: runner.os == 'Linux'
         run: cargo test -p krypper-sandbox --all-targets --locked
