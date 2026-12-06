@@ -46,8 +46,10 @@ This checks streamed text, cancellation, completion and terminal-mode
 restoration. It does not test a native Windows console; the Windows runner's
 in-memory tests alone are not console acceptance. Layout, interaction and
 recovery coverage beyond this offline fixture is not implied. Escape
-allows normal terminal cleanup. If cleanup reports an error, the executable
-exits unsuccessfully. Forced termination can bypass cleanup. If a Unix shell
+allows normal terminal cleanup. On Unix, SIGTERM also restores the terminal
+while idle or streaming and returns exit status 143 when cleanup succeeds.
+If cleanup fails, the executable reports the error and exits unsuccessfully.
+An uncatchable kill such as SIGKILL still bypasses cleanup. If a Unix shell
 remains in a broken terminal mode, run `reset` from that terminal.
 
 For a local Linux performance spot check, explicitly use the release binary:

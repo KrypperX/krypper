@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import struct
 import subprocess
 import termios
@@ -98,12 +99,44 @@ def smoke(binary, measure):
         os.close(master)
 
 
+def smoke_sigterm(binary, active):
+    master, slave = pty.openpty()
+    before = termios.tcgetattr(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [str(binary), "--take-terminal"],
+            stdin=slave, stdout=slave, stderr=slave,
+            start_new_session=True,
+            env={**os.environ, "TERM": "xterm-256color"},
+        )
+        wait_for(master, b"offline fixture")
+        if active:
+            os.write(master, b"stream until shutdown\r")
+            wait_for(master, b"example")
+        proc.send_signal(signal.SIGTERM)
+        wait_for(master, b"\x1b[?1049l")
+        if proc.wait(timeout=5) != 128 + signal.SIGTERM or termios.tcgetattr(slave) != before:
+            state = "streaming" if active else "idle"
+            raise RuntimeError(f"SIGTERM did not restore the original terminal while {state}")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave)
+        os.close(master)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--measure-linux", action="store_true", help="read local Linux /proc metrics")
     args = parser.parse_args()
-    smoke(args.binary.resolve(strict=True), args.measure_linux)
+    binary = args.binary.resolve(strict=True)
+    smoke(binary, args.measure_linux)
+    smoke_sigterm(binary, active=False)
+    smoke_sigterm(binary, active=True)
 
 
 if __name__ == "__main__":
