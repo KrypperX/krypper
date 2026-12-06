@@ -35,7 +35,7 @@ Run the adapter and in-memory rendering tests everywhere:
 cargo test --locked --features tui --bin krypper-tui
 ```
 
-To exercise a real pseudo-terminal on Linux or macOS:
+To exercise a real pseudo-terminal on Linux or macOS with Python 3.11 or newer:
 
 ```sh
 cargo build --locked --features tui --bin krypper-tui
@@ -49,13 +49,15 @@ recovery coverage beyond this offline fixture is not implied. Escape
 allows normal terminal cleanup. On Unix, external SIGHUP, SIGTERM, SIGINT and
 SIGQUIT also request cleanup and exit with status 128 plus the signal number
 when cleanup succeeds. If the terminal has already disconnected, restoration
-can still fail. Typing Ctrl+C inside the TUI still cancels only its current
+can still fail. An external SIGTSTP also cleans up and exits rather than
+suspending this offline spike with borrowed terminal state. Suspend/resume
+is not supported. Typing Ctrl+C inside the TUI still cancels only its current
 task. The Unix implementation restores keyboard input first and uses a
 separate nonblocking terminal writer. If the terminal stops accepting output,
 the fixture exits with an error instead of waiting indefinitely; the display
 may not accept restoration commands or the diagnostic. Redirected error output
 is best-effort: a reader that stops draining cannot block exit. An
-uncatchable kill such as SIGKILL still bypasses cleanup. If a Unix shell remains
+uncatchable stop or kill (SIGSTOP or SIGKILL) still bypasses cleanup. If a Unix shell remains
 in a broken terminal mode, run `reset` from that terminal.
 
 For a local Linux performance spot check, explicitly use the release binary:
