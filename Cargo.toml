@@ -15,10 +15,18 @@ publish = false
 members = ["crates/krypper-sandbox"]
 resolver = "2"
 
+[[bin]]
+name = "krypper-tui"
+path = "src/bin/krypper-tui/main.rs"
+required-features = ["tui"]
+
 [features]
+tui = ["dep:crossterm", "dep:ratatui"]
 bounded-workspace-host-fixture = ["krypper-sandbox/bounded-workspace-host-fixture"]
 
 [dependencies]
+crossterm = { version = "0.29", optional = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"], optional = true }
 krypper-sandbox = { version = "0.1.0", path = "crates/krypper-sandbox" }
 ignore = "0.4.34"
 libc = "0.2"

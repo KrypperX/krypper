@@ -1,0 +1,98 @@
+"""Exercise the offline TUI on a Unix PTY. Does not test Windows ConPTY."""
+import argparse
+import errno
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import struct
+import subprocess
+import termios
+import time
+
+
+def wait_for(fd, marker, timeout=12):
+    deadline = time.monotonic() + timeout
+    seen = bytearray()
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        data = os.read(fd, 8192)
+        if not data:
+            break
+        seen.extend(data)
+        if marker in seen:
+            return
+        if len(seen) > 65536:
+            raise RuntimeError("unexpected amount of terminal output")
+    raise RuntimeError(f"missing terminal text {marker!r}; tail={bytes(seen[-240:])!r}")
+
+
+def linux_usage(pid):
+    stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    ticks = int(stat[11]) + int(stat[12])
+    status = Path(f"/proc/{pid}/status").read_text().splitlines()
+    rss_kib = int(next(line for line in status if line.startswith("VmRSS:")).split()[1])
+    return ticks, rss_kib
+
+
+def smoke(binary, measure):
+    master, slave = pty.openpty()
+    before = termios.tcgetattr(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    proc = None
+    try:
+        start = time.monotonic()
+        proc = subprocess.Popen(
+            [str(binary)],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+            env={**os.environ, "TERM": "xterm-256color"},
+        )
+        wait_for(master, b"offline fixture")
+        if measure:
+            startup_ms = (time.monotonic() - start) * 1000
+            ticks_before, _ = linux_usage(proc.pid)
+            time.sleep(2)
+            ticks_after, rss = linux_usage(proc.pid)
+            print(
+                f"first draw: {startup_ms:.1f} ms; idle RSS: {rss} KiB; "
+                f"idle CPU: {ticks_after - ticks_before} ticks over 2 s "
+                f"at {os.sysconf('SC_CLK_TCK')} Hz; binary: {binary.stat().st_size} B"
+            )
+        os.write(master, "check café\r".encode())
+        # The backend can move the cursor across spaces instead of writing them.
+        wait_for(master, b"example")
+        os.write(master, b"\x03")
+        wait_for(master, b"cancelled")
+        os.write(master, b"another fixture\r")
+        wait_for(master, b"succeeded")
+        os.write(master, b"\x1b")
+        wait_for(master, b"\x1b[?1049l")
+        if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
+            raise RuntimeError("TUI did not exit cleanly and restore the original terminal mode")
+    except OSError as err:
+        if err.errno == errno.EIO:
+            raise RuntimeError("PTY closed before the expected fixture state") from err
+        raise
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave)
+        os.close(master)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--measure-linux", action="store_true", help="read local Linux /proc metrics")
+    args = parser.parse_args()
+    smoke(args.binary.resolve(strict=True), args.measure_linux)
+
+
+if __name__ == "__main__":
+    main()
