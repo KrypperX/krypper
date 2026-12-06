@@ -9,6 +9,7 @@ import select
 import signal
 import struct
 import subprocess
+import sys
 import termios
 import time
 
@@ -142,6 +143,19 @@ def smoke_signal(binary, signum, active=False, stall=False):
         # A PTY driver may make room internally even without a master read.
         expected = {1, 128 + signum} if stall else {128 + signum}
         after = termios.tcgetattr(slave)
+        if (
+            sys.platform == "darwin"
+            and after[3] == (before[3] | termios.PENDIN)
+            and after[3] != before[3]
+            and after[:3] == before[:3]
+            and after[4:] == before[4:]
+        ):
+            # XNU sets transient PENDIN when ICANON is restored. FIONREAD
+            # processes this pending-input state without changing TTY settings.
+            pending = fcntl.ioctl(slave, termios.FIONREAD, struct.pack("i", 0))
+            if struct.unpack("i", pending)[0] != 0:
+                raise RuntimeError("unexpected input remained after terminal shutdown")
+            after = termios.tcgetattr(slave)
         if status not in expected or after != before:
             raise RuntimeError(
                 f"{signum.name} did not restore input (stall={stall}, exit={status}); "
