@@ -40,8 +40,9 @@ This checks streamed text, cancellation, completion and terminal-mode
 restoration. It does not test a native Windows console; the Windows runner's
 in-memory tests alone are not console acceptance. Layout, interaction and
 recovery coverage beyond this offline fixture is not implied. Escape
-allows normal terminal cleanup; forced termination can bypass it. If a Unix
-shell remains in a broken terminal mode, run `reset` from that terminal.
+allows normal terminal cleanup. If cleanup reports an error, the executable
+exits unsuccessfully. Forced termination can bypass cleanup. If a Unix shell
+remains in a broken terminal mode, run `reset` from that terminal.
 
 For a local Linux performance spot check, explicitly use the release binary:
 

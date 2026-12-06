@@ -29,29 +29,72 @@ fn main() -> io::Result<()> {
             "krypper-tui requires an interactive terminal",
         ));
     }
-    let _guard = TerminalGuard::enter()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    interact(&mut terminal)
+    let guard = TerminalGuard::enter()?;
+    let run = Terminal::new(CrosstermBackend::new(io::stdout()))
+        .and_then(|mut terminal| interact(&mut terminal));
+    session_result(run, guard.finish())
 }
 
-struct TerminalGuard;
+struct TerminalGuard {
+    active: bool,
+}
 
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let guard = Self;
+        let guard = Self { active: true };
         execute!(io::stdout(), EnterAlternateScreen)?;
         Ok(guard)
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        let restoration = restore_terminal();
+        self.active = false;
+        restoration
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        // Attempt each operation even if one fails, including after a draw
-        // error or a panic unwinding through the event loop.
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
-        let _ = execute!(io::stdout(), Show);
-        let _ = terminal::disable_raw_mode();
+        // Partial setup and unwinding still get best-effort restoration.
+        if self.active {
+            let _ = restore_terminal();
+        }
+    }
+}
+
+fn restore_terminal() -> io::Result<()> {
+    restore_steps(
+        || execute!(io::stdout(), LeaveAlternateScreen),
+        || execute!(io::stdout(), Show),
+        terminal::disable_raw_mode,
+    )
+}
+
+fn restore_steps(
+    leave_screen: impl FnOnce() -> io::Result<()>,
+    show_cursor: impl FnOnce() -> io::Result<()>,
+    disable_raw: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // Do not short-circuit: stdout may fail while the input mode can still be restored.
+    let screen = leave_screen();
+    let cursor = show_cursor();
+    let raw_mode = disable_raw();
+    screen.and(cursor).and(raw_mode)
+}
+
+fn session_result(run: io::Result<()>, restoration: io::Result<()>) -> io::Result<()> {
+    match (run, restoration) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(restoration)) => Err(io::Error::new(
+            restoration.kind(),
+            format!("failed to restore terminal: {restoration}"),
+        )),
+        (Err(error), Err(restoration)) => Err(io::Error::new(
+            error.kind(),
+            format!("{error}; additionally failed to restore terminal: {restoration}"),
+        )),
     }
 }
 
@@ -143,5 +186,47 @@ fn interact(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()>
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn terminal_restoration_tries_all_steps_and_reports_failure_after_normal_exit() {
+        for failed in 0..3 {
+            let steps = Cell::new(0);
+            let step = |step_number| {
+                assert_eq!(steps.get(), step_number);
+                steps.set(step_number + 1);
+                if step_number == failed {
+                    Err(io::Error::other("fixture cleanup failure"))
+                } else {
+                    Ok(())
+                }
+            };
+            let result = restore_steps(|| step(0), || step(1), || step(2));
+            assert_eq!(steps.get(), 3);
+            let error = session_result(Ok(()), result).unwrap_err();
+            assert!(error.to_string().contains("failed to restore terminal"));
+            assert!(error.to_string().contains("fixture cleanup failure"));
+        }
+    }
+
+    #[test]
+    fn terminal_restoration_failure_does_not_hide_an_interaction_error() {
+        let result = session_result(
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "fixture interaction failure",
+            )),
+            Err(io::Error::other("fixture cleanup failure")),
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.to_string().contains("fixture interaction failure"));
+        assert!(error.to_string().contains("fixture cleanup failure"));
     }
 }
