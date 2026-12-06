@@ -99,6 +99,23 @@ def smoke(binary, measure):
         os.close(master)
 
 
+def stall_output(slave):
+    # Model a host that no longer reads the PTY. Fill the queue through a
+    # separate descriptor without changing flow control or inherited flags.
+    writer = os.open(os.ttyname(slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        for size in (4096, 1):
+            for _ in range(512):
+                try:
+                    os.write(writer, b"x" * size)
+                except BlockingIOError:
+                    break
+            else:
+                raise RuntimeError("could not fill the terminal output queue within the budget")
+    finally:
+        os.close(writer)
+
+
 def smoke_signal(binary, signum, active=False, stall=False):
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
@@ -117,24 +134,25 @@ def smoke_signal(binary, signum, active=False, stall=False):
             os.write(master, b"stream until shutdown\r")
             wait_for(master, b"example")
         if stall:
-            # Force output writes to wait unless the TUI opens a nonblocking writer.
-            termios.tcflow(slave, termios.TCOOFF)
+            stall_output(slave)
         proc.send_signal(signum)
         if not stall:
             wait_for(master, b"\x1b[?1049l")
         status = proc.wait(timeout=5)
-        # A stopped display may still accept bytes into its queue on some PTYs.
+        # A PTY driver may make room internally even without a master read.
         expected = {1, 128 + signum} if stall else {128 + signum}
-        if status not in expected or termios.tcgetattr(slave) != before:
-            raise RuntimeError(f"{signum.name} did not restore input (stall={stall}, exit={status})")
+        after = termios.tcgetattr(slave)
+        if status not in expected or after != before:
+            raise RuntimeError(
+                f"{signum.name} did not restore input (stall={stall}, exit={status}); "
+                f"termios before={before!r}, after={after!r}"
+            )
         if fcntl.fcntl(slave, fcntl.F_GETFL) != before_flags:
             raise RuntimeError("TUI changed the launcher's terminal descriptor flags")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
-        if stall:
-            termios.tcflow(slave, termios.TCOON)
         os.close(slave)
         os.close(master)
 
