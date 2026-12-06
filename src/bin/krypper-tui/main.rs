@@ -17,10 +17,11 @@ const STEP: Duration = Duration::from_millis(300);
 const INPUT_LIMIT: usize = 256;
 
 fn main() -> io::Result<()> {
-    if std::env::args_os().len() != 1 {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|arg| arg != "--take-terminal") || args.next().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "krypper-tui is an offline fixture; it takes no arguments",
+            "run krypper-tui --take-terminal in a standalone terminal you control",
         ));
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -29,6 +30,8 @@ fn main() -> io::Result<()> {
             "krypper-tui requires an interactive terminal",
         ));
     }
+    // The caller explicitly grants exclusive use of an ordinary terminal screen.
+    // Terminal handles alone cannot tell us whether a launcher owns its display.
     let guard = TerminalGuard::enable_raw_mode()?;
     run_terminal_session(
         || execute!(io::stdout(), EnterAlternateScreen),

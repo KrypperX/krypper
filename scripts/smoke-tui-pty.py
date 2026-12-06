@@ -43,9 +43,21 @@ def smoke(binary, measure):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     proc = None
     try:
+        refused = subprocess.run(
+            [str(binary)], stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+            start_new_session=True, timeout=5, check=False,
+        )
+        if (
+            refused.returncode == 0
+            or b"--take-terminal" not in refused.stderr
+            or select.select([master], [], [], 0)[0]
+            or termios.tcgetattr(slave) != before
+        ):
+            raise RuntimeError("missing ownership opt-in must not touch terminal mode or display")
+
         start = time.monotonic()
         proc = subprocess.Popen(
-            [str(binary)],
+            [str(binary), "--take-terminal"],
             stdin=slave,
             stdout=slave,
             stderr=slave,

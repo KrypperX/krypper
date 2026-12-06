@@ -3,8 +3,14 @@
 Run the separate, opt-in binary from an interactive terminal:
 
 ```sh
-cargo run --locked --features tui --bin krypper-tui
+cargo run --locked --features tui --bin krypper-tui -- --take-terminal
 ```
+
+Pass `--take-terminal` only in a standalone terminal you control, with its
+normal screen and visible cursor. Do not launch it inside another program
+that owns the same terminal display: the fixture does not detect or preserve
+an enclosing application's alternate screen or hidden cursor. Without the
+flag it exits before editing terminal state.
 
 Type a short message and press Enter. The fixture displays scripted text as
 incremental events; Ctrl+C cancels the task, and Escape exits. The message
