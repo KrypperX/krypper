@@ -1122,3 +1122,61 @@ fn headless_reconnect_rebases_between_distinct_continuations_of_the_same_task() 
         .contains("PRIVATE_SIBLING_FRONTEND_GOAL"));
     assert_eq!(right.export_checkpoint().unwrap(), before_follow);
 }
+
+#[test]
+fn headless_scrollback_drains_ten_thousand_records_in_bounded_pages() {
+    const RECORDS: usize = 10_000;
+    const PAGE_LIMIT: usize = MAX_HISTORY_PAGE_PER_LOG;
+
+    let client = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY],
+        &[],
+    )
+    .unwrap();
+    let mut session = TaskSession::new();
+    let task = session.create_task("Synthetic scrollback workload");
+    let task_id = task.id();
+    let task_key = task_id.to_string();
+    task.transition(TaskState::Running).unwrap();
+    for _ in 1..RECORDS {
+        task.create_turn().unwrap();
+    }
+
+    let snapshot = client.task_snapshot(&session, task_id).unwrap();
+    assert_eq!(
+        snapshot.history_baseline.lifecycle_position(),
+        RECORDS as u64
+    );
+    assert_eq!(snapshot.history_baseline.activity_position(), 0);
+
+    let mut cursor = None;
+    let mut seen = 0;
+    for _ in 0..RECORDS.div_ceil(PAGE_LIMIT) {
+        // A renderer can drain a page at a time, without collecting the
+        // entire history or interpreting delivery sequence as a cursor.
+        let mut emitter = StreamEmitter::new(HeadlessSink::default());
+        let progress = client
+            .prepare_task_history(&session, task_id, cursor, PAGE_LIMIT)
+            .unwrap()
+            .deliver(&mut emitter)
+            .unwrap();
+        let records = emitter.into_inner().0;
+        assert_eq!(records.len(), PAGE_LIMIT.min(RECORDS - seen));
+        for record in records {
+            seen += 1;
+            assert!(matches!(
+                record.event,
+                StreamEvent::TaskLifecycleChanged { task_id, history_position, .. }
+                    if task_id == task_key && history_position == seen as u64
+            ));
+        }
+        assert_eq!(progress.acknowledged.lifecycle_position(), seen as u64);
+        assert_eq!(progress.acknowledged.activity_position(), 0);
+        assert_eq!(progress.has_more, seen < RECORDS);
+        cursor = Some(progress.acknowledged);
+    }
+    assert_eq!(seen, RECORDS);
+    assert_eq!(cursor, Some(snapshot.history_baseline));
+    assert_eq!(client.task_snapshot(&session, task_id).unwrap(), snapshot);
+}
