@@ -26,6 +26,8 @@
 
 ## What is Krypper?
 
+**Harness Anything.** Our long-term vision is an open-source AI agent that can adapt to many kinds of work.
+
 Krypper is a local-first command-line application with an embedded, in-process agent task runtime. It brings workspace operations, model-assisted decisions, and user-controlled execution together in one Rust application.
 
 Use it to inspect a workspace, work with files, run bounded task turns, or connect to supported AI model providers. Local workspace operations do not require a hosted model; using a hosted provider requires network access and may send task data to that provider.
