@@ -74,6 +74,7 @@ impl Shutdown {
         let requested = Arc::new(AtomicUsize::new(0));
         #[cfg(unix)]
         for signal in [
+            signal_hook::consts::SIGHUP,
             signal_hook::consts::SIGINT,
             signal_hook::consts::SIGQUIT,
             signal_hook::consts::SIGTERM,

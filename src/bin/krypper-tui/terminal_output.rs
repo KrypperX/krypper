@@ -28,24 +28,28 @@ pub(super) fn report_error(error: &io::Error) {
             }
             return;
         }
-
-        // A redirected writer may block forever. Give it a short grace period
-        // without changing inherited descriptor flags or joining on timeout.
-        // This path runs only when main is about to return a failure status.
-        let message = format!("Error: {error}");
-        let (done, result) = std::sync::mpsc::channel();
-        if std::thread::Builder::new()
-            .spawn(move || {
-                let _ = writeln!(io::stderr().lock(), "{message}");
-                let _ = done.send(());
-            })
-            .is_ok()
-        {
-            let _ = result.recv_timeout(std::time::Duration::from_millis(200));
-        }
     }
-    #[cfg(not(unix))]
-    let _ = writeln!(io::stderr().lock(), "Error: {error}");
+
+    let message = format!("Error: {error}");
+    write_bounded(move || {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    });
+}
+
+fn write_bounded(write: impl FnOnce() + Send + 'static) {
+    // A redirected writer may block forever. Give it a short grace period
+    // without changing inherited descriptor flags or joining on timeout.
+    // This path runs only when main is about to return a failure status.
+    let (done, result) = std::sync::mpsc::channel();
+    if std::thread::Builder::new()
+        .spawn(move || {
+            write();
+            let _ = done.send(());
+        })
+        .is_ok()
+    {
+        let _ = result.recv_timeout(std::time::Duration::from_millis(200));
+    }
 }
 
 #[cfg(unix)]
@@ -85,4 +89,28 @@ fn nonblocking_tty(fd: &impl std::os::fd::AsFd) -> io::Result<std::fs::File> {
         return Err(io::Error::other("terminal output device changed"));
     }
     Ok(terminal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_bounded;
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::time::Duration;
+
+    #[test]
+    fn a_stalled_diagnostic_writer_does_not_prevent_returning_failure() {
+        let watchdog = Duration::from_secs(5);
+        let (started, start) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let (finished, finish) = mpsc::channel();
+        write_bounded(move || {
+            let _ = started.send(());
+            let _ = blocked.recv_timeout(watchdog);
+            let _ = finished.send(());
+        });
+        start.recv_timeout(watchdog).unwrap();
+        assert_eq!(finish.try_recv(), Err(TryRecvError::Empty));
+        release.send(()).unwrap();
+        finish.recv_timeout(watchdog).unwrap();
+    }
 }

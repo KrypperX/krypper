@@ -176,7 +176,6 @@ def smoke_signal(binary, signum, active=False, stall=False):
 def smoke_stalled_stderr(binary):
     read_fd, write_fd = os.pipe()
     try:
-        flags = fcntl.fcntl(write_fd, fcntl.F_GETFL)
         os.set_blocking(write_fd, False)
         # Keep the reader open without draining it, and restore blocking mode
         # before launching the child so the original error path would hang.
@@ -189,11 +188,20 @@ def smoke_stalled_stderr(binary):
             else:
                 raise RuntimeError("could not fill the diagnostic pipe within the budget")
         os.set_blocking(write_fd, True)
+        # Snapshot what the child actually inherits. Darwin can expose a
+        # kernel bookkeeping flag set by the parent while prefilling the pipe.
+        before = fcntl.fcntl(write_fd, fcntl.F_GETFL)
+        if before & os.O_NONBLOCK:
+            raise RuntimeError("the full diagnostic pipe must be blocking at launch")
         refused = subprocess.run(
             [str(binary)], stderr=write_fd, timeout=5, check=False,
         )
-        if refused.returncode != 1 or fcntl.fcntl(write_fd, fcntl.F_GETFL) != flags:
-            raise RuntimeError("TUI did not fail without changing the launcher's stderr flags")
+        after = fcntl.fcntl(write_fd, fcntl.F_GETFL)
+        if refused.returncode != 1 or after != before:
+            raise RuntimeError(
+                f"unexpected diagnostic exit {refused.returncode}; "
+                f"stderr flags before={before:#x}, after={after:#x}"
+            )
     finally:
         os.close(write_fd)
         os.close(read_fd)
@@ -211,6 +219,7 @@ def main():
     smoke_signal(binary, signal.SIGTERM, active=True)
     smoke_signal(binary, signal.SIGTERM, stall=True)
     smoke_signal(binary, signal.SIGINT)
+    smoke_signal(binary, signal.SIGHUP)
     smoke_signal(binary, signal.SIGQUIT)
 
 
