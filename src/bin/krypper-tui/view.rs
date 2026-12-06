@@ -44,17 +44,17 @@ pub(super) fn render(
         format!("You: {prompt}")
     });
     let wrap = Wrap { trim: false };
+    let prompt = Paragraph::new(prompt_line).wrap(wrap);
     if transcript.is_empty() {
-        frame.render_widget(Paragraph::new(prompt_line).wrap(wrap), body);
+        frame.render_widget(prompt, body);
     } else if !body.is_empty() {
-        // Reserve response space regardless of how many rows the prompt wraps to.
-        let prompt_rows = prompt_line
-            .width()
-            .div_ceil(usize::from(body.width))
+        // Measure the same word-wrapped paragraph we draw, then reserve response space.
+        let prompt_rows = prompt
+            .line_count(body.width)
             .min(usize::from(body.height / 2)) as u16;
         let [prompt_area, response_area] =
             Layout::vertical([Constraint::Length(prompt_rows), Constraint::Min(1)]).areas(body);
-        frame.render_widget(Paragraph::new(prompt_line).wrap(wrap), prompt_area);
+        frame.render_widget(prompt, prompt_area);
         frame.render_widget(
             Paragraph::new(format!("Krypper: {transcript}")).wrap(wrap),
             response_area,
@@ -105,6 +105,19 @@ mod tests {
         let screen = screen(64, 12, "", &prompt, "This offline example");
         assert!(screen.contains("You: wide"));
         assert!(screen.contains("Krypper: This offline example"));
+    }
+
+    #[test]
+    fn prompt_height_counts_word_wrapped_rows_before_capping() {
+        let first = "a".repeat(32);
+        let second = "b".repeat(32);
+        let third = "c".repeat(32);
+        let prompt = format!("{first} {second} {third}");
+        let rendered = screen(64, 16, "", &prompt, "This offline example");
+        assert!(rendered.contains(&first));
+        assert!(rendered.contains(&second));
+        assert!(rendered.contains(&third));
+        assert!(rendered.contains("Krypper: This offline example"));
     }
 
     #[test]
