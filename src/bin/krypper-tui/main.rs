@@ -29,10 +29,24 @@ fn main() -> io::Result<()> {
             "krypper-tui requires an interactive terminal",
         ));
     }
-    let guard = TerminalGuard::enter()?;
-    let run = Terminal::new(CrosstermBackend::new(io::stdout()))
-        .and_then(|mut terminal| interact(&mut terminal));
-    session_result(run, guard.finish())
+    let guard = TerminalGuard::enable_raw_mode()?;
+    run_terminal_session(
+        || execute!(io::stdout(), EnterAlternateScreen),
+        || {
+            let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+            interact(&mut terminal)
+        },
+        || guard.finish(),
+    )
+}
+
+fn run_terminal_session(
+    enter_screen: impl FnOnce() -> io::Result<()>,
+    interact: impl FnOnce() -> io::Result<()>,
+    restore: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let run = enter_screen().and_then(|()| interact());
+    session_result(run, restore())
 }
 
 struct TerminalGuard {
@@ -40,11 +54,9 @@ struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    fn enter() -> io::Result<Self> {
+    fn enable_raw_mode() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let guard = Self { active: true };
-        execute!(io::stdout(), EnterAlternateScreen)?;
-        Ok(guard)
+        Ok(Self { active: true })
     }
 
     fn finish(mut self) -> io::Result<()> {
@@ -213,6 +225,24 @@ mod tests {
             assert!(error.to_string().contains("failed to restore terminal"));
             assert!(error.to_string().contains("fixture cleanup failure"));
         }
+    }
+
+    #[test]
+    fn terminal_setup_failure_is_reported_with_failed_rollback() {
+        let error = run_terminal_session(
+            || {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "enter screen failed",
+                ))
+            },
+            || panic!("interaction must not start after failed setup"),
+            || Err(io::Error::other("raw mode rollback failed")),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.to_string().contains("enter screen failed"));
+        assert!(error.to_string().contains("raw mode rollback failed"));
     }
 
     #[test]
