@@ -35,29 +35,43 @@ pub(super) fn render(
         ),
         status,
     );
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(if prompt.is_empty() {
-                "Start a scripted chat from the composer.".into()
-            } else {
-                format!("You: {prompt}")
-            }),
-            Line::from(if transcript.is_empty() {
-                String::new()
-            } else {
-                format!("Krypper: {transcript}")
-            }),
-        ])
-        .block(Block::bordered().title(" Conversation "))
-        .wrap(Wrap { trim: false }),
-        conversation,
-    );
-    frame.render_widget(
-        Paragraph::new(input)
-            .block(Block::bordered().title(" Composer "))
-            .wrap(Wrap { trim: false }),
-        composer,
-    );
+    let conversation_block = Block::bordered().title(" Conversation ");
+    let body = conversation_block.inner(conversation);
+    frame.render_widget(conversation_block, conversation);
+    let prompt_line = Line::from(if prompt.is_empty() {
+        "Start a scripted chat from the composer.".to_owned()
+    } else {
+        format!("You: {prompt}")
+    });
+    let wrap = Wrap { trim: false };
+    if transcript.is_empty() {
+        frame.render_widget(Paragraph::new(prompt_line).wrap(wrap), body);
+    } else if !body.is_empty() {
+        // Reserve response space regardless of how many rows the prompt wraps to.
+        let prompt_rows = prompt_line
+            .width()
+            .div_ceil(usize::from(body.width))
+            .min(usize::from(body.height / 2)) as u16;
+        let [prompt_area, response_area] =
+            Layout::vertical([Constraint::Length(prompt_rows), Constraint::Min(1)]).areas(body);
+        frame.render_widget(Paragraph::new(prompt_line).wrap(wrap), prompt_area);
+        frame.render_widget(
+            Paragraph::new(format!("Krypper: {transcript}")).wrap(wrap),
+            response_area,
+        );
+    }
+
+    let composer_block = Block::bordered().title(" Composer ");
+    let input_area = composer_block.inner(composer);
+    frame.render_widget(composer_block, composer);
+    let input_line = Line::raw(input);
+    // Right alignment on overflow uses Ratatui's grapheme-aware left clipping.
+    let input_line = if input_line.width() > usize::from(input_area.width) {
+        input_line.right_aligned()
+    } else {
+        input_line
+    };
+    frame.render_widget(input_line, input_area);
     frame.render_widget(
         Line::from(" Enter: run fixture | Ctrl+C: cancel | Esc: exit"),
         keys,
@@ -70,6 +84,40 @@ mod tests {
     use crate::adapter::Run;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    fn screen(width: u16, height: u16, input: &str, prompt: &str, transcript: &str) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| render(frame, input, prompt, transcript, None))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn compact_conversation_keeps_the_response_visible_after_a_long_prompt() {
+        let prompt = "wide ".repeat(50);
+        let screen = screen(64, 12, "", &prompt, "This offline example");
+        assert!(screen.contains("You: wide"));
+        assert!(screen.contains("Krypper: This offline example"));
+    }
+
+    #[test]
+    fn one_line_composer_tracks_the_end_after_a_multicolumn_edit() {
+        let input = format!("{}e\u{301}界end", "a".repeat(120));
+        let mut edited = input.clone();
+        let before = screen(80, 12, &input, "", "");
+        assert!(before.contains("e\u{301}界 end"));
+        edited.pop();
+        let after = screen(80, 12, &edited, "", "");
+        assert!(after.contains("e\u{301}界 en"));
+        assert!(!after.contains("界 end"));
+    }
 
     #[test]
     fn rendered_status_and_partial_transcript_follow_the_adapter() {

@@ -39,12 +39,20 @@ python3 scripts/smoke-tui-pty.py target/debug/krypper-tui
 This checks streamed text, cancellation, completion and terminal-mode
 restoration. It does not test a native Windows console; the Windows runner's
 in-memory tests alone are not console acceptance. Layout, interaction and
-recovery coverage beyond this offline fixture is not implied.
+recovery coverage beyond this offline fixture is not implied. Escape
+allows normal terminal cleanup; forced termination can bypass it. If a Unix
+shell remains in a broken terminal mode, run `reset` from that terminal.
 
-For a local Linux performance spot check, build with `--release` and pass
-`--measure-linux` to the PTY script. On Debian x86_64 with Rust 1.89 the
-offline fixture drew its first frame in about 3–5 ms, used about 1.8 MiB
-of resident memory while idle, and consumed no measurable CPU ticks in a
-two-second idle sample. The unstripped release binary was 1,074,720 bytes.
+For a local Linux performance spot check, explicitly use the release binary:
+
+```sh
+cargo build --release --locked --features tui --bin krypper-tui
+python3 scripts/smoke-tui-pty.py target/release/krypper-tui --measure-linux
+```
+
+On Debian x86_64 with Rust 1.89, a local run of the offline fixture drew
+its first frame in 2.1 ms, used about 1.8 MiB of resident memory while idle,
+and consumed no measurable CPU ticks in a two-second idle sample. The
+unstripped release binary was 1,074,440 bytes.
 These measurements describe the fixture on that host, not performance
 guarantees or results on macOS or Windows.
