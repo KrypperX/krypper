@@ -46,11 +46,15 @@ This checks streamed text, cancellation, completion and terminal-mode
 restoration. It does not test a native Windows console; the Windows runner's
 in-memory tests alone are not console acceptance. Layout, interaction and
 recovery coverage beyond this offline fixture is not implied. Escape
-allows normal terminal cleanup. On Unix, SIGTERM also restores the terminal
-while idle or streaming and returns exit status 143 when cleanup succeeds.
-If cleanup fails, the executable reports the error and exits unsuccessfully.
-An uncatchable kill such as SIGKILL still bypasses cleanup. If a Unix shell
-remains in a broken terminal mode, run `reset` from that terminal.
+allows normal terminal cleanup. On Unix, external SIGTERM, SIGINT and SIGQUIT
+also request cleanup and exit with status 128 plus the signal number when
+cleanup succeeds. Typing Ctrl+C inside the TUI still cancels only its current
+task. The Unix implementation restores keyboard input first and uses a
+separate nonblocking terminal writer. If the terminal stops accepting output,
+the fixture exits with an error instead of waiting indefinitely; the display
+may not accept restoration commands or the diagnostic. An uncatchable kill
+such as SIGKILL still bypasses cleanup. If a Unix shell remains in a broken
+terminal mode, run `reset` from that terminal.
 
 For a local Linux performance spot check, explicitly use the release binary:
 

@@ -99,9 +99,10 @@ def smoke(binary, measure):
         os.close(master)
 
 
-def smoke_sigterm(binary, active):
+def smoke_signal(binary, signum, active=False, stall=False):
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
+    before_flags = fcntl.fcntl(slave, fcntl.F_GETFL)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     proc = None
     try:
@@ -115,15 +116,25 @@ def smoke_sigterm(binary, active):
         if active:
             os.write(master, b"stream until shutdown\r")
             wait_for(master, b"example")
-        proc.send_signal(signal.SIGTERM)
-        wait_for(master, b"\x1b[?1049l")
-        if proc.wait(timeout=5) != 128 + signal.SIGTERM or termios.tcgetattr(slave) != before:
-            state = "streaming" if active else "idle"
-            raise RuntimeError(f"SIGTERM did not restore the original terminal while {state}")
+        if stall:
+            # Force output writes to wait unless the TUI opens a nonblocking writer.
+            termios.tcflow(slave, termios.TCOOFF)
+        proc.send_signal(signum)
+        if not stall:
+            wait_for(master, b"\x1b[?1049l")
+        status = proc.wait(timeout=5)
+        # A stopped display may still accept bytes into its queue on some PTYs.
+        expected = {1, 128 + signum} if stall else {128 + signum}
+        if status not in expected or termios.tcgetattr(slave) != before:
+            raise RuntimeError(f"{signum.name} did not restore input (stall={stall}, exit={status})")
+        if fcntl.fcntl(slave, fcntl.F_GETFL) != before_flags:
+            raise RuntimeError("TUI changed the launcher's terminal descriptor flags")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        if stall:
+            termios.tcflow(slave, termios.TCOON)
         os.close(slave)
         os.close(master)
 
@@ -135,8 +146,11 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
-    smoke_sigterm(binary, active=False)
-    smoke_sigterm(binary, active=True)
+    smoke_signal(binary, signal.SIGTERM)
+    smoke_signal(binary, signal.SIGTERM, active=True)
+    smoke_signal(binary, signal.SIGTERM, stall=True)
+    smoke_signal(binary, signal.SIGINT)
+    smoke_signal(binary, signal.SIGQUIT)
 
 
 if __name__ == "__main__":

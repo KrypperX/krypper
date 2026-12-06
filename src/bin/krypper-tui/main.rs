@@ -1,6 +1,7 @@
 //! Explicit, offline TUI integration spike; the regular CLI is unchanged.
 
 mod adapter;
+mod terminal_output;
 mod view;
 
 use adapter::Run;
@@ -10,10 +11,10 @@ use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::io::{self, IsTerminal, Stdout};
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -22,9 +23,18 @@ const STEP: Duration = Duration::from_millis(300);
 const INPUT_LIMIT: usize = 256;
 #[cfg(unix)]
 const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
-const SIGTERM_EXIT_CODE: u8 = 143;
 
-fn main() -> io::Result<ExitCode> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            terminal_output::report_error(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_none_or(|arg| arg != "--take-terminal") || args.next().is_some() {
         return Err(io::Error::new(
@@ -41,32 +51,53 @@ fn main() -> io::Result<ExitCode> {
     // The caller explicitly grants exclusive use of an ordinary terminal screen.
     // Terminal handles alone cannot tell us whether a launcher owns its display.
     let shutdown = Shutdown::install()?;
-    if shutdown.requested() {
-        return Ok(ExitCode::from(SIGTERM_EXIT_CODE));
+    let (mut display, cleanup) = terminal_output::open()?;
+    if let Some(code) = shutdown.exit_code() {
+        return Ok(code);
     }
-    let guard = TerminalGuard::enable_raw_mode()?;
+    let guard = TerminalGuard::enable_raw_mode(cleanup)?;
+    let started = execute!(display, EnterAlternateScreen);
     run_terminal_session(
-        || execute!(io::stdout(), EnterAlternateScreen),
+        || started,
         || {
-            let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+            let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
             interact(&mut terminal, &shutdown)
         },
         || guard.finish(),
     )
 }
 
-struct Shutdown(Arc<AtomicBool>);
+struct Shutdown(Arc<AtomicUsize>);
 
 impl Shutdown {
     fn install() -> io::Result<Self> {
-        let requested = Arc::new(AtomicBool::new(false));
+        let requested = Arc::new(AtomicUsize::new(0));
         #[cfg(unix)]
-        signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&requested))?;
+        for signal in [
+            signal_hook::consts::SIGINT,
+            signal_hook::consts::SIGQUIT,
+            signal_hook::consts::SIGTERM,
+        ] {
+            signal_hook::flag::register_usize(
+                signal,
+                Arc::clone(&requested),
+                128 + signal as usize,
+            )?;
+        }
         Ok(Self(requested))
     }
 
     fn requested(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.exit_code().is_some()
+    }
+
+    fn exit_code(&self) -> Option<ExitCode> {
+        let code = self.0.load(Ordering::Relaxed);
+        if code == 0 {
+            None
+        } else {
+            Some(ExitCode::from(code as u8))
+        }
     }
 
     fn wait_for_event(&self, next_step: Option<Instant>) -> io::Result<bool> {
@@ -99,16 +130,20 @@ fn run_terminal_session<T>(
 
 struct TerminalGuard {
     active: bool,
+    output: terminal_output::TerminalOutput,
 }
 
 impl TerminalGuard {
-    fn enable_raw_mode() -> io::Result<Self> {
+    fn enable_raw_mode(output: terminal_output::TerminalOutput) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        Ok(Self { active: true })
+        Ok(Self {
+            active: true,
+            output,
+        })
     }
 
     fn finish(mut self) -> io::Result<()> {
-        let restoration = restore_terminal();
+        let restoration = restore_terminal(&mut self.output);
         self.active = false;
         restoration
     }
@@ -118,29 +153,31 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         // Partial setup and unwinding still get best-effort restoration.
         if self.active {
-            let _ = restore_terminal();
+            let _ = restore_terminal(&mut self.output);
         }
     }
 }
 
-fn restore_terminal() -> io::Result<()> {
+fn restore_terminal(output: &mut terminal_output::TerminalOutput) -> io::Result<()> {
     restore_steps(
-        || execute!(io::stdout(), LeaveAlternateScreen),
-        || execute!(io::stdout(), Show),
+        output,
         terminal::disable_raw_mode,
+        |output| execute!(output, LeaveAlternateScreen),
+        |output| execute!(output, Show),
     )
 }
 
-fn restore_steps(
-    leave_screen: impl FnOnce() -> io::Result<()>,
-    show_cursor: impl FnOnce() -> io::Result<()>,
+fn restore_steps<W>(
+    output: &mut W,
     disable_raw: impl FnOnce() -> io::Result<()>,
+    leave_screen: impl FnOnce(&mut W) -> io::Result<()>,
+    show_cursor: impl FnOnce(&mut W) -> io::Result<()>,
 ) -> io::Result<()> {
-    // Do not short-circuit: stdout may fail while the input mode can still be restored.
-    let screen = leave_screen();
-    let cursor = show_cursor();
+    // Restore keyboard input first; a stalled or broken display must not keep it raw.
     let raw_mode = disable_raw();
-    screen.and(cursor).and(raw_mode)
+    let screen = leave_screen(output);
+    let cursor = show_cursor(output);
+    raw_mode.and(screen).and(cursor)
 }
 
 fn session_result<T>(run: io::Result<T>, restoration: io::Result<()>) -> io::Result<T> {
@@ -158,7 +195,7 @@ fn session_result<T>(run: io::Result<T>, restoration: io::Result<()>) -> io::Res
 }
 
 fn interact(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
 ) -> io::Result<ExitCode> {
     let mut input = String::new();
@@ -168,11 +205,11 @@ fn interact(
     let mut redraw = true;
 
     loop {
-        if shutdown.requested() {
+        if let Some(code) = shutdown.exit_code() {
             if let Some(active) = run.as_mut() {
                 active.cancel()?;
             }
-            return Ok(ExitCode::from(SIGTERM_EXIT_CODE));
+            return Ok(code);
         }
         if next_step.is_some_and(|deadline| Instant::now() >= deadline) {
             if let Some(active) = run.as_mut() {
@@ -277,7 +314,7 @@ mod tests {
                     Ok(())
                 }
             };
-            let result = restore_steps(|| step(0), || step(1), || step(2));
+            let result = restore_steps(&mut (), || step(0), |_| step(1), |_| step(2));
             assert_eq!(steps.get(), 3);
             let error = session_result(Ok(()), result).unwrap_err();
             assert!(error.to_string().contains("failed to restore terminal"));

@@ -65,13 +65,24 @@ pub(super) fn render(
     let input_area = composer_block.inner(composer);
     frame.render_widget(composer_block, composer);
     let input_line = Line::raw(input);
+    let input_width = input_line.width();
     // Right alignment on overflow uses Ratatui's grapheme-aware left clipping.
-    let input_line = if input_line.width() > usize::from(input_area.width) {
+    let input_line = if input_width > usize::from(input_area.width) {
         input_line.right_aligned()
     } else {
         input_line
     };
     frame.render_widget(input_line, input_area);
+    // Keep a visible caret so shutdown never needs Ratatui's hidden-cursor
+    // Drop path, which may try to log to blocking stderr after a write error.
+    let caret = if input_area.is_empty() {
+        (frame.area().x, frame.area().y)
+    } else {
+        // A full line parks the caret on the right border, past the last glyph.
+        let offset = input_width.min(usize::from(input_area.width)) as u16;
+        (input_area.x + offset, input_area.y)
+    };
+    frame.set_cursor_position(caret);
     frame.render_widget(
         Line::from(" Enter: run fixture | Ctrl+C: cancel | Esc: exit"),
         keys,
