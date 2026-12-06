@@ -52,9 +52,10 @@ cleanup succeeds. Typing Ctrl+C inside the TUI still cancels only its current
 task. The Unix implementation restores keyboard input first and uses a
 separate nonblocking terminal writer. If the terminal stops accepting output,
 the fixture exits with an error instead of waiting indefinitely; the display
-may not accept restoration commands or the diagnostic. An uncatchable kill
-such as SIGKILL still bypasses cleanup. If a Unix shell remains in a broken
-terminal mode, run `reset` from that terminal.
+may not accept restoration commands or the diagnostic. Redirected Unix error
+output is best-effort: a reader that stops draining cannot block exit. An
+uncatchable kill such as SIGKILL still bypasses cleanup. If a Unix shell remains
+in a broken terminal mode, run `reset` from that terminal.
 
 For a local Linux performance spot check, explicitly use the release binary:
 

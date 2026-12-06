@@ -28,7 +28,23 @@ pub(super) fn report_error(error: &io::Error) {
             }
             return;
         }
+
+        // A redirected writer may block forever. Give it a short grace period
+        // without changing inherited descriptor flags or joining on timeout.
+        // This path runs only when main is about to return a failure status.
+        let message = format!("Error: {error}");
+        let (done, result) = std::sync::mpsc::channel();
+        if std::thread::Builder::new()
+            .spawn(move || {
+                let _ = writeln!(io::stderr().lock(), "{message}");
+                let _ = done.send(());
+            })
+            .is_ok()
+        {
+            let _ = result.recv_timeout(std::time::Duration::from_millis(200));
+        }
     }
+    #[cfg(not(unix))]
     let _ = writeln!(io::stderr().lock(), "Error: {error}");
 }
 

@@ -105,8 +105,10 @@ def stall_output(slave):
     # separate descriptor without changing flow control or inherited flags.
     writer = os.open(os.ttyname(slave), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        for size in (4096, 1):
-            for _ in range(512):
+        # The driver can move queued bytes after the first EAGAIN. Allow
+        # enough single-byte writes to fill the space it frees, still bounded.
+        for size, attempts in ((4096, 512), (1, 65536)):
+            for _ in range(attempts):
                 try:
                     os.write(writer, b"x" * size)
                 except BlockingIOError:
@@ -171,6 +173,32 @@ def smoke_signal(binary, signum, active=False, stall=False):
         os.close(master)
 
 
+def smoke_stalled_stderr(binary):
+    read_fd, write_fd = os.pipe()
+    try:
+        flags = fcntl.fcntl(write_fd, fcntl.F_GETFL)
+        os.set_blocking(write_fd, False)
+        # Keep the reader open without draining it, and restore blocking mode
+        # before launching the child so the original error path would hang.
+        for size in (4096, 1):
+            for _ in range(512):
+                try:
+                    os.write(write_fd, b"x" * size)
+                except BlockingIOError:
+                    break
+            else:
+                raise RuntimeError("could not fill the diagnostic pipe within the budget")
+        os.set_blocking(write_fd, True)
+        refused = subprocess.run(
+            [str(binary)], stderr=write_fd, timeout=5, check=False,
+        )
+        if refused.returncode != 1 or fcntl.fcntl(write_fd, fcntl.F_GETFL) != flags:
+            raise RuntimeError("TUI did not fail without changing the launcher's stderr flags")
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -178,6 +206,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
+    smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)
     smoke_signal(binary, signal.SIGTERM, active=True)
     smoke_signal(binary, signal.SIGTERM, stall=True)
