@@ -29,6 +29,12 @@ allow = [
     "Unlicense",
 ]
 
+# Optional Ratatui graph; re-review the published package before upgrading.
+[[licenses.exceptions]]
+name = "foldhash"
+version = "=0.2.0"
+allow = ["Zlib"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
