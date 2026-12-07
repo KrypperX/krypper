@@ -60,14 +60,16 @@ does not imply task success. The CLI integration test verifies that it can
 receive events from a running headless task before the next turn finishes.
 
 To open a **recorded** CLI event stream read-only on Linux or macOS, capture
-the JSONL output of the usual CLI command and then open it in a terminal
-you control:
+the JSONL output of the usual CLI command. Pass the completed file on a
+read-only descriptor from a terminal you control; the viewer never opens a
+path. Use only a capture file you trust, not a device or pipe:
 
 ```sh
 krypper task --no-config --json --task-outcome-events --max-actions 1 \
   --goal "Example" > events.jsonl
 # At the action prompt, enter: complete done
-cargo run --locked --features tui --bin krypper-tui -- --take-terminal --view-events events.jsonl
+cargo build --locked --features tui --bin krypper-tui
+./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<events.jsonl
 ```
 
 That command records task events and the outcome, not provider text. To
@@ -80,7 +82,7 @@ krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
   --model "${MODEL:?Set MODEL}" --max-actions 1 \
   --goal "Give a brief reply, then complete without using workspace tools." \
   --json --task-outcome-events --stream-text-jsonl > events-with-text.jsonl
-cargo run --locked --features tui --bin krypper-tui -- --take-terminal --view-events events-with-text.jsonl
+./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<events-with-text.jsonl
 ```
 
 Only emitted provider text is recorded; a model may return an action with

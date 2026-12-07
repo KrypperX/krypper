@@ -53,26 +53,30 @@ fn run() -> io::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         (Some(option), None, None, None) if option == "--take-terminal" => run_interactive(None),
-        (Some(take), Some(view), Some(path), None)
-            if take == "--take-terminal" && view == "--view-events" =>
+        (Some(take), Some(view), Some(fd), None)
+            if take == "--take-terminal" && view == "--view-events-fd" =>
         {
-            run_interactive(Some(Path::new(&path)))
+            let fd = fd.to_str().and_then(|text| text.parse::<i32>().ok());
+            let fd = fd.filter(|fd| *fd >= 3).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected a capture descriptor >= 3")
+            })?;
+            run_interactive(Some(fd))
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "use krypper-tui --take-terminal [--view-events FILE] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
+            "use krypper-tui --take-terminal [--view-events-fd FD] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
         )),
     }
 }
 
-fn run_interactive(capture_path: Option<&Path>) -> io::Result<ExitCode> {
+fn run_interactive(capture_fd: Option<i32>) -> io::Result<ExitCode> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "krypper-tui requires an interactive terminal",
         ));
     }
-    let capture = capture_path.map(EventCapture::open).transpose()?;
+    let capture = capture_fd.map(EventCapture::from_fd).transpose()?;
     // The caller explicitly grants exclusive use of an ordinary terminal screen.
     // Terminal handles alone cannot tell us whether a launcher owns its display.
     let shutdown = Shutdown::install()?;

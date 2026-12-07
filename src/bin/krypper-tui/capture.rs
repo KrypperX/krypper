@@ -6,7 +6,6 @@ use krypper::streaming::{JsonlEventReader, StreamEvent};
 use std::io;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::num::NonZeroUsize;
-use std::path::Path;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use uuid::Uuid;
 
@@ -23,10 +22,10 @@ pub(super) struct EventCapture {
 }
 
 impl EventCapture {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn from_fd(fd: i32) -> io::Result<Self> {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = path;
+            let _ = fd;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "event capture view is available only on Linux and macOS",
@@ -34,28 +33,40 @@ impl EventCapture {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use std::fs::OpenOptions;
-            use std::io::Read;
-            use std::os::unix::fs::OpenOptionsExt;
+            use std::fs::File;
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            use std::os::unix::fs::FileExt;
 
-            // A user-selected path may name a FIFO, device or directory.
-            // Open nonblocking and verify the descriptor before reading.
+            // Duplicate the caller's already-open handle, never an input path.
+            // SAFETY: F_DUPFD_CLOEXEC takes only integer arguments and, on
+            // success, returns a new owned descriptor with close-on-exec set.
+            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+            if copy < 0 {
+                return Err(invalid("capture descriptor is not open"));
+            }
+            // SAFETY: This descriptor was freshly allocated by fcntl above.
+            let file = File::from(unsafe { OwnedFd::from_raw_fd(copy) });
+            if !file.metadata()?.is_file() {
+                return Err(invalid("event capture must be a regular file"));
+            }
+            // SAFETY: F_GETFL checks an owned FD and uses no pointer arguments.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY {
+                return Err(invalid("capture descriptor must be read-only"));
+            }
+
+            // Positional reads do not advance the offset in the caller's handle.
             let mut bytes = Vec::new();
-            let result: io::Result<()> = (|| {
-                let file = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-                    .open(path)?;
-                if !file.metadata()?.is_file() {
-                    return Err(invalid("event capture must be a regular file"));
+            let mut chunk = [0_u8; 8192];
+            while bytes.len() <= MAX_CAPTURE_BYTES {
+                let limit = chunk.len().min(MAX_CAPTURE_BYTES + 1 - bytes.len());
+                match file.read_at(&mut chunk[..limit], bytes.len() as u64) {
+                    Ok(0) => break,
+                    Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(invalid("could not read event capture descriptor")),
                 }
-                file.take((MAX_CAPTURE_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)?;
-                Ok(())
-            })();
-            result.map_err(|error| {
-                io::Error::new(error.kind(), "could not read a regular event capture file")
-            })?;
+            }
             Self::decode(&bytes)
         }
     }

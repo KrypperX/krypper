@@ -153,19 +153,39 @@ def smoke_event_capture(binary):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / "events.jsonl"
-            args = [str(binary), "--take-terminal", "--view-events", str(capture)]
+            def args(fd):
+                return [str(binary), "--take-terminal", "--view-events-fd", str(fd)]
+
+            def reject(fd, diagnostic, *, inherit=True):
+                rejected = subprocess.run(
+                    args(fd), stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                    pass_fds=(fd,) if inherit else (),
+                    start_new_session=True, timeout=5, check=False,
+                )
+                if (
+                    rejected.returncode == 0
+                    or diagnostic not in rejected.stderr
+                    or select.select([master], [], [], 0)[0]
+                    or termios.tcgetattr(slave) != original
+                ):
+                    raise RuntimeError("invalid event capture must not take over the terminal")
+
+            reject(0, b"capture descriptor >= 3", inherit=False)
+            reject(slave, b"capture descriptor is not open", inherit=False)
+            # Use the already-open terminal's character device descriptor; the
+            # viewer must reject it without changing mode or reading a byte.
+            reject(slave, b"event capture must be a regular file")
+            read_end, write_end = os.pipe()
+            try:
+                reject(read_end, b"event capture must be a regular file")
+            finally:
+                os.close(read_end)
+                os.close(write_end)
             capture.write_bytes(b"{incomplete")
-            rejected = subprocess.run(
-                args, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-                start_new_session=True, timeout=5, check=False,
-            )
-            if (
-                rejected.returncode == 0
-                or b"event record" not in rejected.stderr
-                or select.select([master], [], [], 0)[0]
-                or termios.tcgetattr(slave) != original
-            ):
-                raise RuntimeError("invalid event capture must not take over the terminal")
+            with capture.open("rb") as source:
+                reject(source.fileno(), b"event record")
+            with capture.open("rb+") as source:
+                reject(source.fileno(), b"capture descriptor must be read-only")
 
             events = [
                 dict(version=1, sequence=1, type="text_delta", item_id="reply", text="CAPTURED-REPLY"),
@@ -178,19 +198,23 @@ def smoke_event_capture(binary):
             ]
             payload = "".join(json.dumps(event) + "\n" for event in events)
             capture.write_text(payload, encoding="utf-8")
-            proc = subprocess.Popen(
-                args, stdin=slave, stdout=slave, stderr=slave,
-                start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
-            )
-            wait_for(master, b"CAPTURED-REPLY")
-            os.write(master, b"\x1b")
-            wait_for(master, b"\x1b[?1049l")
-            if (
-                proc.wait(timeout=5) != 0
-                or termios.tcgetattr(slave) != original
-                or capture.read_text(encoding="utf-8") != payload
-            ):
-                raise RuntimeError("capture viewer altered its input or did not restore the terminal")
+            with capture.open("rb") as source:
+                source.seek(1)
+                fd = source.fileno()
+                proc = subprocess.Popen(
+                    args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
+                    start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+                )
+                wait_for(master, b"CAPTURED-REPLY")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if (
+                    proc.wait(timeout=5) != 0
+                    or termios.tcgetattr(slave) != original
+                    or source.tell() != 1
+                    or capture.read_text(encoding="utf-8") != payload
+                ):
+                    raise RuntimeError("capture viewer altered its input or did not restore the terminal")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
