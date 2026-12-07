@@ -61,7 +61,7 @@ jobs:
       - name: Verify that TUI dependencies remain opt-in
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check-tui-dependency-boundary.py
       - name: Test the opt-in offline TUI adapter and renderer
-        run: cargo test --features tui --bin krypper-tui --locked
+        run: cargo test --features tui --bin krypper-tui --test tui_checkpoint --locked
       - name: Exercise the opt-in TUI in a native Unix pseudo-terminal
         if: runner.os != 'Windows'
         run: |

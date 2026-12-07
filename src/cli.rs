@@ -35,6 +35,45 @@ use self::task::{run_task_with_endpoint, snapshot_task_and_turn_state};
 
 const MAX_FILE_SIZE: usize = 1024 * 1024;
 
+/// Inspects one explicitly selected checkpoint in the current workspace.
+///
+/// This local host adapter reads a bounded regular file and returns only saved
+/// identity and state. It neither loads an executable session nor resumes it.
+#[cfg(feature = "tui")]
+pub fn inspect_local_saved_task(
+    path: &std::path::Path,
+) -> io::Result<crate::frontend::FrontendSavedTask> {
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "saved checkpoint inspection is available only on Linux and macOS",
+        ))
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use crate::frontend::{
+            FrontendProtocol, FRONTEND_PROTOCOL_VERSION, TASK_SNAPSHOT_CAPABILITY,
+        };
+        let protocol = FrontendProtocol::negotiate(
+            FRONTEND_PROTOCOL_VERSION,
+            &[TASK_SNAPSHOT_CAPABILITY],
+            &[],
+        )
+        .map_err(io::Error::other)?;
+        let bytes = checkpoint_files::read_regular_task_checkpoint(path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                "could not read a bounded regular checkpoint file",
+            )
+        })?;
+        protocol
+            .inspect_saved_task(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+}
+
 /// Runs Krypper using the process arguments and standard streams.
 pub fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

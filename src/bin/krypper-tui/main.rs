@@ -15,7 +15,8 @@ use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use editor::Editor;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -39,12 +40,25 @@ fn main() -> ExitCode {
 
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_none_or(|arg| arg != "--take-terminal") || args.next().is_some() {
-        return Err(io::Error::new(
+    match (args.next(), args.next(), args.next()) {
+        (Some(option), Some(path), None) if option == "--inspect-checkpoint" => {
+            let saved = krypper::cli::inspect_local_saved_task(Path::new(&path))?;
+            let mut output = io::stdout().lock();
+            writeln!(output, "Session ID: {}", saved.session_id)?;
+            writeln!(output, "Task ID: {}", saved.task_id)?;
+            writeln!(output, "Recorded state: {} (saved; not resumed)", saved.state)?;
+            output.flush()?;
+            Ok(ExitCode::SUCCESS)
+        }
+        (Some(option), None, None) if option == "--take-terminal" => run_interactive(),
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "run krypper-tui --take-terminal in a standalone terminal you control",
-        ));
+            "use krypper-tui --take-terminal in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
+        )),
     }
+}
+
+fn run_interactive() -> io::Result<ExitCode> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
