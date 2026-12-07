@@ -1,6 +1,7 @@
 //! Explicit, offline TUI integration spike; the regular CLI is unchanged.
 
 mod adapter;
+mod editor;
 mod terminal_output;
 mod view;
 
@@ -9,6 +10,7 @@ use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
+use editor::Editor;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::{self, IsTerminal};
@@ -20,7 +22,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const STEP: Duration = Duration::from_millis(300);
-const INPUT_LIMIT: usize = 256;
 #[cfg(unix)]
 const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
 
@@ -244,19 +245,11 @@ fn requests_line_break(key: KeyEvent) -> bool {
         )
 }
 
-fn push_input(input: &mut String, ch: char) -> bool {
-    if input.len() + ch.len_utf8() > INPUT_LIMIT {
-        return false;
-    }
-    input.push(ch);
-    true
-}
-
 fn interact(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
 ) -> io::Result<ExitCode> {
-    let mut input = String::new();
+    let mut input = Editor::default();
     let mut prompt = String::new();
     let mut run: Option<Run> = None;
     let mut next_step = None;
@@ -283,7 +276,8 @@ fn interact(
             terminal.draw(|frame| {
                 view::render(
                     frame,
-                    &input,
+                    input.text(),
+                    input.cursor(),
                     &prompt,
                     transcript.as_deref().unwrap_or(""),
                     snapshot,
@@ -323,15 +317,15 @@ fn interact(
                     }
                     _ if requests_line_break(key) => {
                         if next_step.is_none() {
-                            redraw |= push_input(&mut input, '\n');
+                            redraw |= input.insert('\n');
                         }
                     }
                     KeyCode::Enter
                         if key.kind == KeyEventKind::Press
                             && next_step.is_none()
-                            && !input.trim().is_empty() =>
+                            && !input.text().trim().is_empty() =>
                     {
-                        prompt = std::mem::take(&mut input);
+                        prompt = input.take();
                         run = Some(Run::start()?);
                         next_step = Some(Instant::now() + STEP);
                         redraw = true;
@@ -343,11 +337,18 @@ fn interact(
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                             && !ch.is_control() =>
                     {
-                        redraw |= push_input(&mut input, ch);
+                        redraw |= input.insert(ch);
                     }
-                    KeyCode::Backspace if next_step.is_none() => {
-                        input.pop();
-                        redraw = true;
+                    KeyCode::Backspace if next_step.is_none() => redraw |= input.backspace(),
+                    key_code if next_step.is_none() && key.modifiers.is_empty() => {
+                        redraw |= match key_code {
+                            KeyCode::Left => input.left(),
+                            KeyCode::Right => input.right(),
+                            KeyCode::Home => input.home(),
+                            KeyCode::End => input.end(),
+                            KeyCode::Delete => input.delete(),
+                            _ => false,
+                        };
                     }
                     _ => {}
                 }
@@ -388,17 +389,6 @@ mod tests {
             KeyCode::Enter,
             KeyModifiers::ALT
         )));
-    }
-
-    #[test]
-    fn line_break_consumes_one_byte_and_cannot_bypass_the_input_limit() {
-        let mut input = "界".repeat(85);
-        assert!(!push_input(&mut input, '界'));
-        assert!(push_input(&mut input, '\n'));
-        assert_eq!(input.len(), INPUT_LIMIT);
-        assert!(!push_input(&mut input, '\n'));
-        assert_eq!(input.pop(), Some('\n'));
-        assert!(push_input(&mut input, 'x'));
     }
 
     #[test]

@@ -14,7 +14,9 @@ flag it exits before editing terminal state.
 
 Type a short message and press Enter. Ctrl+O inserts a line break without
 submitting; Shift+Enter does the same on terminals that send a distinct key
-event. The composer remains append-only and uses the existing 256-byte limit.
+event. Left/Right move by visible character clusters, Home/End move within
+the current draft line, and Backspace/Delete remove adjacent clusters. The
+composer retains the existing 256-byte limit.
 The fixture displays scripted text as
 incremental events; Ctrl+C cancels the task, and Escape exits. The message
 stays in the view. No provider, model, credentials, workspace action, or

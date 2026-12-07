@@ -1,3 +1,4 @@
+use crate::editor::visible_line;
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -9,6 +10,7 @@ use ratatui::Frame;
 pub(super) fn render(
     frame: &mut Frame<'_>,
     input: &str,
+    input_cursor: usize,
     prompt: &str,
     transcript: &str,
     snapshot: Option<FrontendTaskSnapshot>,
@@ -73,30 +75,25 @@ pub(super) fn render(
     let composer_block = Block::bordered().title(composer_title);
     let input_area = composer_block.inner(composer);
     frame.render_widget(composer_block, composer);
-    // Keep each logical line's edited tail visible with Ratatui's grapheme-aware
-    // clipping. Compact terminals display only the newest lines.
+    // Keep the active draft line and its grapheme-aligned caret in view.
     let mut caret = (frame.area().x, frame.area().y);
     if !input_area.is_empty() {
-        let visible: Vec<_> = input
-            .rsplit('\n')
-            .take(usize::from(input_area.height))
-            .collect();
-        for (row, line) in visible.into_iter().rev().enumerate() {
+        let prefix = &input[..input_cursor];
+        let active = prefix.bytes().filter(|&ch| ch == b'\n').count();
+        let line_cursor = prefix.rsplit('\n').next().unwrap_or_default().len();
+        let height = usize::from(input_area.height);
+        let start = active.saturating_sub(height - 1);
+        for (row, line) in input.split('\n').skip(start).take(height).enumerate() {
             let y = input_area.y + row as u16;
-            let line = Line::raw(line);
-            let width = line.width();
             let area = Rect::new(input_area.x, y, input_area.width, 1);
-            frame.render_widget(
-                if width > usize::from(area.width) {
-                    line.right_aligned()
-                } else {
-                    line
-                },
-                area,
-            );
-            // A full line parks on the right border. An empty final line
-            // retains its row and places the visible caret at the left edge.
-            caret = (area.x + width.min(usize::from(area.width)) as u16, y);
+            let selected = start + row == active;
+            let position = if selected { line_cursor } else { line.len() };
+            let (content, col) = visible_line(line, position, area.width);
+            frame.render_widget(Line::raw(content), area);
+            // A cursor after the last visible cell sits on the right border.
+            if selected {
+                caret = (area.x + col, y);
+            }
         }
     }
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
@@ -117,7 +114,7 @@ mod tests {
     fn screen(width: u16, height: u16, input: &str, prompt: &str, transcript: &str) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| render(frame, input, prompt, transcript, None))
+            .draw(|frame| render(frame, input, input.len(), prompt, transcript, None))
             .unwrap();
         terminal
             .backend()
@@ -173,6 +170,24 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_cursor_keeps_an_earlier_draft_line_visible_in_compact_layout() {
+        let draft = "earlier draft\nlatest draft";
+        let mut terminal = Terminal::new(TestBackend::new(64, 12)).unwrap();
+        terminal
+            .draw(|frame| render(frame, draft, 0, "", "", None))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("earlier draft"));
+        assert!(!text.contains("latest draft"));
+    }
+
+    #[test]
     fn submitted_prompt_preserves_line_breaks_without_hiding_the_reply() {
         let rendered = screen(
             64,
@@ -195,7 +210,7 @@ mod tests {
         let snapshot = run.snapshot().unwrap();
         let transcript = run.text();
         terminal
-            .draw(|frame| render(frame, "", "Unicode: สวัสดี", &transcript, Some(snapshot)))
+            .draw(|frame| render(frame, "", 0, "Unicode: สวัสดี", &transcript, Some(snapshot)))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let screen = buffer

@@ -77,7 +77,11 @@ def smoke(binary, measure):
                 f"idle CPU: {ticks_after - ticks_before} ticks over 2 s "
                 f"at {os.sysconf('SC_CLK_TCK')} Hz; binary: {binary.stat().st_size} B"
             )
-        os.write(master, "check café\x0fsecondline".encode())
+        os.write(master, b"draft\x1b[D\x1b[DZ")
+        # Inserting before "ft" changes these three visible cells. A tail-only
+        # edit would paint only "Z" and never produce this contiguous update.
+        wait_for(master, b"Zft")
+        os.write(master, b"\x0fsecondline")
         wait_for(master, b"lines)")
         os.write(master, b"\r")
         # The backend can move the cursor across spaces instead of writing them.
