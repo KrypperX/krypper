@@ -41,6 +41,29 @@ pub enum FrontendSnapshotError {
     TaskNotFound,
 }
 
+/// Rejections from inspecting a saved task, without checkpoint contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontendSavedTaskError {
+    CapabilityNotNegotiated,
+    InvalidCheckpoint,
+    ExpectedSingleTask,
+}
+
+impl fmt::Display for FrontendSavedTaskError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::CapabilityNotNegotiated => "frontend task snapshot capability was not negotiated",
+            Self::InvalidCheckpoint => {
+                "saved task checkpoint could not be validated in this workspace"
+            }
+            Self::ExpectedSingleTask => "saved checkpoint must contain exactly one task",
+        })
+    }
+}
+
+impl Error for FrontendSavedTaskError {}
+
 impl fmt::Display for FrontendInitError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
@@ -103,6 +126,16 @@ pub struct FrontendTaskSnapshot {
     /// fresh, current-state view; this is not an acknowledgement of records
     /// the frontend has not read. Older history still needs a separate read.
     pub history_baseline: TaskHistoryCursor,
+}
+
+/// Identity and recorded state in a validated, single-task checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrontendSavedTask {
+    pub session_id: Uuid,
+    pub task_id: Uuid,
+    /// Recorded lifecycle state, not a live worker or permission to resume.
+    pub state: TaskState,
 }
 
 /// Selected presentation capabilities for a single frontend.
@@ -220,6 +253,32 @@ impl FrontendProtocol {
             pending_turn_count,
             running_turn_count,
             history_baseline: history_cursor_at_validated_positions(session, task_id, positions),
+        })
+    }
+
+    /// Inspect checkpoint bytes the host has already authorized this caller
+    /// to read. Uses TaskSession's size, schema, and workspace validation
+    /// against the current directory. No path is opened for checkpoint bytes,
+    /// no task is run or resumed, and the checkpoint is not modified.
+    ///
+    /// This is a saved summary, deliberately without a live history cursor.
+    /// Negotiation and validated IDs do not grant execution authority.
+    pub fn inspect_saved_task(
+        &self,
+        bytes: &[u8],
+    ) -> Result<FrontendSavedTask, FrontendSavedTaskError> {
+        if !self.task_snapshot {
+            return Err(FrontendSavedTaskError::CapabilityNotNegotiated);
+        }
+        let session = TaskSession::restore_checkpoint(bytes)
+            .map_err(|_| FrontendSavedTaskError::InvalidCheckpoint)?;
+        let [task] = session.list_tasks() else {
+            return Err(FrontendSavedTaskError::ExpectedSingleTask);
+        };
+        Ok(FrontendSavedTask {
+            session_id: session.id(),
+            task_id: task.id(),
+            state: task.state(),
         })
     }
 
