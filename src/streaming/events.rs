@@ -2,6 +2,8 @@ use crate::task_lifecycle::{TaskActivityKind, TaskState, TurnState};
 pub use krypper_sandbox::ProcessOutputStream;
 use serde::{Deserialize, Serialize};
 
+pub(crate) const STREAM_ENVELOPE_VERSION: u8 = 1;
+
 /// A stream-local monotonic sequence. It is not a TaskSession history position.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamEnvelope {

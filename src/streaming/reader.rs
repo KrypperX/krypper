@@ -1,0 +1,200 @@
+use super::events::{StreamEnvelope, STREAM_ENVELOPE_VERSION};
+use std::fmt;
+use std::io::{self, BufRead, Read};
+use std::num::NonZeroUsize;
+
+/// Incremental reader of a single, existing Krypper JSONL invocation stream.
+///
+/// The host chooses the source and record budget. Framing and sequence checks
+/// are presentation safeguards, not authentication or task authority. No data
+/// is replayed. EOF is not proof of a successful task or any other outcome.
+pub struct JsonlEventReader<R> {
+    source: R,
+    max_frame_bytes: NonZeroUsize,
+    frame: Vec<u8>,
+    next_sequence: u64,
+    failed: bool,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum JsonlEventReadError {
+    Io(io::Error),
+    FrameTooLarge,
+    IncompleteFrame,
+    InvalidEnvelope,
+    UnsupportedVersion,
+    UnexpectedSequence,
+    StreamTerminated,
+}
+
+impl fmt::Display for JsonlEventReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Io(_) => "could not read the event stream",
+            Self::FrameTooLarge => "event record exceeds its byte budget",
+            Self::IncompleteFrame => "event record has no final newline",
+            Self::InvalidEnvelope => "invalid event record",
+            Self::UnsupportedVersion => "unsupported event envelope version",
+            Self::UnexpectedSequence => "unexpected event envelope sequence",
+            Self::StreamTerminated => "event stream stopped after a read error",
+        })
+    }
+}
+
+impl std::error::Error for JsonlEventReadError {}
+
+impl<R: BufRead> JsonlEventReader<R> {
+    /// The maximum includes the final newline. Expected sequence starts at 1
+    /// for each newly constructed reader, including after a separate resume.
+    pub fn new(source: R, max_frame_bytes: NonZeroUsize) -> Self {
+        Self {
+            source,
+            max_frame_bytes,
+            frame: Vec::new(),
+            next_sequence: 1,
+            failed: false,
+        }
+    }
+
+    /// Read at most one event, or return `None` at EOF between records.
+    ///
+    /// This is blocking like the underlying reader; hosts own timeouts and
+    /// cancellation. After an error the reader will not attempt to skip the
+    /// frame or guess the next event boundary.
+    pub fn next_event(&mut self) -> Result<Option<StreamEnvelope>, JsonlEventReadError> {
+        if self.failed {
+            return Err(JsonlEventReadError::StreamTerminated);
+        }
+        let result = self.read_frame();
+        self.failed = result.is_err();
+        result
+    }
+
+    fn read_frame(&mut self) -> Result<Option<StreamEnvelope>, JsonlEventReadError> {
+        self.frame.clear();
+        let limit = self.max_frame_bytes.get();
+        let probe = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        self.source
+            .by_ref()
+            .take(probe)
+            .read_until(b'\n', &mut self.frame)
+            .map_err(JsonlEventReadError::Io)?;
+        if self.frame.is_empty() {
+            return Ok(None);
+        }
+        if self.frame.len() > limit {
+            return Err(JsonlEventReadError::FrameTooLarge);
+        }
+        if self.frame.last() != Some(&b'\n') {
+            return Err(JsonlEventReadError::IncompleteFrame);
+        }
+        let event: StreamEnvelope = serde_json::from_slice(&self.frame)
+            .map_err(|_| JsonlEventReadError::InvalidEnvelope)?;
+        if event.version != STREAM_ENVELOPE_VERSION {
+            return Err(JsonlEventReadError::UnsupportedVersion);
+        }
+        if event.sequence != self.next_sequence {
+            return Err(JsonlEventReadError::UnexpectedSequence);
+        }
+        self.next_sequence = self
+            .next_sequence
+            .checked_add(1)
+            .ok_or(JsonlEventReadError::UnexpectedSequence)?;
+        Ok(Some(event))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::streaming::{JsonlSink, StreamEmitter, StreamEvent};
+
+    fn sample() -> Vec<u8> {
+        let mut emitter = StreamEmitter::new(JsonlSink::new(Vec::new()));
+        for text in ["first", "second"] {
+            emitter
+                .emit(StreamEvent::TextDelta {
+                    item_id: "item".into(),
+                    text: text.into(),
+                })
+                .unwrap();
+        }
+        emitter.into_inner().into_inner()
+    }
+
+    #[test]
+    fn reads_one_record_at_a_time_with_exact_budget_and_stream_local_sequence() {
+        let bytes = sample();
+        let budget = bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .map(|line| line.len())
+            .max()
+            .unwrap();
+        let mut reader = JsonlEventReader::new(
+            io::BufReader::with_capacity(2, bytes.as_slice()),
+            NonZeroUsize::new(budget).unwrap(),
+        );
+        for (sequence, text) in [(1, "first"), (2, "second")] {
+            let event = reader.next_event().unwrap().unwrap();
+            assert_eq!(event.sequence, sequence);
+            assert_eq!(
+                event.event,
+                StreamEvent::TextDelta {
+                    item_id: "item".into(),
+                    text: text.into()
+                }
+            );
+        }
+        assert!(reader.next_event().unwrap().is_none());
+    }
+
+    #[test]
+    fn refuses_an_oversized_frame_without_drain_or_recovery() {
+        let bytes = sample().repeat(16);
+        let mut reader = JsonlEventReader::new(bytes.as_slice(), NonZeroUsize::new(10).unwrap());
+        assert!(matches!(
+            reader.next_event(),
+            Err(JsonlEventReadError::FrameTooLarge)
+        ));
+        assert_eq!(reader.frame.len(), 11);
+        assert_eq!(reader.source.len(), bytes.len() - 11);
+        assert!(matches!(
+            reader.next_event(),
+            Err(JsonlEventReadError::StreamTerminated)
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_malformed_wrong_version_and_sequence_without_exposing_payload() {
+        let valid = sample();
+        let one = valid.split_inclusive(|byte| *byte == b'\n').next().unwrap();
+        let bad_version = String::from_utf8_lossy(one).replace("\"version\":1", "\"version\":2");
+        let gap = String::from_utf8_lossy(one).replace("\"sequence\":1", "\"sequence\":7");
+        let budget = NonZeroUsize::new(1024).unwrap();
+        assert!(matches!(
+            JsonlEventReader::new(&one[..one.len() - 1], budget).next_event(),
+            Err(JsonlEventReadError::IncompleteFrame)
+        ));
+        let error = JsonlEventReader::new(b"PRIVATE_INPUT\n".as_slice(), budget)
+            .next_event()
+            .unwrap_err();
+        assert!(matches!(error, JsonlEventReadError::InvalidEnvelope));
+        assert!(!error.to_string().contains("PRIVATE_INPUT"));
+        assert!(matches!(
+            JsonlEventReader::new(bad_version.as_bytes(), budget).next_event(),
+            Err(JsonlEventReadError::UnsupportedVersion)
+        ));
+        assert!(matches!(
+            JsonlEventReader::new(gap.as_bytes(), budget).next_event(),
+            Err(JsonlEventReadError::UnexpectedSequence)
+        ));
+        let duplicate = [one, one].concat();
+        let mut reader = JsonlEventReader::new(duplicate.as_slice(), budget);
+        assert_eq!(reader.next_event().unwrap().unwrap().sequence, 1);
+        assert!(matches!(
+            reader.next_event(),
+            Err(JsonlEventReadError::UnexpectedSequence)
+        ));
+    }
+}
