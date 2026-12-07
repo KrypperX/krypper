@@ -42,14 +42,22 @@ existing history contract. The renderer has no execution authority.
 
 ## Saved-task boundary
 
-The standalone TUI fixture still does not save, load or resume tasks. A future
-local adapter can use the shared `FrontendProtocol::inspect_saved_task`
-contract to inspect a checkpoint the host has authorized it to read. It uses
-existing TaskSession validation, including the current-workspace binding, and
-returns only the stored session ID, task ID and recorded state for a single
-task. A recorded running state does not mean a worker is running. The summary
-has no live history cursor, file picker, write access or resume authority.
-Actual continuation must still use the existing host-controlled execution path.
+The interactive fixture still does not save or resume tasks. To copy the
+session ID, task ID and recorded state of a single existing checkpoint, run
+the separate read-only mode from the checkpoint's original workspace on Linux
+or macOS:
+
+```sh
+cargo run --locked --features tui --bin krypper-tui -- --inspect-checkpoint /path/to/checkpoint.json
+```
+
+Do not combine this with `--take-terminal`. The command prints only the saved
+summary and exits without changing the terminal or checkpoint. It opens only
+the explicitly selected file and never starts a provider or replays actions.
+A recorded running state does not mean a worker is running. No checkpoint is
+created on Escape, and an ID alone does not resume a task. Any continuation
+still uses the existing host-controlled execution path. This checkpoint mode
+is unavailable on Windows; the interactive offline fixture is separate.
 
 ## Verification
 
@@ -61,10 +69,10 @@ the repository root, run:
 python scripts/check-tui-dependency-boundary.py
 ```
 
-Run the adapter and in-memory rendering tests everywhere:
+Run the adapter, in-memory rendering, and checkpoint command tests:
 
 ```sh
-cargo test --locked --features tui --bin krypper-tui
+cargo test --locked --features tui --bin krypper-tui --test tui_checkpoint
 ```
 
 To exercise a real pseudo-terminal on Linux or macOS with Python 3.11 or newer:
