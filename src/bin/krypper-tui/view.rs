@@ -392,11 +392,31 @@ mod tests {
         assert!(reply.page_up());
         let paused = draw("short prompt", overflow, &mut reply);
         assert_eq!(paused, fit);
-        let extended = format!("{overflow}\neight");
+        let more = (8..=17)
+            .map(|row| format!("row {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let extended = format!("{overflow}\n{more}");
         assert_eq!(draw("short prompt", &extended, &mut reply), paused);
+
+        // Page Down advances one page without jumping ahead to the tail.
         assert!(reply.page_down());
-        let resumed = draw("short prompt", &extended, &mut reply);
-        assert_eq!(resumed[6], "eight");
+        let next_page = draw("short prompt", &extended, &mut reply);
+        assert_eq!(next_page[0], "seven");
+        assert_eq!(next_page[6], "row 13");
+        assert_eq!(next_page[7], startup[7]);
+        let latest_text = format!("{extended}\nrow 18");
+        assert_eq!(draw("short prompt", &latest_text, &mut reply), next_page);
+
+        // Only reaching the bottom resumes following incoming text.
+        assert!(reply.page_down());
+        assert_eq!(draw("short prompt", &latest_text, &mut reply)[6], "row 18");
+        let resumed = draw(
+            "short prompt",
+            &format!("{latest_text}\nrow 19"),
+            &mut reply,
+        );
+        assert_eq!(resumed[6], "row 19");
         assert_eq!(resumed[7], startup[7]);
     }
 
