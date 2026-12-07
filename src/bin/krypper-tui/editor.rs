@@ -10,6 +10,7 @@ const INPUT_LIMIT: usize = 256;
 pub(super) struct Editor {
     text: String,
     cursor: usize,
+    preferred_col: Option<usize>,
 }
 
 impl Editor {
@@ -23,6 +24,7 @@ impl Editor {
 
     pub(super) fn take(&mut self) -> String {
         self.cursor = 0;
+        self.preferred_col = None;
         std::mem::take(&mut self.text)
     }
 
@@ -50,15 +52,68 @@ impl Editor {
     }
 
     pub(super) fn home(&mut self) -> bool {
-        let offset = self.text[..self.cursor].rfind('\n').map_or(0, |n| n + 1);
-        self.move_to(offset)
+        self.move_to(self.line_start(self.cursor))
     }
 
     pub(super) fn end(&mut self) -> bool {
-        let offset = self.text[self.cursor..]
+        self.move_to(self.line_end(self.cursor))
+    }
+
+    pub(super) fn up(&mut self) -> bool {
+        let start = self.line_start(self.cursor);
+        let Some(previous_end) = start.checked_sub(1) else {
+            return false;
+        };
+        self.move_vertical(start, self.line_start(previous_end), previous_end)
+    }
+
+    pub(super) fn down(&mut self) -> bool {
+        let end = self.line_end(self.cursor);
+        if end == self.text.len() {
+            return false;
+        }
+        let next_start = end + 1;
+        self.move_vertical(
+            self.line_start(self.cursor),
+            next_start,
+            self.line_end(next_start),
+        )
+    }
+
+    fn line_start(&self, offset: usize) -> usize {
+        self.text[..offset].rfind('\n').map_or(0, |n| n + 1)
+    }
+
+    fn line_end(&self, offset: usize) -> usize {
+        self.text[offset..]
             .find('\n')
-            .map_or(self.text.len(), |n| self.cursor + n);
-        self.move_to(offset)
+            .map_or(self.text.len(), |n| offset + n)
+    }
+
+    fn move_vertical(
+        &mut self,
+        current_start: usize,
+        target_start: usize,
+        target_end: usize,
+    ) -> bool {
+        let goal = self
+            .preferred_col
+            .unwrap_or_else(|| line_cell_width(&self.text[current_start..self.cursor]));
+        let mut col = 0;
+        let mut offset = target_start;
+        let line = &self.text[target_start..target_end];
+        for cluster in Span::raw(line).styled_graphemes(Style::default()) {
+            let next_col = col + usize::from(cluster.symbol.cell_width());
+            if next_col > goal {
+                break;
+            }
+            col = next_col;
+            offset += cluster.symbol.len();
+        }
+        // Short lines clamp the caret but do not replace the user's column.
+        self.preferred_col = Some(goal);
+        self.cursor = offset;
+        true
     }
 
     pub(super) fn backspace(&mut self) -> bool {
@@ -93,12 +148,14 @@ impl Editor {
     }
 
     fn move_to(&mut self, offset: usize) -> bool {
+        self.preferred_col = None;
         let moved = self.cursor != offset;
         self.cursor = offset;
         moved
     }
 
     fn snap_forward(&mut self, offset: usize) {
+        self.preferred_col = None;
         // A combining input or deleting a separator can join two graphemes.
         self.cursor = boundaries(&self.text)
             .into_iter()
@@ -126,14 +183,18 @@ fn boundaries(text: &str) -> Vec<usize> {
     result
 }
 
+fn line_cell_width(text: &str) -> usize {
+    Span::raw(text)
+        .styled_graphemes(Style::default())
+        .map(|cluster| usize::from(cluster.symbol.cell_width()))
+        .sum()
+}
+
 pub(super) fn visible_line(line: &str, cursor: usize, width: u16) -> (&str, u16) {
     let mut start = 0;
     let prefix = Span::raw(&line[..cursor]);
     // Match the renderer cell-by-cell, including halfwidth sound marks.
-    let mut col: usize = prefix
-        .styled_graphemes(Style::default())
-        .map(|cluster| usize::from(cluster.symbol.cell_width()))
-        .sum();
+    let mut col = line_cell_width(&line[..cursor]);
     let width = usize::from(width);
     for cluster in prefix.styled_graphemes(Style::default()) {
         if col <= width {
@@ -223,6 +284,45 @@ mod tests {
             visible_line(input.text(), input.cursor(), x_col - 1),
             ("x", 0)
         );
+    }
+
+    #[test]
+    fn vertical_motion_keeps_a_renderer_column_across_short_and_empty_lines() {
+        let mut input = draft("abcdef\n\n界\nｶﾞxabc");
+        assert!(input.home());
+        assert!(input.right());
+        let start_of_last = "abcdef\n\n界\n".len();
+        assert_eq!(input.cursor(), start_of_last + "ｶﾞ".len());
+        let goal = "ｶﾞ".cell_width();
+        assert!(input.up());
+        assert_eq!(input.cursor(), "abcdef\n\n界".len());
+        assert!(input.up());
+        assert_eq!(input.cursor(), "abcdef\n".len());
+        assert!(input.up());
+        assert_eq!(input.cursor(), usize::from(goal));
+        assert!(!input.up());
+        assert!(input.down());
+        assert!(input.down());
+        assert!(input.down());
+        assert_eq!(input.cursor(), start_of_last + "ｶﾞ".len());
+        assert!(!input.down());
+    }
+
+    #[test]
+    fn horizontal_editing_resets_the_goal_and_vertical_never_splits_a_cluster() {
+        let mut input = draft("界e\u{301}\nabcdef");
+        assert!(input.home());
+        assert!(input.right());
+        assert!(input.up());
+        assert_eq!(input.cursor(), 0);
+        assert!(input.right());
+        assert_eq!(input.cursor(), "界".len());
+        assert!(input.down());
+        assert_eq!(input.cursor(), "界e\u{301}\n".len() + 2);
+        assert!(input.up());
+        assert!(input.insert('X'));
+        assert!(input.down());
+        assert_eq!(input.cursor(), "界Xe\u{301}\n".len() + 3);
     }
 
     #[test]
