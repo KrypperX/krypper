@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from queue import Empty, Full, Queue
 import subprocess
+import sys
 from threading import Event, Thread
 from time import monotonic
 
@@ -163,6 +164,26 @@ def exercise(c):
         raise AssertionError("ConPTY child did not exit successfully after Escape")
 
 
+def run_console_child(binary):
+    # A process can be attached to ConPTY while inheriting the CI runner's
+    # redirected standard streams. Open the attached console devices explicitly
+    # for the TUI; keep its production is_terminal() checks intact.
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+    with ExitStack() as devices:
+        console_in = os.open("CONIN$", flags)
+        devices.callback(os.close, console_in)
+        console_out = os.open("CONOUT$", flags)
+        devices.callback(os.close, console_out)
+        return subprocess.run(
+            [str(binary), "--take-terminal"],
+            stdin=console_in,
+            stdout=console_out,
+            stderr=console_out,
+            timeout=55,
+            check=False,
+        ).returncode
+
+
 def attach_process(k, binary, hpc, resources):
     size = C.c_size_t()
     k.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
@@ -178,8 +199,9 @@ def attach_process(k, binary, hpc, resources):
     startup.startup.cb = C.sizeof(startup)
     startup.attrs = C.cast(buf, C.c_void_p)
     proc = ProcessInfo()
-    command = C.create_unicode_buffer(subprocess.list2cmdline([str(binary), "--take-terminal"]))
-    require(k.CreateProcessW(str(binary), command, None, None, False,
+    launcher = [sys.executable, str(Path(__file__).resolve()), "--console-child", str(binary)]
+    command = C.create_unicode_buffer(subprocess.list2cmdline(launcher))
+    require(k.CreateProcessW(sys.executable, command, None, None, False,
                              EXTENDED_STARTUPINFO_PRESENT, None, None,
                              C.byref(startup), C.byref(proc)))
     k.CloseHandle(proc.thread)
@@ -264,10 +286,14 @@ def run(binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--console-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this test requires a native Windows runner")
-    run(args.binary.resolve(strict=True))
+    binary = args.binary.resolve(strict=True)
+    if args.console_child:
+        raise SystemExit(run_console_child(binary))
+    run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
 
 

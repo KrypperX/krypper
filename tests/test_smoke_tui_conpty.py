@@ -1,7 +1,7 @@
 import importlib.util
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 PATH = Path(__file__).resolve().parents[1] / "scripts" / "smoke-tui-conpty.py"
 SPEC = importlib.util.spec_from_file_location("smoke_tui_conpty", PATH)
@@ -46,3 +46,18 @@ class ConptySmokeHarness(TestCase):
                 call.wait(5000),
             ],
         )
+
+    def test_console_child_replaces_inherited_ci_streams_with_console_devices(self):
+        flags = SMOKE.os.O_RDWR | getattr(SMOKE.os, "O_BINARY", 0)
+        with (
+            patch.object(SMOKE.os, "open", side_effect=(7, 8)) as open_device,
+            patch.object(SMOKE.os, "close") as close_device,
+            patch.object(SMOKE.subprocess, "run", return_value=Mock(returncode=41)) as run,
+        ):
+            self.assertEqual(SMOKE.run_console_child(Path("krypper-tui.exe")), 41)
+        self.assertEqual(open_device.call_args_list, [call("CONIN$", flags), call("CONOUT$", flags)])
+        run.assert_called_once_with(
+            ["krypper-tui.exe", "--take-terminal"], stdin=7, stdout=8, stderr=8,
+            timeout=55, check=False,
+        )
+        self.assertEqual(close_device.call_args_list, [call(8), call(7)])
