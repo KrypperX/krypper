@@ -64,17 +64,18 @@ the JSONL output of the usual CLI command. Pass the completed file on a
 read-only descriptor from a terminal you control; the viewer never opens a
 path. Use only a capture file you trust, not a device or pipe. These examples
 create a fresh owner-only directory and file and remove them when the viewer
-exits. Run from the repository root.
+exits normally. Run from the repository root. The commands assume Cargo's
+default local debug output; adjust both binary paths if using a different
+target directory.
 
 ```sh
-cargo build --locked --features tui --bin krypper-tui
-(
+cargo build --locked --features tui --bin krypper --bin krypper-tui && (
   umask 077
   capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
   capture="$capture_dir/events.jsonl"
   trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
 
-  krypper task --no-config --json --task-outcome-events --max-actions 1 \
+  ./target/debug/krypper task --no-config --json --task-outcome-events --max-actions 1 \
     --goal "Example" > "$capture"
   # At the action prompt, enter: complete done
   ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
@@ -82,10 +83,11 @@ cargo build --locked --features tui --bin krypper-tui
 ```
 
 That command records task events and the outcome, not provider text. To
-record text as well, choose an enabled model on the built-in OpenAI or xAI
-Responses endpoint or the built-in Anthropic Messages endpoint, and configure
-its credentials. Set `PROVIDER` and `MODEL` to your choices and use the viewer
-built above:
+record text as well, set `PROVIDER` to `openai` (Responses), `xai` (Responses)
+or `anthropic` (Messages), and set `MODEL` to an enabled model on that provider.
+Export the matching key in your shell: `OPENAI_API_KEY`, `XAI_API_KEY`, or
+`ANTHROPIC_API_KEY`, respectively. This example uses `--no-config`, so it does
+not read credentials saved by setup. Use the binaries built above:
 
 ```sh
 (
@@ -94,7 +96,7 @@ built above:
   capture="$capture_dir/events.jsonl"
   trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
 
-  krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
+  ./target/debug/krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
     --model "${MODEL:?Set MODEL}" --max-actions 1 \
     --goal "Give a brief reply, then complete without using workspace tools." \
     --json --task-outcome-events --stream-text-jsonl > "$capture"
