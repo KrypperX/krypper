@@ -74,6 +74,9 @@ class ConptySmokeHarness(TestCase):
         with (
             patch.object(SMOKE.os, "open", side_effect=(7, 8)) as open_device,
             patch.object(SMOKE.os, "close") as close_device,
+            patch.object(SMOKE, "configure_kernel"),
+            patch.object(SMOKE, "console_handle", return_value=73),
+            patch.object(SMOKE, "input_mode", return_value=7),
             patch.object(SMOKE.subprocess, "run", return_value=Mock(returncode=41)) as run,
         ):
             self.assertEqual(SMOKE.run_console_child(Path("krypper-tui.exe")), 41)
@@ -83,3 +86,17 @@ class ConptySmokeHarness(TestCase):
             timeout=55, check=False,
         )
         self.assertEqual(close_device.call_args_list, [call(8), call(7)])
+
+    def test_compact_console_rejects_changed_echo_flag_and_recovers_fixture_mode(self):
+        kernel = Mock()
+        with (
+            patch.object(SMOKE.os, "open", side_effect=(7, 8)),
+            patch.object(SMOKE.os, "close"),
+            patch.object(SMOKE, "configure_kernel", return_value=kernel),
+            patch.object(SMOKE, "console_handle", return_value=73),
+            patch.object(SMOKE, "input_mode", side_effect=(0x17, 0x13, 0x17)),
+            patch.object(SMOKE.subprocess, "run", return_value=Mock(returncode=0)),
+        ):
+            with self.assertRaisesRegex(AssertionError, "expected 0x13, got 0x17"):
+                SMOKE.run_console_child(Path("krypper-tui.exe"), no_echo=True)
+        self.assertEqual(kernel.SetConsoleMode.call_args_list, [call(73, 0x13), call(73, 0x17)])
