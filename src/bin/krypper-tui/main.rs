@@ -354,7 +354,11 @@ fn view_events(
     shutdown: &Shutdown,
     events: &mut EventView,
 ) -> io::Result<ExitCode> {
-    let mut viewport = view::ReplyViewport::start_at_top();
+    let mut viewport = match events {
+        EventView::Recorded(_) => view::ReplyViewport::start_at_top(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        EventView::Live(_) => view::ReplyViewport::default(),
+    };
     let mut redraw = true;
     loop {
         if let Some(code) = shutdown.exit_code() {

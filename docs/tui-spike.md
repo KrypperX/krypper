@@ -130,7 +130,10 @@ descriptor's flags or starts a producer. Keep terminal input and output
 separate from the pipe; Windows does not provide this mode yet.
 
 The screen shows bounded text and a generic indicator when task activity
-arrives. It does not show raw tool output or act on events. A terminal
+arrives. The live reply follows the latest text. Page Up holds an earlier
+reading position while more text arrives; Page Down at the bottom resumes
+following. A recorded capture still opens at the beginning. The live viewer
+does not show raw tool output or act on events. A terminal
 outcome is shown only if it is received; EOF without one leaves the
 outcome unknown. The viewer handles one invocation, at most 1,024 events
 of 16 KiB each and up to 4 KiB of displayable text. Malformed or oversized

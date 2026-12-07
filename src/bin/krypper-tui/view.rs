@@ -386,6 +386,37 @@ mod tests {
     }
 
     #[test]
+    fn event_viewport_follows_live_tail_without_moving_a_manual_reader() {
+        let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
+        let first = "START\n1\n2\n3\n4\n5\nFIRST TAIL";
+        let extended = format!("{first}\n8\n9\nLATEST TAIL");
+        let mut draw = |text: &str, viewport: &mut ReplyViewport| {
+            terminal
+                .draw(|frame| render_events(frame, "Events", "Activity", text, viewport))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+
+        let mut live = ReplyViewport::default();
+        let mut recorded = ReplyViewport::start_at_top();
+        assert!(draw(first, &mut recorded).contains("START"));
+        assert!(!draw(first, &mut recorded).contains("FIRST TAIL"));
+        assert!(draw(first, &mut live).contains("FIRST TAIL"));
+        assert!(live.page_up());
+        let reading = draw(first, &mut live);
+        assert!(reading.contains("START"));
+        assert_eq!(draw(&extended, &mut live), reading);
+        while live.page_down() {}
+        assert!(draw(&extended, &mut live).contains("LATEST TAIL"));
+    }
+
+    #[test]
     fn resize_clamps_a_reading_row_without_resuming_follow() {
         let mut reply = ReplyViewport::default();
         assert_eq!(reply.measure(10, 3), 7);
