@@ -4,6 +4,8 @@ mod adapter;
 mod editor;
 mod terminal_output;
 mod view;
+#[cfg(windows)]
+mod windows_input;
 
 use adapter::Run;
 use crossterm::cursor::Show;
@@ -173,21 +175,40 @@ fn run_terminal_session<T>(
 struct TerminalGuard {
     active: bool,
     output: terminal_output::TerminalOutput,
+    #[cfg(windows)]
+    input_mode: windows_input::InputMode,
 }
 
 impl TerminalGuard {
     fn enable_raw_mode(output: terminal_output::TerminalOutput) -> io::Result<Self> {
+        #[cfg(windows)]
+        let input_mode = windows_input::InputMode::capture()?;
         terminal::enable_raw_mode()?;
         Ok(Self {
             active: true,
             output,
+            #[cfg(windows)]
+            input_mode,
         })
     }
 
     fn finish(mut self) -> io::Result<()> {
-        let restoration = restore_terminal(&mut self.output);
+        let restoration = self.restore();
         self.active = false;
         restoration
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        let restore_input = || self.input_mode.restore();
+        #[cfg(not(windows))]
+        let restore_input = terminal::disable_raw_mode;
+        restore_steps(
+            &mut self.output,
+            restore_input,
+            |output| execute!(output, LeaveAlternateScreen),
+            |output| execute!(output, Show),
+        )
     }
 }
 
@@ -195,18 +216,9 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         // Partial setup and unwinding still get best-effort restoration.
         if self.active {
-            let _ = restore_terminal(&mut self.output);
+            let _ = self.restore();
         }
     }
-}
-
-fn restore_terminal(output: &mut terminal_output::TerminalOutput) -> io::Result<()> {
-    restore_steps(
-        output,
-        terminal::disable_raw_mode,
-        |output| execute!(output, LeaveAlternateScreen),
-        |output| execute!(output, Show),
-    )
 }
 
 fn restore_steps<W>(

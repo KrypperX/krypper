@@ -18,6 +18,9 @@ CHUNK = 4096
 PSEUDOCONSOLE = 0x00020016
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 WAIT_TIMEOUT = 258
+ENABLE_PROCESSED_INPUT = 0x1
+ENABLE_LINE_INPUT = 0x2
+ENABLE_ECHO_INPUT = 0x4
 
 
 class Coord(C.Structure):
@@ -56,6 +59,8 @@ def configure_kernel():
     signatures = {
         "CreatePipe": (flag, hd, hd, ptr, dword),
         "CloseHandle": (flag, handle),
+        "GetConsoleMode": (flag, handle, pd),
+        "SetConsoleMode": (flag, handle, dword),
         "CreatePseudoConsole": (W.LONG, Coord, handle, handle, dword, hd),
         "ResizePseudoConsole": (W.LONG, handle, Coord),
         "ClosePseudoConsole": (None, handle),
@@ -184,7 +189,19 @@ def exit_with_escape(c):
         raise AssertionError("ConPTY child did not exit successfully after Escape")
 
 
-def run_console_child(binary):
+def console_handle(fd):
+    import msvcrt
+
+    return msvcrt.get_osfhandle(fd)
+
+
+def input_mode(kernel, handle):
+    value = W.DWORD()
+    require(kernel.GetConsoleMode(handle, C.byref(value)))
+    return value.value
+
+
+def run_console_child(binary, *, no_echo=False):
     # A process can be attached to ConPTY while inheriting the CI runner's
     # redirected standard streams. Open the attached console devices explicitly
     # for the TUI; keep its production is_terminal() checks intact.
@@ -194,17 +211,36 @@ def run_console_child(binary):
         devices.callback(os.close, console_in)
         console_out = os.open("CONOUT$", flags)
         devices.callback(os.close, console_out)
-        return subprocess.run(
-            [str(binary), "--take-terminal"],
-            stdin=console_in,
-            stdout=console_out,
-            stderr=console_out,
-            timeout=55,
-            check=False,
-        ).returncode
+        kernel = configure_kernel()
+        handle = console_handle(console_in)
+        original = input_mode(kernel, handle)
+        expected = original
+        if no_echo:
+            expected = (original | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) & ~ENABLE_ECHO_INPUT
+            require(kernel.SetConsoleMode(handle, expected))
+        try:
+            if input_mode(kernel, handle) != expected:
+                raise AssertionError("ConPTY input mode differs from the requested baseline")
+            result = subprocess.run(
+                [str(binary), "--take-terminal"],
+                stdin=console_in,
+                stdout=console_out,
+                stderr=console_out,
+                timeout=55,
+                check=False,
+            )
+            actual = input_mode(kernel, handle)
+            if actual != expected:
+                raise AssertionError(
+                    f"ConPTY input mode changed after exit: expected {expected:#x}, got {actual:#x}"
+                )
+            return result.returncode
+        finally:
+            if no_echo:
+                require(kernel.SetConsoleMode(handle, original))
 
 
-def attach_process(k, binary, hpc, resources):
+def attach_process(k, binary, hpc, resources, *, no_echo):
     size = C.c_size_t()
     k.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
     if not size.value:
@@ -220,6 +256,8 @@ def attach_process(k, binary, hpc, resources):
     startup.attrs = C.cast(buf, C.c_void_p)
     proc = ProcessInfo()
     launcher = [sys.executable, str(Path(__file__).resolve()), "--console-child", str(binary)]
+    if no_echo:
+        launcher.append("--no-echo")
     command = C.create_unicode_buffer(subprocess.list2cmdline(launcher))
     require(k.CreateProcessW(sys.executable, command, None, None, False,
                              EXTENDED_STARTUPINFO_PRESENT, None, None,
@@ -256,7 +294,7 @@ def drain_pipe(k, handle, output, draining):
             output.chunks.put_nowait(OSError("ConPTY output queue overflow at EOF"))
 
 
-def run(binary, exercise_case=exercise, *, cols=80, rows=24):
+def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False):
     kernel = configure_kernel()
     output = Output()
     draining = Event()
@@ -283,7 +321,7 @@ def run(binary, exercise_case=exercise, *, cols=80, rows=24):
             for copy in (con_in, con_out):
                 kernel.CloseHandle(copy)
                 copy.value = None
-            process = attach_process(kernel, binary, hpc, resources)
+            process = attach_process(kernel, binary, hpc, resources, no_echo=no_echo)
             console = Console(kernel, input_write, hpc, process, output)
             exercise_case(console)
         finally:
@@ -307,16 +345,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--console-child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--no-echo", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this test requires a native Windows runner")
     binary = args.binary.resolve(strict=True)
     if args.console_child:
-        raise SystemExit(run_console_child(binary))
+        raise SystemExit(run_console_child(binary, no_echo=args.no_echo))
     run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
-    run(binary, exercise_compact, cols=32, rows=9)
+    run(binary, exercise_compact, cols=32, rows=9, no_echo=True)
     print("Windows ConPTY 32x9: idle, running, succeeded, cancelled and Escape exit verified")
+    print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
 
 
 if __name__ == "__main__":
