@@ -550,7 +550,8 @@ def smoke_live_events(binary, cli):
                 Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
                 producer = subprocess.Popen(
                     [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
-                     "--task-history-events", "--max-actions", "4", "--goal", "live event smoke"],
+                     "--task-history-events", "--max-actions", "4" if detach_early else "6",
+                     "--goal", "live event smoke"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     cwd=directory, env={"HOME": directory, "PATH": os.defpath},
                 )
@@ -571,7 +572,7 @@ def smoke_live_events(binary, cli):
                 )
                 relay.start()
                 try:
-                    screen = StatusRow(32)
+                    screen = StatusRow(32, rows=(2, 3, 4, 5))
                     screen.feed(wait_for(master, b"read-only"))
                     producer.stdin.write(b"read sample.txt\ncontinue\n")
                     producer.stdin.flush()
@@ -587,6 +588,18 @@ def smoke_live_events(binary, cli):
                         if producer.poll() is not None:
                             raise RuntimeError("closing the viewer stopped the host-controlled task")
                         producer.stdin.write(b"read sample.txt\n")
+                    else:
+                        producer.stdin.write(
+                            b"create SYNTHETIC_ONLY.txt SYNTHETIC_ONLY-OLD\n"
+                            b"replace SYNTHETIC_ONLY.txt SYNTHETIC_ONLY-OLD => SYNTHETIC_ONLY-NEW\n"
+                            b"continue\n"
+                        )
+                        producer.stdin.flush()
+                        # The CLI publishes activity history when this turn
+                        # closes, not after each individual workspace action.
+                        screen.wait_for(master, b"[File created]", row=4)
+                        screen.wait_for(master, b"[Text replaced]", row=5)
+                        screen.wait_for(master, b"[File read]", row=3)
                     producer.stdin.write(b"complete finished\n")
                     producer.stdin.close()
                     if producer.wait(timeout=5) != 0:
@@ -596,6 +609,9 @@ def smoke_live_events(binary, cli):
                         raise RuntimeError(f"host did not drain the expected outcome: {result!r}")
                     if not detach_early:
                         screen.wait_for(master, b"Outcome: succeeded")
+                        actual = Path(directory, "SYNTHETIC_ONLY.txt").read_text(encoding="utf-8")
+                        if actual != "SYNTHETIC_ONLY-NEW":
+                            raise RuntimeError("the real CLI did not replace the fixture content")
                         os.write(master, b"\x1b")
                         wait_for(master, b"\x1b[?1049l")
                         if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -614,6 +630,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: real CLI file read appears in the live timeline body")
     print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
     print("Unix PTY: live file change events show fixed labels without their metadata")
+    print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
