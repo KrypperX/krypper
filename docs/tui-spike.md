@@ -136,8 +136,10 @@ The panel does not show paths, arguments, or tool-call IDs.
 The live reply follows the latest text. Page Up holds an earlier
 reading position while more text arrives; Page Down at the bottom resumes
 following. A recorded capture still opens at the beginning. The live viewer
-does not show raw tool output or act on events. A terminal
-outcome is shown only if it is received; EOF without one leaves the
+does not show raw tool output or act on events. A running task transition can
+show `Task running` before any activity, while a terminal transition by itself
+shows `Awaiting task outcome`. The outcome is shown only if it is received; EOF
+without one leaves the
 outcome unknown. The viewer handles one invocation, at most 1,024 events
 of 16 KiB each and up to 4 KiB of displayable text. Malformed or oversized
 frames stop the view without showing raw input. Escape exits the viewer

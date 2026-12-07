@@ -2,9 +2,9 @@
 
 use krypper::streaming::TaskInvocationOutcome;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-use krypper::streaming::{JsonlEventReader, StreamEnvelope, StreamEvent};
+use krypper::streaming::{JsonlEventReader, StreamEnvelope, StreamEvent, TaskLifecycleTransition};
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-use krypper::task_lifecycle::TaskActivityKind;
+use krypper::task_lifecycle::{TaskActivityKind, TaskState};
 use std::io;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::num::NonZeroUsize;
@@ -52,6 +52,8 @@ pub(super) struct EventCapture {
     last_text_item: Option<String>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_activity: Option<EventStatus>,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    reported_task_state: Option<TaskState>,
 }
 
 impl EventCapture {
@@ -163,11 +165,20 @@ impl EventCapture {
                     _ => generic,
                 });
             }
+            StreamEvent::TaskLifecycleChanged {
+                task_id,
+                transition,
+                ..
+            } => {
+                bind_task(&mut self.task, &task_id)?;
+                if let TaskLifecycleTransition::Task { to, .. } = transition {
+                    self.reported_task_state = Some(to);
+                }
+            }
             StreamEvent::TurnStarted { task_id, .. }
             | StreamEvent::TurnCompleted { task_id, .. }
             | StreamEvent::ProcessOutputDelta { task_id, .. }
-            | StreamEvent::ActivityPositionUpdated { task_id, .. }
-            | StreamEvent::TaskLifecycleChanged { task_id, .. } => {
+            | StreamEvent::ActivityPositionUpdated { task_id, .. } => {
                 bind_task(&mut self.task, &task_id)?;
             }
             // No raw tool, process, diagnostic or approval data is shown.
@@ -188,9 +199,18 @@ impl EventCapture {
                 EventStatus::new("Outcome: cancelled", "Cancelled")
             }
             None if ended => EventStatus::new("Stream ended; outcome unknown", "Unknown"),
-            None => self
-                .last_activity
-                .unwrap_or(EventStatus::new("Waiting for task activity", "Waiting")),
+            None => match self.reported_task_state {
+                // A lifecycle state does not tell us how this invocation ended.
+                Some(TaskState::Succeeded | TaskState::Failed | TaskState::Cancelled) => {
+                    EventStatus::new("Awaiting task outcome", "Awaiting")
+                }
+                Some(TaskState::Running) => self
+                    .last_activity
+                    .unwrap_or(EventStatus::new("Task running", "Running")),
+                _ => self
+                    .last_activity
+                    .unwrap_or(EventStatus::new("Waiting for task activity", "Waiting")),
+            },
         }
     }
 
@@ -283,6 +303,27 @@ mod tests {
             turn_id: Uuid::new_v4().to_string(),
             outcome: TaskInvocationOutcome::Succeeded,
         }
+    }
+
+    #[test]
+    fn live_lifecycle_status_does_not_infer_an_outcome() {
+        let task = Uuid::new_v4();
+        let transition = |history_position, from, to| StreamEvent::TaskLifecycleChanged {
+            task_id: task.to_string(),
+            history_position,
+            transition: TaskLifecycleTransition::Task { from, to },
+        };
+        let start = transition(1, TaskState::Pending, TaskState::Running);
+        let finish = transition(2, TaskState::Running, TaskState::Succeeded);
+        let view = EventCapture::decode(&encode([start.clone()])).unwrap();
+        assert_eq!(view.live_status(false).label(32), "Task running");
+        let view = EventCapture::decode(&encode([start, finish])).unwrap();
+        assert_eq!(view.live_status(false).label(32), "Awaiting task outcome");
+        assert_eq!(
+            view.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        assert_eq!(view.recorded_status().label(32), "No outcome recorded");
     }
 
     #[test]

@@ -443,11 +443,26 @@ def smoke_live_events(binary, cli):
             os.close(writer)
 
         fd, writer = os.pipe()
-        os.close(writer)
         try:
             os.set_blocking(fd, False)
             capture = viewer(fd)
-            wait_for(master, b"unknown")
+            screen = StatusRow(32)
+            screen.feed(wait_for(master, b"read-only"))
+            task_id = "00000000-0000-4000-8000-000000000001"
+            for sequence, previous, current, expected in (
+                (1, "pending", "running", b"Task running"),
+                (2, "running", "succeeded", b"Awaiting task outcome"),
+            ):
+                transition = {"type": "task", "from": previous, "to": current}
+                event = dict(
+                    version=1, sequence=sequence, type="task_lifecycle_changed",
+                    task_id=task_id, history_position=sequence, transition=transition,
+                )
+                os.write(writer, (json.dumps(event) + "\n").encode())
+                screen.wait_for(master, expected)
+            os.close(writer)
+            writer = None
+            screen.wait_for(master, b"Stream ended; outcome unknown")
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -455,6 +470,8 @@ def smoke_live_events(binary, cli):
         finally:
             reap(capture)
             os.close(fd)
+            if writer is not None:
+                os.close(writer)
 
         for detach_early in (False, True):
             with tempfile.TemporaryDirectory() as directory:
@@ -521,6 +538,7 @@ def smoke_live_events(binary, cli):
         os.close(master)
     print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
     print("Unix PTY: typed file-read activity displayed without raw file contents")
+    print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
     print("Unix PTY: invalid live event rejected without echo; terminal restored")
 
