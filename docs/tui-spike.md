@@ -56,20 +56,39 @@ events or connect a model. The renderer has no execution authority.
 
 The shared `JsonlEventReader` can read the regular CLI's existing event
 format one record at a time with a caller-supplied byte limit. End of input
-does not imply task success. The CLI integration test verifies that it can receive events from a running
-headless task before the next turn finishes.
+does not imply task success. The CLI integration test verifies that it can
+receive events from a running headless task before the next turn finishes.
 
 To open a **recorded** CLI event stream read-only on Linux or macOS, capture
 the JSONL output of the usual CLI command and then open it in a terminal
 you control:
 
 ```sh
-krypper task --json --task-outcome-events --goal "Example" > events.jsonl
+krypper task --no-config --json --task-outcome-events --max-actions 1 \
+  --goal "Example" > events.jsonl
+# At the action prompt, enter: complete done
 cargo run --locked --features tui --bin krypper-tui -- --take-terminal --view-events events.jsonl
 ```
 
-This viewer is not a live connection. It displays bounded recorded reply
-text and the recorded outcome, or says when no outcome was recorded.
+That command records task events and the outcome, not provider text. To
+record text as well, choose an enabled model on the built-in OpenAI or xAI
+Responses endpoint or the built-in Anthropic Messages endpoint, and configure
+its credentials. Set `PROVIDER` and `MODEL` to your choices:
+
+```sh
+krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
+  --model "${MODEL:?Set MODEL}" --max-actions 1 \
+  --goal "Give a brief reply, then complete without using workspace tools." \
+  --json --task-outcome-events --stream-text-jsonl > events-with-text.jsonl
+cargo run --locked --features tui --bin krypper-tui -- --take-terminal --view-events events-with-text.jsonl
+```
+
+Only emitted provider text is recorded; a model may return an action with
+no text. Keep captures private if they contain sensitive text.
+
+This viewer is not a live connection. It shows bounded recorded text in
+arrival order, breaks between distinct text items, and reports the recorded
+outcome independently, if one exists.
 Page Up / Page Down scroll; Escape returns to the shell. It does not start,
 cancel, approve, replay or resume anything, or show tool/process payloads.
 The capture must be a complete regular file (up to 256 KiB and 1024 events,

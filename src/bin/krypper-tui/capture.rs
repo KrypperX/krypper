@@ -68,6 +68,7 @@ impl EventCapture {
         let budget = NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap_or(NonZeroUsize::MIN);
         let mut reader = JsonlEventReader::new(bytes, budget);
         let mut task = None;
+        let mut last_text_item = None;
         let mut capture = Self {
             text: String::new(),
             outcome: None,
@@ -82,7 +83,17 @@ impl EventCapture {
                 ));
             }
             match envelope.event {
-                StreamEvent::TextDelta { text, .. } => {
+                StreamEvent::TextDelta { item_id, text } => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if last_text_item.as_ref().is_some_and(|id| id != &item_id) {
+                        if capture.text.len() == MAX_TEXT_BYTES {
+                            return Err(invalid("oversized event capture text"));
+                        }
+                        capture.text.push('\n');
+                    }
+                    last_text_item = Some(item_id);
                     for ch in text.chars() {
                         let ch = if ch == '\t' { ' ' } else { ch };
                         if (ch.is_control() && ch != '\n')
@@ -184,6 +195,28 @@ mod tests {
         assert_eq!(capture.outcome_text(), "No outcome recorded");
         let capture = EventCapture::decode(&encode([text, outcome(Uuid::new_v4())])).unwrap();
         assert_eq!(capture.outcome_text(), "Recorded outcome: succeeded");
+    }
+
+    #[test]
+    fn preserves_text_item_boundaries_without_rendering_ids() {
+        let other = |text: &str| StreamEvent::TextDelta {
+            item_id: "other".into(),
+            text: text.into(),
+        };
+        let capture = EventCapture::decode(&encode([
+            delta("fir"),
+            other(""),
+            delta("st"),
+            other("second"),
+            delta("back"),
+        ]))
+        .unwrap();
+        assert_eq!(capture.text(), "first\nsecond\nback");
+        assert!(EventCapture::decode(&encode([
+            delta(&"x".repeat(MAX_TEXT_BYTES - 1)),
+            other("y"),
+        ]))
+        .is_err());
     }
 
     #[test]
