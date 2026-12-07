@@ -197,4 +197,65 @@ mod tests {
             Err(JsonlEventReadError::UnexpectedSequence)
         ));
     }
+    #[test]
+    fn stops_reading_after_an_io_error_consumes_part_of_a_frame() {
+        struct InterruptedSource<'a> {
+            remaining: &'a [u8],
+            before_error: usize,
+            errored: bool,
+            read_after_error: bool,
+        }
+
+        impl Read for InterruptedSource<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let available = self.fill_buf()?;
+                let count = buffer.len().min(available.len());
+                buffer[..count].copy_from_slice(&available[..count]);
+                self.consume(count);
+                Ok(count)
+            }
+        }
+
+        impl BufRead for InterruptedSource<'_> {
+            fn fill_buf(&mut self) -> io::Result<&[u8]> {
+                if self.errored {
+                    self.read_after_error = true;
+                    return Ok(self.remaining);
+                }
+                if self.before_error == 0 {
+                    self.errored = true;
+                    return Err(io::ErrorKind::ConnectionReset.into());
+                }
+                Ok(&self.remaining[..self.before_error.min(self.remaining.len())])
+            }
+
+            fn consume(&mut self, count: usize) {
+                self.remaining = &self.remaining[count..];
+                self.before_error = self.before_error.saturating_sub(count);
+            }
+        }
+
+        let partial = b"{\"version\":";
+        let valid = sample();
+        let bytes = [partial.as_slice(), &valid].concat();
+        let source = InterruptedSource {
+            remaining: &bytes,
+            before_error: partial.len(),
+            errored: false,
+            read_after_error: false,
+        };
+        let mut reader = JsonlEventReader::new(source, NonZeroUsize::new(1024).unwrap());
+        let error = reader.next_event().unwrap_err();
+        assert!(
+            matches!(error, JsonlEventReadError::Io(cause) if cause.kind() == io::ErrorKind::ConnectionReset)
+        );
+        assert_eq!(reader.frame, partial);
+        assert_eq!(reader.source.remaining, valid);
+        assert!(matches!(
+            reader.next_event(),
+            Err(JsonlEventReadError::StreamTerminated)
+        ));
+        assert!(!reader.source.read_after_error);
+        assert_eq!(reader.source.remaining, valid);
+    }
 }
