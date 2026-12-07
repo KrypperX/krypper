@@ -135,11 +135,17 @@ outcome is shown only if it is received; EOF without one leaves the
 outcome unknown. The viewer handles one invocation, at most 1,024 events
 of 16 KiB each and up to 4 KiB of displayable text. Malformed or oversized
 frames stop the view without showing raw input. Escape exits the viewer
-without sending any task cancellation or command to the producer. It closes
-the view's pipe; the producer may observe a disconnected output consumer.
+without sending a task command. If the task should continue after the viewer
+closes, do not give the viewer the producer's only output reader: a broken
+pipe can interrupt CLI output delivery and prevent a subsequent turn. Keep
+the CLI output reader in the host and relay to a separate nonblocking viewer
+pipe. On viewer close or backpressure, detach that relay and keep draining
+the producer until it finishes. The viewer does not supply this relay or
+change the CLI's existing behavior when its output is disconnected.
 
 With both binaries built as above, the native smoke uses a real local CLI
-and proves the view displays activity before that CLI finishes:
+and proves both that the view displays activity before the CLI finishes and
+that the host can keep draining through a successful outcome after the view closes:
 
 ```sh
 python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
