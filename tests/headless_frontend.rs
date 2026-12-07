@@ -1,15 +1,15 @@
 use krypper::frontend::{
     FrontendHistoryError, FrontendInitError, FrontendProtocol, FrontendSavedTaskError,
-    FrontendSnapshotError, FRONTEND_PROTOCOL_VERSION, TASK_HISTORY_CAPABILITY,
-    TASK_SNAPSHOT_CAPABILITY,
+    FrontendSnapshotError, FrontendTerminalOutcomeError, FRONTEND_PROTOCOL_VERSION,
+    TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY, TASK_TERMINAL_OUTCOME_CAPABILITY,
 };
 use krypper::harness::execution::{self, WorkspaceAction, WorkspaceObservation};
 use krypper::streaming::{
     EventSink, StreamEmitter, StreamEnvelope, StreamEvent, TaskHistoryReadError,
-    MAX_HISTORY_PAGE_PER_LOG,
+    TaskInvocationOutcome, MAX_HISTORY_PAGE_PER_LOG,
 };
 use krypper::task_lifecycle::{
-    TaskSession, TaskState, TurnState, MAX_TASK_SESSION_CHECKPOINT_BYTES,
+    TaskSession, TaskState, TurnOutcome, TurnState, MAX_TASK_SESSION_CHECKPOINT_BYTES,
 };
 use std::convert::Infallible;
 
@@ -44,6 +44,69 @@ fn version_and_required_capabilities_are_explicit() {
             .unwrap();
     assert_eq!(protocol.version(), FRONTEND_PROTOCOL_VERSION);
     assert!(protocol.supports_task_history());
+}
+
+#[test]
+fn terminal_outcomes_are_negotiated_and_project_state_without_claiming_saved_pause() {
+    let snapshot_only =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    let terminal = FrontendProtocol::negotiate(
+        FRONTEND_PROTOCOL_VERSION,
+        &[],
+        &[TASK_TERMINAL_OUTCOME_CAPABILITY],
+    )
+    .unwrap();
+
+    for (state, expected) in [
+        (TaskState::Succeeded, TaskInvocationOutcome::Succeeded),
+        (TaskState::Failed, TaskInvocationOutcome::Failed),
+        (TaskState::Cancelled, TaskInvocationOutcome::Cancelled),
+    ] {
+        let mut session = TaskSession::new();
+        let task = session.create_task("PRIVATE_GOAL");
+        let id = task.id();
+        task.transition(TaskState::Running).unwrap();
+        let turn = task.create_turn().unwrap();
+        assert_eq!(
+            terminal
+                .project_terminal_outcome(&session, id, turn)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            terminal.project_terminal_outcome(&session, id, uuid::Uuid::new_v4()),
+            Err(FrontendTerminalOutcomeError::TaskOrTurnNotFound),
+        );
+        assert_eq!(
+            snapshot_only.project_terminal_outcome(&session, id, turn),
+            Err(FrontendTerminalOutcomeError::CapabilityNotNegotiated),
+        );
+        let task = session.get_task_mut(id).unwrap();
+        if state == TaskState::Cancelled {
+            task.cancel().unwrap();
+        } else {
+            task.transition_turn(turn, TurnState::Running).unwrap();
+            task.complete_turn(
+                turn,
+                TurnOutcome::Success {
+                    result: "PRIVATE_TURN_RESULT".into(),
+                },
+            )
+            .unwrap();
+            task.transition(state).unwrap();
+        }
+        assert_eq!(
+            terminal
+                .project_terminal_outcome(&session, id, turn)
+                .unwrap(),
+            Some(StreamEvent::TaskOutcome {
+                task_id: id.to_string(),
+                turn_id: turn.to_string(),
+                outcome: expected
+            }),
+        );
+    }
 }
 
 #[test]
