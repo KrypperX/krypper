@@ -190,6 +190,24 @@ fn line_cell_width(text: &str) -> usize {
         .sum()
 }
 
+/// Keep the insertion point and, when it fits, its next grapheme visible.
+pub(super) fn visible_line_for_caret(line: &str, cursor: usize, width: u16) -> (&str, u16) {
+    // Reserve a real cell for the end caret rather than drawing it over text.
+    // Give the grapheme under a mid-line caret space as well. This keeps the
+    // same window when pressing Left from the end of an exactly full line.
+    let caret_limit = width.saturating_sub(1);
+    let next_width = Span::raw(&line[cursor..])
+        .styled_graphemes(Style::default())
+        .next()
+        .map_or(0, |grapheme| grapheme.symbol.cell_width());
+    let lookahead = if next_width <= caret_limit {
+        next_width
+    } else {
+        0
+    };
+    visible_line(line, cursor, caret_limit - lookahead)
+}
+
 pub(super) fn visible_line(line: &str, cursor: usize, width: u16) -> (&str, u16) {
     let mut start = 0;
     let prefix = Span::raw(&line[..cursor]);

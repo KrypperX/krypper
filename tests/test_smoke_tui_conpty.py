@@ -12,9 +12,9 @@ SPEC.loader.exec_module(SMOKE)
 class ConptySmokeHarness(TestCase):
     def test_markers_can_span_chunks_without_reusing_previous_output(self):
         output = SMOKE.Output()
-        output.chunks.put_nowait(b"noise off")
-        output.chunks.put_nowait(b"line fixture and cancelled")
-        output.expect(b"offline fixture")
+        output.chunks.put_nowait(b"noise pre")
+        output.chunks.put_nowait(b"view and cancelled")
+        output.expect(b"preview")
         output.expect(b"cancelled")
         with self.assertRaisesRegex(AssertionError, r"did not show.*cancelled"):
             output.expect(b"cancelled", timeout=0)
@@ -34,7 +34,7 @@ class ConptySmokeHarness(TestCase):
         self.assertEqual(
             console.mock_calls,
             [
-                call.output.expect(b"offline fixture"),
+                call.output.expect(b"preview"),
                 call.write(b"check windows\x0fsecondline"),
                 call.output.expect(b"lines)"),
                 call.write(b"\r"),
@@ -56,7 +56,7 @@ class ConptySmokeHarness(TestCase):
         self.assertEqual(
             console.mock_calls,
             [
-                call.output.expect(b"idle"),
+                call.output.expect(b"preview"),
                 call.write(b"compact success\r"),
                 call.output.expect(b"running"),
                 call.output.expect(b"succeeded"),

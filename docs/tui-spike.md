@@ -24,16 +24,24 @@ incremental events. The reply pane follows incoming text; Page Up reads
 earlier wrapped lines and Page Down at the bottom resumes following. The pane
 shows only the current fixture reply, not saved or prior session history.
 Ctrl+C cancels the task, and Escape exits. The message
-stays in the view. The status line drops repeated context as the terminal
-narrows so the task state stays visible whenever it fits. On compact
-terminals, key hints prioritize cancellation and exit while running, and
-submission and exit when idle. Key behavior is unchanged. No provider, model,
+stays in the unboxed conversation. A short preview heading appears before
+the first submission; scripted replies are not a product offline mode.
+The composer stays at the bottom with a task-state line immediately above it
+when a task exists. On compact terminals, key hints prioritize cancellation
+and exit while running, and submission and exit when ready. Key behavior is
+unchanged. No provider, model,
 credentials, workspace action, or service is used. The normal `krypper` binary does not enable the TUI feature.
 
-The prototype draws inspiration from Codex TUI's separate
-[composer](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/src/bottom_pane/mod.rs)
-and [conversation viewport](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/src/transcript_view.rs).
-No Codex source or runtime is included. Ratatui and Crossterm are separate
+The Krypper TUI layout is inspired by the OpenAI Codex CLI TUI: an open
+transcript, a composer at the bottom, and live status near the composer.
+Layout references: pinned Codex
+[session header](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__catalog_model_session_header_startup.snap),
+[running-state view](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__single_line_partial_answer_keeps_working_status.snap),
+and [composer](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/src/bottom_pane/chat_composer.rs).
+The references are from the upstream
+[Apache-2.0 project](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/LICENSE).
+This is design attribution; no Codex source, runtime, or branding is included
+in the Krypper TUI. Ratatui and Crossterm are separate
 MIT-licensed dependencies; a distributed TUI must retain applicable
 third-party notices.
 

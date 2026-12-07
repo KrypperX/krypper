@@ -1,10 +1,10 @@
-use crate::editor::visible_line;
+use crate::editor::{visible_line, visible_line_for_caret};
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Text};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 /// A local viewport over a bounded fixture reply, not a history store.
@@ -49,18 +49,20 @@ impl ReplyViewport {
     }
 }
 
-fn status_text(label: &str, width: u16) -> String {
-    // These prefixes and TaskState labels are ASCII. Prioritize the actual
-    // task state when extra context would otherwise push it off the screen.
-    let prefix = [
-        " Krypper  |  offline fixture  |  ",
-        " Krypper | offline | ",
-        " Offline | ",
-    ]
-    .into_iter()
-    .find(|prefix| prefix.len() + label.len() <= usize::from(width))
-    .unwrap_or_default();
-    format!("{prefix}{label}")
+fn status_text(state: Option<TaskState>, lines: usize, width: u16) -> String {
+    let state = state.map_or("", TaskState::as_str);
+    if lines > 1 {
+        let draft = format!("draft ({lines} lines)");
+        let detail = if state.is_empty() {
+            draft
+        } else {
+            format!("{state} | {draft}")
+        };
+        if detail.len() <= usize::from(width) {
+            return detail;
+        }
+    }
+    state.to_owned()
 }
 
 fn key_hints(running: bool, width: u16) -> &'static str {
@@ -100,15 +102,15 @@ pub(super) fn render(
     let extra_rows = (line_count - 1)
         .min(2)
         .min(usize::from(frame.area().height.saturating_sub(12))) as u16;
-    let [status, conversation, composer, keys] = Layout::vertical([
-        Constraint::Length(1),
+    let state = snapshot.map(|view| view.state);
+    let status_height = u16::from(state.is_some() || line_count > 1);
+    let [body, status, input_area, keys] = Layout::vertical([
         Constraint::Min(1),
-        Constraint::Length(3 + extra_rows),
+        Constraint::Length(status_height),
+        Constraint::Length(1 + extra_rows),
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    let state = snapshot.map(|view| view.state);
-    let label = state.map_or("idle", TaskState::as_str);
     let color = match state {
         Some(TaskState::Running) => Color::Yellow,
         Some(TaskState::Succeeded) => Color::Green,
@@ -116,17 +118,20 @@ pub(super) fn render(
         _ => Color::Cyan,
     };
     frame.render_widget(
-        Line::styled(status_text(label, status.width), Style::default().fg(color)),
+        Line::styled(
+            status_text(state, line_count, status.width),
+            Style::default().fg(color),
+        ),
         status,
     );
-    let conversation_block = Block::bordered().title(" Conversation ");
-    let body = conversation_block.inner(conversation);
-    frame.render_widget(conversation_block, conversation);
-    let prompt_text = Text::from(if prompt.is_empty() {
-        "Start a scripted chat from the composer.".to_owned()
+    let prompt_text = if prompt.is_empty() {
+        Text::from(vec![
+            Line::styled("Krypper preview", Style::default().fg(Color::Cyan)),
+            Line::raw("Scripted replies. No model connected."),
+        ])
     } else {
-        format!("You: {prompt}")
-    });
+        Text::from(format!("You: {prompt}"))
+    };
     let wrap = Wrap { trim: false };
     let prompt = Paragraph::new(prompt_text).wrap(wrap);
     reply.measure(0, 0);
@@ -150,14 +155,6 @@ pub(super) fn render(
         }
     }
 
-    let composer_title = if line_count == 1 {
-        " Composer ".to_owned()
-    } else {
-        format!(" Composer ({line_count} lines) ")
-    };
-    let composer_block = Block::bordered().title(composer_title);
-    let input_area = composer_block.inner(composer);
-    frame.render_widget(composer_block, composer);
     // Keep the active draft line and its grapheme-aligned caret in view.
     let mut caret = (frame.area().x, frame.area().y);
     if !input_area.is_empty() {
@@ -171,11 +168,27 @@ pub(super) fn render(
             let area = Rect::new(input_area.x, y, input_area.width, 1);
             let selected = start + row == active;
             let position = if selected { line_cursor } else { line.len() };
-            let (content, col) = visible_line(line, position, area.width);
-            frame.render_widget(Line::raw(content), area);
-            // A cursor after the last visible cell sits on the right border.
+            let indent = if area.width >= 3 { 2 } else { 0 };
+            let text_width = area.width - indent;
+            let (content, col) = if selected {
+                visible_line_for_caret(line, position, text_width)
+            } else {
+                visible_line(line, position, text_width)
+            };
+            let marker = match (indent, row) {
+                (0, _) => "",
+                (_, 0) => "› ",
+                _ => "  ",
+            };
+            frame.render_widget(
+                Line::from(vec![
+                    Span::styled(marker, Style::default().fg(Color::Cyan)),
+                    Span::raw(content),
+                ]),
+                area,
+            );
             if selected {
-                caret = (area.x + col, y);
+                caret = (area.x + indent + col, y);
             }
         }
     }
@@ -256,7 +269,7 @@ mod tests {
         let compact = screen(64, 12, "old draft\nlatest draft", "", "");
         assert!(!compact.contains("old draft"));
         assert!(compact.contains("latest draft"));
-        assert!(compact.contains("Composer (2 lines)"));
+        assert!(compact.contains("draft (2 lines)"));
         let tall = screen(80, 18, "old draft\nlatest draft", "", "");
         assert!(tall.contains("old draft"));
         assert!(tall.contains("latest draft"));
@@ -298,8 +311,8 @@ mod tests {
     fn reply_pages_over_rendered_rows_without_hiding_the_prompt() {
         let mut terminal = Terminal::new(TestBackend::new(24, 9)).unwrap();
         let mut reply = ReplyViewport::default();
-        let first = "start one two three four five six seven eight nine ten eleven";
-        let complete = format!("{first} twelve thirteen fourteen fifteen END-MARK");
+        let first = "start one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one";
+        let complete = format!("{first} twenty-two twenty-three twenty-four END-MARK");
         let mut draw = |text, reply: &mut ReplyViewport| {
             terminal
                 .draw(|frame| render(frame, "", 0, "short prompt", text, None, reply))
@@ -314,7 +327,7 @@ mod tests {
         };
         let live = draw(first, &mut reply);
         assert!(live.contains("You: short prompt"));
-        assert!(live.contains("eleven"), "{live}");
+        assert!(live.contains("twenty-one"), "{live}");
         assert!(!live.contains("Krypper: start"));
         while reply.page_up() {}
         assert!(draw(first, &mut reply).contains("Krypper: start"));
@@ -342,12 +355,7 @@ mod tests {
     fn narrow_status_keeps_the_task_label_visible_as_space_shrinks() {
         let mut run = Run::start().unwrap();
         run.cancel().unwrap();
-        for (width, expected) in [
-            (64, "Krypper  |  offline fixture  |  cancelled"),
-            (32, "Krypper | offline | cancelled"),
-            (20, "Offline | cancelled"),
-            (9, "cancelled"),
-        ] {
+        for width in [64, 32, 20, 9] {
             let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
             let snapshot = run.snapshot().unwrap();
             terminal
@@ -363,11 +371,95 @@ mod tests {
                     );
                 })
                 .unwrap();
-            let row = terminal.backend().buffer().content()[..usize::from(width)]
+            let width = usize::from(width);
+            let row = terminal.backend().buffer().content()[9 * width..10 * width]
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>();
-            assert_eq!(row.trim(), expected, "status row at width {width}");
+            assert_eq!(row.trim(), "cancelled", "status row at width {width}");
+        }
+    }
+
+    #[test]
+    fn open_layout_keeps_preview_at_start_and_moves_status_to_the_composer() {
+        let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
+        let run = Run::start().unwrap();
+        let mut render_rows = |input, prompt, snapshot| {
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        input,
+                        input.len(),
+                        prompt,
+                        "",
+                        snapshot,
+                        &mut ReplyViewport::default(),
+                    );
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(32)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let welcome = render_rows("", "", None);
+        assert_eq!(welcome[0].trim(), "Krypper preview");
+        assert!(welcome[1].contains("Scripted replies"));
+        assert_eq!(welcome[7].trim(), "›");
+
+        let working = render_rows("", "summarize", Some(run.snapshot().unwrap()));
+        assert_eq!(working[0].trim(), "You: summarize");
+        assert_eq!(working[6].trim(), "running");
+        assert_eq!(working[7].trim(), "›");
+        assert_eq!(working[8].trim(), "Ctrl+C: cancel | Esc: exit");
+        assert!(working
+            .iter()
+            .all(|row| !row.contains('─') && !row.contains('│')));
+        assert!(!working.iter().any(|row| row.contains("preview")));
+    }
+
+    #[test]
+    fn full_unboxed_draft_distinguishes_caret_before_and_after_the_final_grapheme() {
+        use ratatui::backend::Backend;
+
+        for final_grapheme in ["Z", "界", "e\u{301}"] {
+            let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
+            let mut draft = crate::editor::Editor::default();
+            for ch in "a".repeat(29).chars().chain(final_grapheme.chars()) {
+                assert!(draft.insert(ch));
+            }
+            let mut draw = |draft: &crate::editor::Editor| {
+                terminal
+                    .draw(|frame| {
+                        render(
+                            frame,
+                            draft.text(),
+                            draft.cursor(),
+                            "",
+                            "",
+                            None,
+                            &mut ReplyViewport::default(),
+                        )
+                    })
+                    .unwrap();
+                let pos = terminal.backend_mut().get_cursor_position().unwrap();
+                let cell = terminal.backend().buffer().cell(pos).unwrap();
+                (pos, cell.symbol().to_owned())
+            };
+            let (end, empty_cell) = draw(&draft);
+            assert_eq!(empty_cell, " ", "caret after {final_grapheme:?}");
+            assert!(draft.left());
+            let (before, cell) = draw(&draft);
+            assert_eq!(cell, final_grapheme);
+            assert_eq!(end.y, before.y);
+            assert!(
+                before.x < end.x,
+                "{final_grapheme:?}: {before:?} vs {end:?}"
+            );
         }
     }
 
@@ -437,9 +529,9 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(screen.contains("offline fixture  |  cancelled"));
+        assert!(screen.contains("cancelled"));
         assert!(screen.contains("This offline example"));
-        assert!(screen.contains("Composer"));
+        assert!(screen.contains("›"));
         assert!(!screen.contains("No model or tool was called."));
     }
 }

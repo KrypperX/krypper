@@ -156,7 +156,7 @@ class Console:
 
 
 def exercise(c):
-    c.output.expect(b"offline fixture")
+    c.output.expect(b"preview")
     c.write(b"check windows\x0fsecondline")
     c.output.expect(b"lines)")
     c.write(b"\r")
@@ -172,7 +172,7 @@ def exercise(c):
 def exercise_compact(c):
     # Start small instead of relying on when Windows delivers a resize event.
     # These markers must come from this console, not the earlier wide session.
-    c.output.expect(b"idle")
+    c.output.expect(b"preview")
     c.write(b"compact success\r")
     c.output.expect(b"running")
     c.output.expect(b"succeeded")
@@ -355,7 +355,7 @@ def main():
     run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
     run(binary, exercise_compact, cols=32, rows=9, no_echo=True)
-    print("Windows ConPTY 32x9: idle, running, succeeded, cancelled and Escape exit verified")
+    print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
 
 
