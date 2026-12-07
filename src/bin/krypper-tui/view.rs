@@ -388,6 +388,44 @@ mod tests {
     }
 
     #[test]
+    fn event_reply_wrap_preserves_representative_unicode_graphemes() {
+        // Assert the renderer's cells, not physical glyph shaping or font coverage.
+        let clusters = ["ก้", "ກ້", "မြ", "界", "日", "👩‍💻"];
+        let message = clusters.concat().repeat(3);
+
+        for width in [7, 12] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_events(
+                        frame,
+                        "Events",
+                        EventStatus::new("Activity", "Activity"),
+                        &message,
+                        &mut ReplyViewport::start_at_top(),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows = buffer.content().chunks_exact(usize::from(width));
+            let painted_rows: Vec<Vec<&str>> = rows
+                .skip(2)
+                .take(9)
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.symbol())
+                        .filter(|symbol| *symbol != " ")
+                        .collect()
+                })
+                .filter(|row: &Vec<&str>| !row.is_empty())
+                .collect();
+            assert!(painted_rows.len() > 1, "must wrap at width {width}");
+            let painted: Vec<&str> = painted_rows.into_iter().flatten().collect();
+            assert_eq!(painted, clusters.repeat(3), "width {width}");
+        }
+    }
+
+    #[test]
     fn event_viewport_follows_live_tail_without_moving_a_manual_reader() {
         let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
         let first = "START\n1\n2\n3\n4\n5\nFIRST TAIL";
