@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Exercise the offline TUI using Windows' native pseudoconsole APIs."""
+
+import argparse
+import ctypes as C
+from ctypes import wintypes as W
+from contextlib import ExitStack
+import os
+from pathlib import Path
+from queue import Empty, Full, Queue
+import subprocess
+import sys
+from threading import Event, Thread
+from time import monotonic
+
+TIMEOUT = 12
+CHUNK = 4096
+PSEUDOCONSOLE = 0x00020016
+EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+WAIT_TIMEOUT = 258
+
+
+class Coord(C.Structure):
+    _fields_ = [("cols", W.SHORT), ("rows", W.SHORT)]
+
+
+class StartupInfo(C.Structure):
+    _fields_ = [
+        ("cb", W.DWORD),
+        ("reserved", W.LPWSTR), ("desktop", W.LPWSTR), ("title", W.LPWSTR),
+        *[(name, W.DWORD) for name in
+          ("x", "y", "xsize", "ysize", "xchars", "ychars", "fill", "flags")],
+        ("show", W.WORD), ("reserved_size", W.WORD), ("reserved2", C.c_void_p),
+        ("stdin", W.HANDLE), ("stdout", W.HANDLE), ("stderr", W.HANDLE),
+    ]
+
+
+class StartupInfoEx(C.Structure):
+    _fields_ = [("startup", StartupInfo), ("attrs", C.c_void_p)]
+
+
+class ProcessInfo(C.Structure):
+    _fields_ = [("process", W.HANDLE), ("thread", W.HANDLE),
+                ("pid", W.DWORD), ("tid", W.DWORD)]
+
+
+def configure_kernel():
+    kernel = C.WinDLL("kernel32", use_last_error=True)
+    handle = W.HANDLE
+    size = C.c_size_t
+    ptr = C.c_void_p
+    dword = W.DWORD
+    flag = W.BOOL
+    hd = C.POINTER(handle)
+    pd = C.POINTER(dword)
+    signatures = {
+        "CreatePipe": (flag, hd, hd, ptr, dword),
+        "CloseHandle": (flag, handle),
+        "CreatePseudoConsole": (W.LONG, Coord, handle, handle, dword, hd),
+        "ResizePseudoConsole": (W.LONG, handle, Coord),
+        "ClosePseudoConsole": (None, handle),
+        "InitializeProcThreadAttributeList": (flag, ptr, dword, dword, C.POINTER(size)),
+        "UpdateProcThreadAttribute": (flag, ptr, dword, size, ptr, size, ptr, ptr),
+        "DeleteProcThreadAttributeList": (None, ptr),
+        "CreateProcessW": (flag, W.LPCWSTR, W.LPWSTR, ptr, ptr, flag, dword,
+                           ptr, W.LPCWSTR, C.POINTER(StartupInfoEx), C.POINTER(ProcessInfo)),
+        "ReadFile": (flag, handle, ptr, dword, pd, ptr),
+        "WriteFile": (flag, handle, ptr, dword, pd, ptr),
+        "WaitForSingleObject": (dword, handle, dword),
+        "GetExitCodeProcess": (flag, handle, pd),
+        "TerminateProcess": (flag, handle, W.UINT),
+    }
+    for name, (result, *args) in signatures.items():
+        fn = getattr(kernel, name)
+        fn.restype = result
+        fn.argtypes = args
+    return kernel
+
+
+def require(value):
+    if not value:
+        raise C.WinError(C.get_last_error())
+
+
+def hresult(value):
+    if value < 0:
+        raise RuntimeError(f"ConPTY API failed: HRESULT 0x{value & 0xffffffff:08x}")
+
+
+class Output:
+    """Consume each marker exactly once, even across a read boundary."""
+
+    def __init__(self):
+        self.chunks = Queue(maxsize=32)
+        self.remaining = b""
+
+    def expect(self, marker, timeout=TIMEOUT):
+        deadline = monotonic() + timeout
+        data = self.remaining
+        while True:
+            index = data.find(marker)
+            if index >= 0:
+                self.remaining = data[index + len(marker):]
+                return
+            try:
+                chunk = self.chunks.get(timeout=max(0, deadline - monotonic()))
+            except Empty:
+                raise AssertionError(f"ConPTY did not show {marker!r}; tail={data[-320:]!r}") from None
+            if chunk is None:
+                raise AssertionError(f"ConPTY closed before showing {marker!r}; tail={data[-320:]!r}")
+            if isinstance(chunk, OSError):
+                raise chunk
+            data = (data[-CHUNK:] + chunk)
+            if monotonic() >= deadline:
+                raise AssertionError(f"Timed out waiting for {marker!r}; tail={data[-320:]!r}")
+
+    def drain(self):
+        while True:
+            try:
+                self.chunks.get_nowait()
+            except Empty:
+                return
+
+
+class Console:
+    def __init__(self, kernel, input_handle, console, process, output):
+        self.kernel = kernel
+        self.input = input_handle
+        self.handle = console
+        self.process = process
+        self.output = output
+
+    def write(self, data):
+        n = W.DWORD()
+        require(self.kernel.WriteFile(self.input, data, len(data), C.byref(n), None))
+        if n.value != len(data):
+            raise AssertionError("incomplete ConPTY input write")
+
+    def resize(self, cols, rows):
+        hresult(self.kernel.ResizePseudoConsole(self.handle, Coord(cols, rows)))
+
+    def wait(self, milliseconds):
+        result = self.kernel.WaitForSingleObject(self.process, milliseconds)
+        if result == WAIT_TIMEOUT:
+            return None
+        if result != 0:
+            raise C.WinError(C.get_last_error())
+        n = W.DWORD()
+        require(self.kernel.GetExitCodeProcess(self.process, C.byref(n)))
+        return n.value
+
+
+def exercise(c):
+    c.output.expect(b"offline fixture")
+    c.write(b"check windows\r")
+    c.output.expect(b"example")
+    c.write(b"\x03")
+    c.output.expect(b"cancelled")
+    c.resize(100, 30)
+    c.write(b"another fixture\r")
+    c.output.expect(b"succeeded")
+    c.write(b"\x1b")
+    if c.wait(5000) != 0:
+        raise AssertionError("ConPTY child did not exit successfully after Escape")
+
+
+def run_console_child(binary):
+    # A process can be attached to ConPTY while inheriting the CI runner's
+    # redirected standard streams. Open the attached console devices explicitly
+    # for the TUI; keep its production is_terminal() checks intact.
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+    with ExitStack() as devices:
+        console_in = os.open("CONIN$", flags)
+        devices.callback(os.close, console_in)
+        console_out = os.open("CONOUT$", flags)
+        devices.callback(os.close, console_out)
+        return subprocess.run(
+            [str(binary), "--take-terminal"],
+            stdin=console_in,
+            stdout=console_out,
+            stderr=console_out,
+            timeout=55,
+            check=False,
+        ).returncode
+
+
+def attach_process(k, binary, hpc, resources):
+    size = C.c_size_t()
+    k.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
+    if not size.value:
+        raise C.WinError(C.get_last_error())
+    buf = C.create_string_buffer(size.value)
+    require(k.InitializeProcThreadAttributeList(buf, 1, 0, C.byref(size)))
+    resources.callback(k.DeleteProcThreadAttributeList, buf)
+    # For PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, lpValue is the HPCON itself.
+    require(k.UpdateProcThreadAttribute(buf, 0, PSEUDOCONSOLE,
+                                       hpc, C.sizeof(hpc), None, None))
+    startup = StartupInfoEx()
+    startup.startup.cb = C.sizeof(startup)
+    startup.attrs = C.cast(buf, C.c_void_p)
+    proc = ProcessInfo()
+    launcher = [sys.executable, str(Path(__file__).resolve()), "--console-child", str(binary)]
+    command = C.create_unicode_buffer(subprocess.list2cmdline(launcher))
+    require(k.CreateProcessW(sys.executable, command, None, None, False,
+                             EXTENDED_STARTUPINFO_PRESENT, None, None,
+                             C.byref(startup), C.byref(proc)))
+    k.CloseHandle(proc.thread)
+    resources.callback(k.CloseHandle, proc.process)
+    return proc.process
+
+
+def drain_pipe(k, handle, output, draining):
+    storage = C.create_string_buffer(CHUNK)
+    n = W.DWORD()
+    while (ok := k.ReadFile(handle, storage, len(storage), C.byref(n), None)):
+        if not n.value:
+            break
+        if not draining.is_set():
+            try:
+                output.chunks.put_nowait(storage.raw[:n.value])
+            except Full:
+                # Preserve the first meaningful error and keep draining the pipe.
+                output.drain()
+                output.chunks.put_nowait(OSError("ConPTY output queue overflow"))
+                draining.set()
+    if not draining.is_set():
+        err = C.get_last_error()
+        if ok or err in (109, 232):  # broken pipe or pipe closing
+            terminal = None
+        else:
+            terminal = C.WinError(err)
+        try:
+            output.chunks.put_nowait(terminal)
+        except Full:
+            output.drain()
+            output.chunks.put_nowait(OSError("ConPTY output queue overflow at EOF"))
+
+
+def run(binary):
+    kernel = configure_kernel()
+    output = Output()
+    draining = Event()
+    with ExitStack() as resources:
+        def pipe():
+            read, write = W.HANDLE(), W.HANDLE()
+            require(kernel.CreatePipe(C.byref(read), C.byref(write), None, 0))
+            for handle in (read, write):
+                def close(h=handle):
+                    if h.value:
+                        kernel.CloseHandle(h)
+                        h.value = None
+                resources.callback(close)
+            return read, write
+
+        con_in, input_write = pipe()
+        output_read, con_out = pipe()
+        hpc = W.HANDLE()
+        hresult(kernel.CreatePseudoConsole(Coord(80, 24), con_in, con_out, 0, C.byref(hpc)))
+        reader = Thread(target=drain_pipe, args=(kernel, output_read, output, draining), daemon=True)
+        reader.start()
+        console = None
+        try:
+            for copy in (con_in, con_out):
+                kernel.CloseHandle(copy)
+                copy.value = None
+            process = attach_process(kernel, binary, hpc, resources)
+            console = Console(kernel, input_write, hpc, process, output)
+            exercise(console)
+        finally:
+            # Keep consuming output through pseudoconsole teardown to avoid a full
+            # output pipe blocking ClosePseudoConsole on older Windows releases.
+            draining.set()
+            output.drain()
+            try:
+                if console is not None and console.wait(0) is None:
+                    require(kernel.TerminateProcess(console.process, 1))
+                    if console.wait(5000) is None:
+                        raise AssertionError("ConPTY child did not terminate after cleanup")
+            finally:
+                kernel.ClosePseudoConsole(hpc)
+                reader.join(timeout=5)
+            if reader.is_alive():
+                raise AssertionError("ConPTY output pipe did not close after teardown")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--console-child", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("this test requires a native Windows runner")
+    binary = args.binary.resolve(strict=True)
+    if args.console_child:
+        raise SystemExit(run_console_child(binary))
+    run(binary)
+    print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
+
+
+if __name__ == "__main__":
+    main()
