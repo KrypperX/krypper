@@ -35,7 +35,9 @@ class ConptySmokeHarness(TestCase):
             console.mock_calls,
             [
                 call.output.expect(b"offline fixture"),
-                call.write(b"check windows\r"),
+                call.write(b"check windows\x0fsecondline"),
+                call.output.expect(b"lines)"),
+                call.write(b"\r"),
                 call.output.expect(b"example"),
                 call.write(b"\x03"),
                 call.output.expect(b"cancelled"),

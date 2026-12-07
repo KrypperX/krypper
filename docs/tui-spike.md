@@ -12,7 +12,10 @@ that owns the same terminal display: the fixture does not detect or preserve
 an enclosing application's alternate screen or hidden cursor. Without the
 flag it exits before editing terminal state.
 
-Type a short message and press Enter. The fixture displays scripted text as
+Type a short message and press Enter. Ctrl+O inserts a line break without
+submitting; Shift+Enter does the same on terminals that send a distinct key
+event. The composer remains append-only and uses the existing 256-byte limit.
+The fixture displays scripted text as
 incremental events; Ctrl+C cancels the task, and Escape exits. The message
 stays in the view. No provider, model, credentials, workspace action, or
 service is used. The normal `krypper` binary does not enable the TUI feature.

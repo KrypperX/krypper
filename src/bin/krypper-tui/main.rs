@@ -6,7 +6,7 @@ mod view;
 
 use adapter::Run;
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::CrosstermBackend;
@@ -235,6 +235,23 @@ fn session_result<T>(run: io::Result<T>, restoration: io::Result<()>) -> io::Res
     }
 }
 
+fn requests_line_break(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Enter, KeyModifiers::SHIFT)
+                | (KeyCode::Char('o' | 'O'), KeyModifiers::CONTROL)
+        )
+}
+
+fn push_input(input: &mut String, ch: char) -> bool {
+    if input.len() + ch.len_utf8() > INPUT_LIMIT {
+        return false;
+    }
+    input.push(ch);
+    true
+}
+
 fn interact(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
@@ -304,6 +321,11 @@ fn interact(
                         next_step = None;
                         redraw = true;
                     }
+                    _ if requests_line_break(key) => {
+                        if next_step.is_none() {
+                            redraw |= push_input(&mut input, '\n');
+                        }
+                    }
                     KeyCode::Enter
                         if key.kind == KeyEventKind::Press
                             && next_step.is_none()
@@ -319,11 +341,9 @@ fn interact(
                             && !key
                                 .modifiers
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                            && !ch.is_control()
-                            && input.len() + ch.len_utf8() <= INPUT_LIMIT =>
+                            && !ch.is_control() =>
                     {
-                        input.push(ch);
-                        redraw = true;
+                        redraw |= push_input(&mut input, ch);
                     }
                     KeyCode::Backspace if next_step.is_none() => {
                         input.pop();
@@ -341,6 +361,45 @@ fn interact(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn line_break_keys_do_not_capture_bare_enter_or_unrelated_modifiers() {
+        assert!(requests_line_break(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::SHIFT
+        )));
+        assert!(requests_line_break(KeyEvent::new(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(requests_line_break(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(!requests_line_break(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::NONE
+        )));
+        assert!(!requests_line_break(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE
+        )));
+        assert!(!requests_line_break(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::ALT
+        )));
+    }
+
+    #[test]
+    fn line_break_consumes_one_byte_and_cannot_bypass_the_input_limit() {
+        let mut input = "界".repeat(85);
+        assert!(!push_input(&mut input, '界'));
+        assert!(push_input(&mut input, '\n'));
+        assert_eq!(input.len(), INPUT_LIMIT);
+        assert!(!push_input(&mut input, '\n'));
+        assert_eq!(input.pop(), Some('\n'));
+        assert!(push_input(&mut input, 'x'));
+    }
 
     #[test]
     fn terminal_restoration_tries_all_steps_and_reports_failure_after_normal_exit() {
