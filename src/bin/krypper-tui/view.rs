@@ -173,7 +173,7 @@ pub(super) fn render(
         ),
         status,
     );
-    let prompt_text = if prompt.is_empty() {
+    let mut conversation = if prompt.is_empty() {
         Text::from(vec![
             Line::styled("Krypper preview", Style::default().fg(Color::Cyan)),
             Line::raw("Scripted replies. No model connected."),
@@ -181,27 +181,17 @@ pub(super) fn render(
     } else {
         Text::from(format!("You: {prompt}"))
     };
-    let wrap = Wrap { trim: false };
-    let prompt = Paragraph::new(prompt_text).wrap(wrap);
-    reply.measure(0, 0);
-    if transcript.is_empty() {
-        frame.render_widget(prompt, body);
-    } else if !body.is_empty() {
-        // Measure the same word-wrapped paragraph we draw, then reserve response space.
-        let prompt_rows = prompt
-            .line_count(body.width)
-            .min(usize::from(body.height / 2)) as u16;
-        let [prompt_area, response_area] =
-            Layout::vertical([Constraint::Length(prompt_rows), Constraint::Min(1)]).areas(body);
-        frame.render_widget(prompt, prompt_area);
-        if !response_area.is_empty() {
-            let paragraph = Paragraph::new(format!("Krypper: {transcript}")).wrap(wrap);
-            let offset = reply.measure(
-                paragraph.line_count(response_area.width),
-                response_area.height,
-            );
-            frame.render_widget(paragraph.scroll((offset, 0)), response_area);
-        }
+    if !transcript.is_empty() {
+        conversation
+            .lines
+            .extend(Text::from(format!("Krypper: {transcript}")).lines);
+    }
+    if body.is_empty() {
+        reply.measure(0, 0);
+    } else {
+        let paragraph = Paragraph::new(conversation).wrap(Wrap { trim: false });
+        let offset = reply.measure(paragraph.line_count(body.width), body.height);
+        frame.render_widget(paragraph.scroll((offset, 0)), body);
     }
 
     // Keep the active draft line and its grapheme-aligned caret in view.
@@ -282,14 +272,14 @@ mod tests {
 
     #[test]
     fn compact_conversation_keeps_the_response_visible_after_a_long_prompt() {
-        let prompt = "wide ".repeat(50);
+        let prompt = "wide ".repeat(120);
         let screen = screen(64, 12, "", &prompt, "This offline example");
-        assert!(screen.contains("You: wide"));
+        assert!(!screen.contains("You: wide"));
         assert!(screen.contains("Krypper: This offline example"));
     }
 
     #[test]
-    fn prompt_height_counts_word_wrapped_rows_before_capping() {
+    fn short_conversation_preserves_word_wrapped_prompt_rows() {
         let first = "a".repeat(32);
         let second = "b".repeat(32);
         let third = "c".repeat(32);
@@ -357,34 +347,57 @@ mod tests {
     }
 
     #[test]
-    fn reply_pages_over_rendered_rows_without_hiding_the_prompt() {
-        let mut terminal = Terminal::new(TestBackend::new(24, 9)).unwrap();
+    fn transcript_fills_from_the_top_then_scrolls_above_the_fixed_composer() {
+        let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
         let mut reply = ReplyViewport::default();
-        let first = "start one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one";
-        let complete = format!("{first} twenty-two twenty-three twenty-four END-MARK");
-        let mut draw = |text, reply: &mut ReplyViewport| {
+        let draft = "keep typing";
+        let mut draw = |prompt, text, reply: &mut ReplyViewport| {
             terminal
-                .draw(|frame| render(frame, "", 0, "short prompt", text, None, reply))
+                .draw(|frame| render(frame, draft, draft.len(), prompt, text, None, reply))
                 .unwrap();
             terminal
                 .backend()
                 .buffer()
                 .content()
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect::<String>()
+                .chunks_exact(32)
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
         };
-        let live = draw(first, &mut reply);
-        assert!(live.contains("You: short prompt"));
-        assert!(live.contains("twenty-one"), "{live}");
-        assert!(!live.contains("Krypper: start"));
-        while reply.page_up() {}
-        assert!(draw(first, &mut reply).contains("Krypper: start"));
-        let paused = draw(complete.as_str(), &mut reply);
-        assert!(paused.contains("Krypper: start"));
-        assert!(!paused.contains("END-MARK"));
-        while reply.page_down() {}
-        assert!(draw(complete.as_str(), &mut reply).contains("END-MARK"));
+        let startup = draw("", "", &mut reply);
+        assert_eq!(startup[0], "Krypper preview");
+        assert!(startup[6].is_empty());
+        assert!(startup[7].contains(draft));
+
+        let fit = draw(
+            "short prompt",
+            "one\ntwo\nthree\nfour\nfive\nsix",
+            &mut reply,
+        );
+        assert_eq!(fit[0], "You: short prompt");
+        assert_eq!(fit[1], "Krypper: one");
+        assert_eq!(fit[6], "six");
+        assert_eq!(fit[7], startup[7]);
+
+        let overflow = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
+        let latest = draw("short prompt", overflow, &mut reply);
+        assert_eq!(latest[0], "Krypper: one");
+        assert_eq!(latest[6], "seven");
+        assert_eq!(latest[7], startup[7]);
+        assert!(reply.page_up());
+        let paused = draw("short prompt", overflow, &mut reply);
+        assert_eq!(paused, fit);
+        let extended = format!("{overflow}\neight");
+        assert_eq!(draw("short prompt", &extended, &mut reply), paused);
+        assert!(reply.page_down());
+        let resumed = draw("short prompt", &extended, &mut reply);
+        assert_eq!(resumed[6], "eight");
+        assert_eq!(resumed[7], startup[7]);
     }
 
     #[test]
