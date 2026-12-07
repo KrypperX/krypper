@@ -389,6 +389,8 @@ mod tests {
 
     #[test]
     fn event_reply_wrap_preserves_representative_unicode_graphemes() {
+        use ratatui::buffer::CellWidth;
+
         // Assert the renderer's cells, not physical glyph shaping or font coverage.
         let clusters = ["ก้", "ກ້", "မြ", "界", "日", "👩‍💻"];
         let message = clusters.concat().repeat(3);
@@ -408,19 +410,25 @@ mod tests {
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let rows = buffer.content().chunks_exact(usize::from(width));
-            let painted_rows: Vec<Vec<&str>> = rows
-                .skip(2)
-                .take(9)
-                .map(|row| {
-                    row.iter()
-                        .map(|cell| cell.symbol())
-                        .filter(|symbol| *symbol != " ")
-                        .collect()
-                })
-                .filter(|row: &Vec<&str>| !row.is_empty())
-                .collect();
-            assert!(painted_rows.len() > 1, "must wrap at width {width}");
-            let painted: Vec<&str> = painted_rows.into_iter().flatten().collect();
+            let mut painted = Vec::new();
+            let mut occupied_rows = 0;
+            for row in rows.skip(2).take(9) {
+                let mut next_col = 0;
+                for (col, cell) in row.iter().enumerate() {
+                    let symbol = cell.symbol();
+                    if symbol == " " {
+                        continue;
+                    }
+                    // Each symbol must immediately follow the preceding symbol's
+                    // full display width. Only continuation and trailing cells
+                    // may be blank in this space-free fixture.
+                    assert_eq!(col, next_col, "unexpected blank cell at width {width}");
+                    next_col += usize::from(symbol.cell_width());
+                    painted.push(symbol);
+                }
+                occupied_rows += usize::from(next_col > 0);
+            }
+            assert!(occupied_rows > 1, "must wrap at width {width}");
             assert_eq!(painted, clusters.repeat(3), "width {width}");
         }
     }
