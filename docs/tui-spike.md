@@ -54,6 +54,12 @@ A terminal event is separate from reply text; subsequent text and duplicate
 outcomes for that run are rejected. This preview does not send saved-pause
 events or connect a model. The renderer has no execution authority.
 
+The shared `JsonlEventReader` can read the regular CLI's existing event
+format one record at a time with a caller-supplied byte limit. End of input
+does not imply task success. This reader is not yet wired to the interactive
+preview; the CLI integration test verifies it can receive events from a
+running headless task before the next turn finishes.
+
 ## Saved-task boundary
 
 The interactive fixture still does not save or resume tasks. To copy the

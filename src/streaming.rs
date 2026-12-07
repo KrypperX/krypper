@@ -8,6 +8,7 @@ mod emitter;
 mod events;
 mod projection;
 mod provider;
+mod reader;
 mod replay;
 mod sink;
 
@@ -21,6 +22,7 @@ pub use emitter::{
     EmitError, EventSink, ProcessOutputEventObserver, StreamEmitter,
     MAX_PROCESS_OUTPUT_CORRELATION_ID_BYTES,
 };
+pub(crate) use events::STREAM_ENVELOPE_VERSION;
 pub use events::{
     ItemKind, ProcessOutputStream, StreamEnvelope, StreamEvent, TaskInvocationOutcome,
     TaskLifecycleTransition,
@@ -33,6 +35,7 @@ pub use projection::{
 };
 pub(crate) use projection::{project_task_activity_event, project_task_lifecycle_event};
 pub use provider::emit_provider_text_delta;
+pub use reader::{JsonlEventReadError, JsonlEventReader};
 pub(crate) use replay::{history_cursor_at_validated_positions, read_checkpoint_history_page};
 pub use replay::{
     prepare_live_task_history_page, read_task_history_page, LiveTaskHistoryDeliveryError,

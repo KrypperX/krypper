@@ -235,3 +235,107 @@ fn task_event_failure_does_not_panic_when_stderr_is_disconnected() {
         "first action"
     );
 }
+
+#[test]
+fn frontend_reader_observes_real_cli_events_before_the_next_turn_completes() {
+    use krypper::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
+    use std::io::BufReader;
+    use std::num::NonZeroUsize;
+    use std::sync::mpsc::sync_channel;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    struct Reap(Child);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let workspace = TempDir::new();
+    fs::write(workspace.path().join("sample.txt"), "SYNTHETIC_ONLY").unwrap();
+    let mut child = Reap(
+        command(
+            workspace.path(),
+            &[
+                "task",
+                "--no-config",
+                "--json",
+                "--task-outcome-events",
+                "--task-history-events",
+                "--goal",
+                "event stream fixture",
+                "--max-actions",
+                "3",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap(),
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    let (send, receive) = sync_channel(1);
+    let reader_thread = thread::spawn(move || {
+        let mut reader =
+            JsonlEventReader::new(BufReader::new(stdout), NonZeroUsize::new(4096).unwrap());
+        loop {
+            let result = reader.next_event();
+            let finished = !matches!(&result, Ok(Some(_)));
+            if send.send(result).is_err() || finished {
+                break;
+            }
+        }
+    });
+    let next = || {
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    };
+    let mut stdin = child.0.stdin.take().unwrap();
+    stdin.write_all(b"read sample.txt\ncontinue\n").unwrap();
+    let task_id = (0..16)
+        .find_map(|_| match next().expect("incremental record").event {
+            StreamEvent::TaskActivityRecorded { task_id, .. } => Some(task_id),
+            StreamEvent::TaskOutcome { .. } => panic!("producer completed before the second turn"),
+            _ => None,
+        })
+        .expect("first-turn activity event");
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "producer still awaiting the caller"
+    );
+    stdin.write_all(b"complete finished\n").unwrap();
+    drop(stdin);
+
+    let mut terminal = None;
+    while let Some(record) = next() {
+        assert!(
+            terminal.is_none(),
+            "terminal outcome must be the final event"
+        );
+        if let StreamEvent::TaskOutcome {
+            task_id: ended,
+            outcome,
+            ..
+        } = record.event
+        {
+            assert_eq!(ended, task_id);
+            terminal = Some(outcome);
+        }
+    }
+    assert_eq!(terminal, Some(TaskInvocationOutcome::Succeeded));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "producer did not exit after closing its event stream"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(child.0.wait().unwrap().success());
+    reader_thread.join().unwrap();
+}

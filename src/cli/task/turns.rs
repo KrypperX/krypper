@@ -571,7 +571,7 @@ fn write_stream_event(
         .checked_add(1)
         .ok_or_else(|| io::Error::other("stream event sequence exhausted"))?;
     JsonlSink::new(writers.events()).send(&StreamEnvelope {
-        version: 1,
+        version: crate::streaming::STREAM_ENVELOPE_VERSION,
         sequence: *sequence,
         event,
     })?;

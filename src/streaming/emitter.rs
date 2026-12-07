@@ -1,4 +1,4 @@
-use super::events::{StreamEnvelope, StreamEvent};
+use super::events::{StreamEnvelope, StreamEvent, STREAM_ENVELOPE_VERSION};
 use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 use std::ops::ControlFlow;
 use uuid::Uuid;
@@ -60,7 +60,7 @@ impl<S: EventSink> StreamEmitter<S> {
         let sequence = self.next_sequence;
         self.sink
             .send(&StreamEnvelope {
-                version: 1,
+                version: STREAM_ENVELOPE_VERSION,
                 sequence,
                 event,
             })
