@@ -18,7 +18,10 @@ event. Left/Right move by visible character clusters, Home/End move within
 the current draft line, and Backspace/Delete remove adjacent clusters. The
 composer retains the existing 256-byte limit.
 The fixture displays scripted text as
-incremental events; Ctrl+C cancels the task, and Escape exits. The message
+incremental events. The reply pane follows incoming text; Page Up reads
+earlier wrapped lines and Page Down at the bottom resumes following. The pane
+shows only the current fixture reply, not saved or prior session history.
+Ctrl+C cancels the task, and Escape exits. The message
 stays in the view. No provider, model, credentials, workspace action, or
 service is used. The normal `krypper` binary does not enable the TUI feature.
 

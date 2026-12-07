@@ -7,6 +7,48 @@ use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 use ratatui::Frame;
 
+/// A local viewport over a bounded fixture reply, not a history store.
+#[derive(Default)]
+pub(super) struct ReplyViewport {
+    reading_row: Option<u16>,
+    last_top: u16,
+    height: u16,
+}
+
+impl ReplyViewport {
+    fn measure(&mut self, wrapped_rows: usize, height: u16) -> u16 {
+        self.height = height;
+        // The fixture adapter caps text at 1024 bytes. Saturate defensively to
+        // the offset range of Paragraph, and never subtract in the u16 domain.
+        self.last_top =
+            u16::try_from(wrapped_rows.saturating_sub(usize::from(height))).unwrap_or(u16::MAX);
+        self.top()
+    }
+
+    fn top(&self) -> u16 {
+        self.reading_row
+            .map_or(self.last_top, |row| row.min(self.last_top))
+    }
+
+    pub(super) fn page_up(&mut self) -> bool {
+        let top = self.top();
+        if self.height == 0 || top == 0 {
+            return false;
+        }
+        self.reading_row = Some(top.saturating_sub(self.height));
+        true
+    }
+
+    pub(super) fn page_down(&mut self) -> bool {
+        if self.height == 0 || self.reading_row.is_none() {
+            return false;
+        }
+        let next = self.top().saturating_add(self.height);
+        self.reading_row = (next < self.last_top).then_some(next);
+        true
+    }
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     input: &str,
@@ -14,6 +56,7 @@ pub(super) fn render(
     prompt: &str,
     transcript: &str,
     snapshot: Option<FrontendTaskSnapshot>,
+    reply: &mut ReplyViewport,
 ) {
     let line_count = input.split('\n').count();
     let extra_rows = (line_count - 1)
@@ -51,6 +94,7 @@ pub(super) fn render(
     });
     let wrap = Wrap { trim: false };
     let prompt = Paragraph::new(prompt_text).wrap(wrap);
+    reply.measure(0, 0);
     if transcript.is_empty() {
         frame.render_widget(prompt, body);
     } else if !body.is_empty() {
@@ -61,10 +105,14 @@ pub(super) fn render(
         let [prompt_area, response_area] =
             Layout::vertical([Constraint::Length(prompt_rows), Constraint::Min(1)]).areas(body);
         frame.render_widget(prompt, prompt_area);
-        frame.render_widget(
-            Paragraph::new(format!("Krypper: {transcript}")).wrap(wrap),
-            response_area,
-        );
+        if !response_area.is_empty() {
+            let paragraph = Paragraph::new(format!("Krypper: {transcript}")).wrap(wrap);
+            let offset = reply.measure(
+                paragraph.line_count(response_area.width),
+                response_area.height,
+            );
+            frame.render_widget(paragraph.scroll((offset, 0)), response_area);
+        }
     }
 
     let composer_title = if line_count == 1 {
@@ -99,7 +147,7 @@ pub(super) fn render(
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
     frame.render_widget(
-        Line::from(" Enter: run | Ctrl+O: newline | Ctrl+C: cancel | Esc: exit"),
+        Line::from(" Enter: run | Ctrl+O: newline | Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply"),
         keys,
     );
 }
@@ -114,7 +162,17 @@ mod tests {
     fn screen(width: u16, height: u16, input: &str, prompt: &str, transcript: &str) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| render(frame, input, input.len(), prompt, transcript, None))
+            .draw(|frame| {
+                render(
+                    frame,
+                    input,
+                    input.len(),
+                    prompt,
+                    transcript,
+                    None,
+                    &mut ReplyViewport::default(),
+                )
+            })
             .unwrap();
         terminal
             .backend()
@@ -174,7 +232,7 @@ mod tests {
         let draft = "earlier draft\nlatest draft";
         let mut terminal = Terminal::new(TestBackend::new(64, 12)).unwrap();
         terminal
-            .draw(|frame| render(frame, draft, 0, "", "", None))
+            .draw(|frame| render(frame, draft, 0, "", "", None, &mut ReplyViewport::default()))
             .unwrap();
         let text = terminal
             .backend()
@@ -202,6 +260,50 @@ mod tests {
     }
 
     #[test]
+    fn reply_pages_over_rendered_rows_without_hiding_the_prompt() {
+        let mut terminal = Terminal::new(TestBackend::new(24, 9)).unwrap();
+        let mut reply = ReplyViewport::default();
+        let first = "start one two three four five six seven eight nine ten eleven";
+        let complete = format!("{first} twelve thirteen fourteen fifteen END-MARK");
+        let mut draw = |text, reply: &mut ReplyViewport| {
+            terminal
+                .draw(|frame| render(frame, "", 0, "short prompt", text, None, reply))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let live = draw(first, &mut reply);
+        assert!(live.contains("You: short prompt"));
+        assert!(live.contains("eleven"), "{live}");
+        assert!(!live.contains("Krypper: start"));
+        while reply.page_up() {}
+        assert!(draw(first, &mut reply).contains("Krypper: start"));
+        let paused = draw(complete.as_str(), &mut reply);
+        assert!(paused.contains("Krypper: start"));
+        assert!(!paused.contains("END-MARK"));
+        while reply.page_down() {}
+        assert!(draw(complete.as_str(), &mut reply).contains("END-MARK"));
+    }
+
+    #[test]
+    fn resize_clamps_a_reading_row_without_resuming_follow() {
+        let mut reply = ReplyViewport::default();
+        assert_eq!(reply.measure(10, 3), 7);
+        assert!(reply.page_up());
+        assert_eq!(reply.top(), 4);
+        assert_eq!(reply.measure(10, 9), 1);
+        assert_eq!(reply.measure(15, 3), 4);
+        assert_eq!(reply.measure(0, 0), 0);
+        assert!(!reply.page_down());
+        assert_eq!(reply.measure(15, 3), 4);
+    }
+
+    #[test]
     fn rendered_status_and_partial_transcript_follow_the_adapter() {
         let mut terminal = Terminal::new(TestBackend::new(64, 12)).unwrap();
         let mut run = Run::start().unwrap();
@@ -210,7 +312,17 @@ mod tests {
         let snapshot = run.snapshot().unwrap();
         let transcript = run.text();
         terminal
-            .draw(|frame| render(frame, "", 0, "Unicode: สวัสดี", &transcript, Some(snapshot)))
+            .draw(|frame| {
+                render(
+                    frame,
+                    "",
+                    0,
+                    "Unicode: สวัสดี",
+                    &transcript,
+                    Some(snapshot),
+                    &mut ReplyViewport::default(),
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         let screen = buffer
