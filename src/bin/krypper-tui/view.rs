@@ -1,4 +1,4 @@
-use crate::editor::visible_line;
+use crate::editor::{visible_line, visible_line_for_caret};
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -169,7 +169,12 @@ pub(super) fn render(
             let selected = start + row == active;
             let position = if selected { line_cursor } else { line.len() };
             let indent = if area.width >= 3 { 2 } else { 0 };
-            let (content, col) = visible_line(line, position, area.width - indent);
+            let text_width = area.width - indent;
+            let (content, col) = if selected {
+                visible_line_for_caret(line, position, text_width)
+            } else {
+                visible_line(line, position, text_width)
+            };
             let marker = match (indent, row) {
                 (0, _) => "",
                 (_, 0) => "› ",
@@ -183,9 +188,7 @@ pub(super) fn render(
                 area,
             );
             if selected {
-                // The old framed composer could use its right border as a caret
-                // cell. The unboxed layout keeps the caret on-screen instead.
-                caret = ((area.x + indent + col).min(area.right() - 1), y);
+                caret = (area.x + indent + col, y);
             }
         }
     }
@@ -417,6 +420,47 @@ mod tests {
             .iter()
             .all(|row| !row.contains('─') && !row.contains('│')));
         assert!(!working.iter().any(|row| row.contains("preview")));
+    }
+
+    #[test]
+    fn full_unboxed_draft_distinguishes_caret_before_and_after_the_final_grapheme() {
+        use ratatui::backend::Backend;
+
+        for final_grapheme in ["Z", "界", "e\u{301}"] {
+            let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
+            let mut draft = crate::editor::Editor::default();
+            for ch in "a".repeat(29).chars().chain(final_grapheme.chars()) {
+                assert!(draft.insert(ch));
+            }
+            let mut draw = |draft: &crate::editor::Editor| {
+                terminal
+                    .draw(|frame| {
+                        render(
+                            frame,
+                            draft.text(),
+                            draft.cursor(),
+                            "",
+                            "",
+                            None,
+                            &mut ReplyViewport::default(),
+                        )
+                    })
+                    .unwrap();
+                let pos = terminal.backend_mut().get_cursor_position().unwrap();
+                let cell = terminal.backend().buffer().cell(pos).unwrap();
+                (pos, cell.symbol().to_owned())
+            };
+            let (end, empty_cell) = draw(&draft);
+            assert_eq!(empty_cell, " ", "caret after {final_grapheme:?}");
+            assert!(draft.left());
+            let (before, cell) = draw(&draft);
+            assert_eq!(cell, final_grapheme);
+            assert_eq!(end.y, before.y);
+            assert!(
+                before.x < end.x,
+                "{final_grapheme:?}: {before:?} vs {end:?}"
+            );
+        }
     }
 
     #[test]
