@@ -62,31 +62,50 @@ receive events from a running headless task before the next turn finishes.
 To open a **recorded** CLI event stream read-only on Linux or macOS, capture
 the JSONL output of the usual CLI command. Pass the completed file on a
 read-only descriptor from a terminal you control; the viewer never opens a
-path. Use only a capture file you trust, not a device or pipe:
+path. Use only a capture file you trust, not a device or pipe. These examples
+create a fresh owner-only directory and file and remove them when the viewer
+exits. Run from the repository root.
 
 ```sh
-krypper task --no-config --json --task-outcome-events --max-actions 1 \
-  --goal "Example" > events.jsonl
-# At the action prompt, enter: complete done
 cargo build --locked --features tui --bin krypper-tui
-./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<events.jsonl
+(
+  umask 077
+  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
+  capture="$capture_dir/events.jsonl"
+  trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
+
+  krypper task --no-config --json --task-outcome-events --max-actions 1 \
+    --goal "Example" > "$capture"
+  # At the action prompt, enter: complete done
+  ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
+)
 ```
 
 That command records task events and the outcome, not provider text. To
 record text as well, choose an enabled model on the built-in OpenAI or xAI
 Responses endpoint or the built-in Anthropic Messages endpoint, and configure
-its credentials. Set `PROVIDER` and `MODEL` to your choices:
+its credentials. Set `PROVIDER` and `MODEL` to your choices and use the viewer
+built above:
 
 ```sh
-krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
-  --model "${MODEL:?Set MODEL}" --max-actions 1 \
-  --goal "Give a brief reply, then complete without using workspace tools." \
-  --json --task-outcome-events --stream-text-jsonl > events-with-text.jsonl
-./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<events-with-text.jsonl
+(
+  umask 077
+  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
+  capture="$capture_dir/events.jsonl"
+  trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
+
+  krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
+    --model "${MODEL:?Set MODEL}" --max-actions 1 \
+    --goal "Give a brief reply, then complete without using workspace tools." \
+    --json --task-outcome-events --stream-text-jsonl > "$capture"
+  ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
+)
 ```
 
 Only emitted provider text is recorded; a model may return an action with
-no text. Keep captures private if they contain sensitive text.
+no text. If you need to keep a capture after the viewer exits, use a private
+directory and a new owner-only file from the start, not a pre-existing file
+that might already be readable by others.
 
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
