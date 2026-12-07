@@ -250,6 +250,7 @@ fn interact(
     shutdown: &Shutdown,
 ) -> io::Result<ExitCode> {
     let mut input = Editor::default();
+    let mut reply = view::ReplyViewport::default();
     let mut prompt = String::new();
     let mut run: Option<Run> = None;
     let mut next_step = None;
@@ -281,6 +282,7 @@ fn interact(
                     &prompt,
                     transcript.as_deref().unwrap_or(""),
                     snapshot,
+                    &mut reply,
                 )
             })?;
             redraw = false;
@@ -315,6 +317,8 @@ fn interact(
                         next_step = None;
                         redraw = true;
                     }
+                    KeyCode::PageUp if key.modifiers.is_empty() => redraw |= reply.page_up(),
+                    KeyCode::PageDown if key.modifiers.is_empty() => redraw |= reply.page_down(),
                     _ if requests_line_break(key) => {
                         if next_step.is_none() {
                             redraw |= input.insert('\n');
@@ -326,6 +330,7 @@ fn interact(
                             && !input.text().trim().is_empty() =>
                     {
                         prompt = input.take();
+                        reply = view::ReplyViewport::default();
                         run = Some(Run::start()?);
                         next_step = Some(Instant::now() + STEP);
                         redraw = true;
