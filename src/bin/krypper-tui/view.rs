@@ -49,6 +49,20 @@ impl ReplyViewport {
     }
 }
 
+fn status_text(label: &str, width: u16) -> String {
+    // These prefixes and TaskState labels are ASCII. Prioritize the actual
+    // task state when extra context would otherwise push it off the screen.
+    let prefix = [
+        " Krypper  |  offline fixture  |  ",
+        " Krypper | offline | ",
+        " Offline | ",
+    ]
+    .into_iter()
+    .find(|prefix| prefix.len() + label.len() <= usize::from(width))
+    .unwrap_or_default();
+    format!("{prefix}{label}")
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     input: &str,
@@ -78,10 +92,7 @@ pub(super) fn render(
         _ => Color::Cyan,
     };
     frame.render_widget(
-        Line::styled(
-            format!(" Krypper  |  offline fixture  |  {label}"),
-            Style::default().fg(color),
-        ),
+        Line::styled(status_text(label, status.width), Style::default().fg(color)),
         status,
     );
     let conversation_block = Block::bordered().title(" Conversation ");
@@ -301,6 +312,39 @@ mod tests {
         assert_eq!(reply.measure(0, 0), 0);
         assert!(!reply.page_down());
         assert_eq!(reply.measure(15, 3), 4);
+    }
+
+    #[test]
+    fn narrow_status_keeps_the_task_label_visible_as_space_shrinks() {
+        let mut run = Run::start().unwrap();
+        run.cancel().unwrap();
+        for (width, expected) in [
+            (64, "Krypper  |  offline fixture  |  cancelled"),
+            (32, "Krypper | offline | cancelled"),
+            (20, "Offline | cancelled"),
+            (9, "cancelled"),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            let snapshot = run.snapshot().unwrap();
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        "",
+                        0,
+                        "",
+                        "",
+                        Some(snapshot),
+                        &mut ReplyViewport::default(),
+                    );
+                })
+                .unwrap();
+            let row = terminal.backend().buffer().content()[..usize::from(width)]
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert_eq!(row.trim(), expected, "status row at width {width}");
+        }
     }
 
     #[test]
