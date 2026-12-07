@@ -349,6 +349,8 @@ fn interact(
                         redraw |= match key_code {
                             KeyCode::Left => input.left(),
                             KeyCode::Right => input.right(),
+                            KeyCode::Up => input.up(),
+                            KeyCode::Down => input.down(),
                             KeyCode::Home => input.home(),
                             KeyCode::End => input.end(),
                             KeyCode::Delete => input.delete(),

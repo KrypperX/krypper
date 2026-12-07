@@ -15,7 +15,9 @@ flag it exits before editing terminal state.
 Type a short message and press Enter. Ctrl+O inserts a line break without
 submitting; Shift+Enter does the same on terminals that send a distinct key
 event. Left/Right move by visible character clusters, Home/End move within
-the current draft line, and Backspace/Delete remove adjacent clusters. The
+the current draft line, and Backspace/Delete remove adjacent clusters.
+Up/Down move between draft lines, keeping the preferred display column when
+a shorter line temporarily clamps the caret. The
 composer retains the existing 256-byte limit.
 The fixture displays scripted text as
 incremental events. The reply pane follows incoming text; Page Up reads

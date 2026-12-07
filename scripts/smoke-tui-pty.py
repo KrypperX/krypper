@@ -83,6 +83,12 @@ def smoke(binary, measure):
         wait_for(master, b"Zft")
         os.write(master, b"\x0fsecondline")
         wait_for(master, b"lines)")
+        # Up visits the first draft line. Inserting at its start repaints
+        # the whole short line, distinguishing it from an edit on line two.
+        os.write(master, b"\x1b[A\x1b[H!")
+        wait_for(master, b"!draZ")
+        os.write(master, b"\x1b[B\x1b[H?")
+        wait_for(master, b"?secondline")
         os.write(master, b"\r")
         # The backend can move the cursor across spaces instead of writing them.
         wait_for(master, b"example")
