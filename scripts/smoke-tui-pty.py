@@ -262,12 +262,12 @@ def smoke_event_capture(binary):
 
 
 class StatusRow:
-    """Read status and first timeline row, including cursor-positioned patches."""
+    """Read selected rows, including cursor-positioned patches."""
 
     escape = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
 
-    def __init__(self, width):
-        self.rows = {row: bytearray(b" " * width) for row in (2, 3)}
+    def __init__(self, width, rows=(2, 3)):
+        self.rows = {row: bytearray(b" " * width) for row in rows}
         self.row, self.column = 1, 1
         self.pending = b""
         self.recent = b""
@@ -310,10 +310,12 @@ class StatusRow:
                 self.column += 1
             index += 1
 
-    def wait_for(self, fd, expected, timeout=8, row=2):
+    def wait_for(self, fd, expected, timeout=8, row=2, cursor=None):
         deadline = time.monotonic() + timeout
         cells = self.rows[row]
-        while cells.rstrip() != expected:
+        while cells.rstrip() != expected or (
+            cursor is not None and (self.row, self.column) != cursor
+        ):
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([fd], [], [], left)[0]:
                 raise RuntimeError(f"wanted row {row}: {expected!r}, saw {cells!r}")
@@ -486,6 +488,54 @@ def smoke_live_events(binary, cli):
             if writer is not None:
                 os.close(writer)
 
+        fd, writer = os.pipe()
+        try:
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            screen = StatusRow(32, rows=(2, 3, 8))
+            screen.feed(wait_for(master, b"read-only"))
+            reply = dict(
+                version=1, sequence=1, type="text_delta", item_id="fixture",
+                text="\n".join(f"Reply {i:02d}" for i in range(1, 9)),
+            )
+            os.write(writer, (json.dumps(reply) + "\n").encode())
+            screen.wait_for(master, b"Reply 03", row=3)
+            screen.wait_for(master, b"Reply 08", row=8)
+            os.write(master, b"\x1b[5~")
+            screen.wait_for(master, b"Reply 01", row=3)
+            screen.wait_for(master, b"Reply 06", row=8)
+
+            # The separate status row acknowledges receipt while the timeline
+            # remains pinned to the same earlier rows.
+            activity = dict(
+                version=1, sequence=2, type="task_activity_recorded",
+                task_id="00000000-0000-4000-8000-000000000001",
+                turn_id="00000000-0000-4000-8000-000000000002",
+                activity_position=1, kind="file_read",
+            )
+            os.write(writer, (json.dumps(activity) + "\n").encode())
+            # Wait for the render's final cursor move too, so a fragmented
+            # terminal write cannot hide a later viewport update in this frame.
+            screen.wait_for(master, b"Activity: file read", cursor=(9, 32))
+            if screen.rows[3].rstrip() != b"Reply 01" or screen.rows[8].rstrip() != b"Reply 06":
+                raise RuntimeError("new activity moved the pinned live timeline")
+            os.write(master, b"\x1b[6~")
+            screen.wait_for(master, b"Reply 04", row=3)
+            screen.wait_for(master, b"[File read]", row=8)
+
+            tail = dict(reply, sequence=3, item_id="next", text="New reply")
+            os.write(writer, (json.dumps(tail) + "\n").encode())
+            screen.wait_for(master, b"Reply 05", row=3)
+            screen.wait_for(master, b"New reply", row=8)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("paging the live timeline prevented terminal restoration")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+
         for detach_early in (False, True):
             with tempfile.TemporaryDirectory() as directory:
                 Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
@@ -553,6 +603,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
     print("Unix PTY: typed file-read activity displayed without raw file contents")
     print("Unix PTY: real CLI file read appears in the live timeline body")
+    print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
