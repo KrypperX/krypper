@@ -39,6 +39,14 @@ The fixture adapter owns its in-memory task, uses the existing TaskSession
 for completion and cancellation, and delivers bounded metadata through the
 existing history contract. The renderer has no execution authority.
 
+The default CLI does not pull in Ratatui or Crossterm. The existing Verify
+matrix checks both dependency graphs on each host. To repeat locally from
+the repository root, run:
+
+```sh
+python scripts/check-tui-dependency-boundary.py
+```
+
 Run the adapter and in-memory rendering tests everywhere:
 
 ```sh
