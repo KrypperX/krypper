@@ -49,6 +49,26 @@ class ConptySmokeHarness(TestCase):
             ],
         )
 
+    def test_compact_session_requires_fresh_running_and_terminal_states(self):
+        console = Mock()
+        console.wait.return_value = 0
+        SMOKE.exercise_compact(console)
+        self.assertEqual(
+            console.mock_calls,
+            [
+                call.output.expect(b"idle"),
+                call.write(b"compact success\r"),
+                call.output.expect(b"running"),
+                call.output.expect(b"succeeded"),
+                call.write(b"compact cancel\r"),
+                call.output.expect(b"running"),
+                call.write(b"\x03"),
+                call.output.expect(b"cancelled"),
+                call.write(b"\x1b"),
+                call.wait(5000),
+            ],
+        )
+
     def test_console_child_replaces_inherited_ci_streams_with_console_devices(self):
         flags = SMOKE.os.O_RDWR | getattr(SMOKE.os, "O_BINARY", 0)
         with (

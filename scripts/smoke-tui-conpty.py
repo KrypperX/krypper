@@ -161,6 +161,24 @@ def exercise(c):
     c.resize(100, 30)
     c.write(b"another fixture\r")
     c.output.expect(b"succeeded")
+    exit_with_escape(c)
+
+
+def exercise_compact(c):
+    # Start small instead of relying on when Windows delivers a resize event.
+    # These markers must come from this console, not the earlier wide session.
+    c.output.expect(b"idle")
+    c.write(b"compact success\r")
+    c.output.expect(b"running")
+    c.output.expect(b"succeeded")
+    c.write(b"compact cancel\r")
+    c.output.expect(b"running")
+    c.write(b"\x03")
+    c.output.expect(b"cancelled")
+    exit_with_escape(c)
+
+
+def exit_with_escape(c):
     c.write(b"\x1b")
     if c.wait(5000) != 0:
         raise AssertionError("ConPTY child did not exit successfully after Escape")
@@ -238,7 +256,7 @@ def drain_pipe(k, handle, output, draining):
             output.chunks.put_nowait(OSError("ConPTY output queue overflow at EOF"))
 
 
-def run(binary):
+def run(binary, exercise_case=exercise, *, cols=80, rows=24):
     kernel = configure_kernel()
     output = Output()
     draining = Event()
@@ -257,7 +275,7 @@ def run(binary):
         con_in, input_write = pipe()
         output_read, con_out = pipe()
         hpc = W.HANDLE()
-        hresult(kernel.CreatePseudoConsole(Coord(80, 24), con_in, con_out, 0, C.byref(hpc)))
+        hresult(kernel.CreatePseudoConsole(Coord(cols, rows), con_in, con_out, 0, C.byref(hpc)))
         reader = Thread(target=drain_pipe, args=(kernel, output_read, output, draining), daemon=True)
         reader.start()
         console = None
@@ -267,7 +285,7 @@ def run(binary):
                 copy.value = None
             process = attach_process(kernel, binary, hpc, resources)
             console = Console(kernel, input_write, hpc, process, output)
-            exercise(console)
+            exercise_case(console)
         finally:
             # Keep consuming output through pseudoconsole teardown to avoid a full
             # output pipe blocking ClosePseudoConsole on older Windows releases.
@@ -297,6 +315,8 @@ def main():
         raise SystemExit(run_console_child(binary))
     run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
+    run(binary, exercise_compact, cols=32, rows=9)
+    print("Windows ConPTY 32x9: idle, running, succeeded, cancelled and Escape exit verified")
 
 
 if __name__ == "__main__":
