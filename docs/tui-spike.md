@@ -133,8 +133,9 @@ The screen shows bounded text and an indicator when task activity arrives.
 A file-read event can display the fixed label `Activity: file read`, even when
 the same batch also reports a continuation. Each file or range read also
 adds a fixed `[File read]` line in arrival order among live reply text.
-Continuation markers do not add lines, and other actions retain the generic
-status-only label. The panel does not show paths, arguments, or tool-call IDs.
+File creation and text replacement add fixed `[File created]` and
+`[Text replaced]` lines without showing a diff. Continuation markers do not
+add lines, and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
 The live timeline follows the latest content. Page Up holds an earlier
 reading position while more text arrives; Page Down at the bottom resumes
 following. A recorded capture still opens at the beginning. The live viewer

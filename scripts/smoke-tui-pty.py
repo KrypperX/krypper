@@ -527,6 +527,15 @@ def smoke_live_events(binary, cli):
             os.write(writer, (json.dumps(tail) + "\n").encode())
             screen.wait_for(master, b"Reply 05", row=3)
             screen.wait_for(master, b"New reply", row=8)
+            for sequence, kind, label in (
+                (4, "file_created", b"[File created]"),
+                (5, "text_replaced", b"[Text replaced]"),
+            ):
+                change = dict(activity, sequence=sequence, activity_position=sequence, kind=kind,
+                              tool_call_id="SYNTHETIC_ONLY")
+                os.write(writer, (json.dumps(change) + "\n").encode())
+                screen.wait_for(master, label, row=8)
+                screen.wait_for(master, b"Activity received")
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -604,6 +613,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: typed file-read activity displayed without raw file contents")
     print("Unix PTY: real CLI file read appears in the live timeline body")
     print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
+    print("Unix PTY: live file change events show fixed labels without their metadata")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")

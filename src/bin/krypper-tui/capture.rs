@@ -169,18 +169,26 @@ impl EventCapture {
                 bind_task(&mut self.task, &task_id)?;
                 // Only use fixed labels for authoritative metadata. Never show a
                 // path, argument, tool-call identifier, or raw process output.
+                let label = match kind {
+                    TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
+                        Some("[File read]\n")
+                    }
+                    TaskActivityKind::FileCreated => Some("[File created]\n"),
+                    TaskActivityKind::TextReplaced => Some("[Text replaced]\n"),
+                    _ => None,
+                };
+                if let Some(label) = label.filter(|_| self.show_live_activity) {
+                    // At most one fixed label per bounded input event.
+                    // Labels do not consume the reply-text allowance.
+                    if !self.text.is_empty() && !self.text.ends_with('\n') {
+                        self.text.push('\n');
+                    }
+                    self.text.push_str(label);
+                    self.after_activity = true;
+                }
                 let generic = EventStatus::new("Activity received", "Activity");
                 self.last_activity = Some(match kind {
                     TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
-                        if self.show_live_activity {
-                            // At most one fixed label per bounded input event.
-                            // Labels do not consume the reply-text allowance.
-                            if !self.text.is_empty() && !self.text.ends_with('\n') {
-                                self.text.push('\n');
-                            }
-                            self.text.push_str("[File read]\n");
-                            self.after_activity = true;
-                        }
                         EventStatus::new("Activity: file read", "File read")
                     }
                     // A continuation marker can arrive in the same batch as
@@ -426,6 +434,43 @@ mod tests {
         assert_eq!(
             EventCapture::decode(&bytes).unwrap().text(),
             "BeforeAfter\nLater"
+        );
+    }
+
+    #[test]
+    fn live_file_changes_add_metadata_only_labels_without_inferring_an_outcome() {
+        let mut live = EventCapture::live();
+        let task = Uuid::new_v4();
+        let activity = |sequence, kind| StreamEnvelope {
+            version: 1,
+            sequence,
+            event: StreamEvent::TaskActivityRecorded {
+                task_id: task.to_string(),
+                turn_id: Uuid::new_v4().to_string(),
+                activity_position: sequence,
+                kind,
+                tool_call_id: Some("hidden-change-tool-id".into()),
+            },
+        };
+        for (index, kind) in [
+            TaskActivityKind::FileCreated,
+            TaskActivityKind::Continued,
+            TaskActivityKind::ActionFailed,
+            TaskActivityKind::TextReplaced,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            live.apply(activity(index as u64 + 1, kind)).unwrap();
+        }
+        assert_eq!(
+            live.display_text(),
+            Some("[File created]\n[Text replaced]\n")
+        );
+        assert_eq!(live.live_status(false).label(32), "Activity received");
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
         );
     }
 
