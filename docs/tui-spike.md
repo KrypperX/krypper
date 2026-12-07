@@ -62,7 +62,9 @@ python3 scripts/smoke-tui-pty.py target/debug/krypper-tui
 ```
 
 This checks streamed text, cancellation, completion and terminal-mode
-restoration on Unix. The Windows runner separately exercises the native
+restoration on Unix. A separate 32-column, 9-row Unix PTY checks that idle,
+running, cancellation and success stay visible and Escape restores terminal
+mode. The Windows runner separately exercises the native
 pseudoconsole with Python 3.11 or newer and a Windows version that supports
 ConPTY:
 
