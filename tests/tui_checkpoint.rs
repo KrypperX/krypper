@@ -63,6 +63,108 @@ mod supported {
         assert_rejected(inspect(workspace.path(), Path::new("PRIVATE_MISSING_FILE")));
     }
 
+    #[test]
+    fn inspect_preserves_the_checkpoint_for_an_explicit_cli_resume() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path();
+        let saved = task_cli(
+            path,
+            &[
+                "--goal",
+                "save then resume",
+                "--checkpoint-out",
+                "resume.json",
+            ],
+            b"create first.txt before pause\ncontinue\n",
+        );
+        let paused = terminal_outcome(&saved, "paused");
+        let checkpoint = path.join("resume.json");
+        let bytes = fs::read(&checkpoint).unwrap();
+        let session = TaskSession::restore_checkpoint_in_workspace(&bytes, path).unwrap();
+        let task_id = paused["task_id"].as_str().unwrap();
+
+        // Change the previously written file before inspection. Replaying a
+        // prior action would fail or replace this fresh workspace observation.
+        fs::write(path.join("first.txt"), "updated after pause").unwrap();
+        let inspected = inspect(path, &checkpoint);
+        assert!(inspected.status.success(), "{:?}", inspected.stderr);
+        assert_eq!(
+            String::from_utf8(inspected.stdout).unwrap(),
+            format!(
+                "Session ID: {}\nTask ID: {task_id}\nRecorded state: running (saved; not resumed)\n",
+                session.id(),
+            )
+        );
+        assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
+        assert_eq!(
+            fs::read_to_string(path.join("first.txt")).unwrap(),
+            "updated after pause"
+        );
+        assert!(!path.join("second.txt").exists());
+
+        let resumed = task_cli(
+            path,
+            &["--resume", "resume.json"],
+            b"read first.txt\ncreate second.txt after resume\ncomplete done\n",
+        );
+        let completed = terminal_outcome(&resumed, "succeeded");
+        assert_eq!(completed["task_id"], task_id);
+        assert_ne!(completed["turn_id"], paused["turn_id"]);
+        assert!(String::from_utf8(resumed.stderr)
+            .unwrap()
+            .contains("updated after pause"));
+        assert_eq!(
+            fs::read_to_string(path.join("first.txt")).unwrap(),
+            "updated after pause"
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("second.txt")).unwrap(),
+            "after resume"
+        );
+        assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
+    }
+
+    fn task_cli(workspace: &Path, args: &[&str], input: &[u8]) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_krypper"))
+            .current_dir(workspace)
+            .args([
+                "task",
+                "--no-config",
+                "--json",
+                "--task-outcome-events",
+                "--max-actions",
+                "3",
+            ])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn terminal_outcome(output: &Output, expected_outcome: &str) -> serde_json::Value {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap();
+        let outcome: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(outcome["type"], "task_outcome");
+        assert_eq!(outcome["outcome"], expected_outcome);
+        outcome
+    }
+
     fn assert_rejected(result: Output) {
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
