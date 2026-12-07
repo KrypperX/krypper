@@ -65,8 +65,8 @@ jobs:
       - name: Exercise the opt-in TUI in a native Unix pseudo-terminal
         if: runner.os != 'Windows'
         run: |
-          cargo build --features tui --bin krypper-tui --locked
-          python3 scripts/smoke-tui-pty.py target/debug/krypper-tui
+          cargo build --features tui --bin krypper --bin krypper-tui --locked
+          python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
       - name: Exercise the opt-in TUI in a native Windows pseudoconsole
         if: runner.os == 'Windows'
         timeout-minutes: 3

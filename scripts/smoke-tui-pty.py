@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import struct
 import subprocess
 import sys
 import termios
+import threading
 import tempfile
 import time
 
@@ -27,7 +29,7 @@ def wait_for(fd, marker, timeout=12):
             break
         seen.extend(data)
         if marker in seen:
-            return
+            return bytes(seen)
         if len(seen) > 65536:
             raise RuntimeError("unexpected amount of terminal output")
     raise RuntimeError(f"missing terminal text {marker!r}; tail={bytes(seen[-240:])!r}")
@@ -224,6 +226,239 @@ def smoke_event_capture(binary):
     print("Unix PTY: read-only event capture and invalid-input terminal preservation verified")
 
 
+class StatusRow:
+    """Read row 2 of this ASCII fixture, including cursor-positioned patches."""
+
+    escape = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
+
+    def __init__(self, width):
+        self.cells = bytearray(b" " * width)
+        self.row, self.column = 1, 1
+        self.pending = b""
+        self.recent = b""
+
+    def feed(self, data):
+        if b"SYNTHETIC_ONLY" in self.recent + data:
+            raise RuntimeError("raw task data was displayed")
+        self.recent = (self.recent + data)[-16:]
+        data = self.pending + data
+        self.pending = b""
+        index = 0
+        while index < len(data):
+            byte = data[index]
+            if byte == 27:
+                match = self.escape.match(data, index)
+                if not match:
+                    # A terminal read may end in the middle of a CSI.
+                    self.pending = data[index:]
+                    if len(self.pending) > 64:
+                        raise RuntimeError("unexpected terminal control in ASCII fixture")
+                    return
+                params, _, final = match.groups()
+                if final in (b"H", b"f"):
+                    values = params.split(b";")
+                    self.row = int(values[0] or b"1")
+                    self.column = int(values[1] or b"1") if len(values) > 1 else 1
+                elif (final == b"J" and params == b"2") or (final == b"h" and params == b"?1049"):
+                    self.cells[:] = b" " * len(self.cells)
+                index = match.end()
+                continue
+            if byte == 13:
+                self.column = 1
+            elif byte == 10:
+                self.row += 1
+            elif 32 <= byte <= 126:
+                if self.row == 2 and 1 <= self.column <= len(self.cells):
+                    self.cells[self.column - 1] = byte
+                self.column += 1
+            index += 1
+
+    def wait_for(self, fd, expected, timeout=8):
+        deadline = time.monotonic() + timeout
+        while self.cells.rstrip() != expected:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                raise RuntimeError(f"wanted status {expected!r}, saw {self.cells!r}")
+            data = os.read(fd, 4096)
+            if not data:
+                raise RuntimeError("terminal closed before expected status")
+            self.feed(data)
+
+
+
+def check_fragmented_status_row():
+    screen = StatusRow(32)
+    screen.feed(b"\x1b[2;1HActivity received")
+    screen.feed(b"\x1b[2;1HOu\x1b[2;4Hcome:\x1b[2;10Hsu\x1b[2;")
+    screen.feed(b"13Hceeded")
+    if screen.cells.rstrip() != b"Outcome: succeeded":
+        raise RuntimeError("fixture failed to reconstruct a fragmented outcome repaint")
+
+def relay_fixture_events(source, sink, result):
+    """Host owns CLI stdout. Viewer receives a best-effort separate pipe."""
+    outcome = None
+    viewer_lost = False
+    try:
+        with source:
+            while line := source.readline(16 * 1024 + 1):
+                if len(line) > 16 * 1024 or not line.endswith(b"\n"):
+                    raise RuntimeError("unexpected test event frame size")
+                event = json.loads(line)
+                if event.get("type") == "task_outcome":
+                    if outcome is not None:
+                        raise RuntimeError("fixture emitted two outcomes")
+                    outcome = event.get("outcome")
+                if sink is not None:
+                    try:
+                        forwarded = os.write(sink, line)
+                    except (BrokenPipeError, BlockingIOError):
+                        forwarded = 0
+                    if forwarded != len(line):
+                        os.close(sink)
+                        sink = None
+                        viewer_lost = True
+            result.append((outcome, viewer_lost))
+    except Exception as error:
+        result.append(error)
+    finally:
+        if sink is not None:
+            os.close(sink)
+
+
+def smoke_live_events(binary, cli):
+    master, slave = pty.openpty()
+    original = termios.tcgetattr(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+
+    def viewer(fd):
+        return subprocess.Popen(
+            [str(binary), "--take-terminal", "--follow-events-fd", str(fd)],
+            stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
+            start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+        )
+
+    def reap(proc):
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    capture = producer = None
+    try:
+        fd, writer = os.pipe()
+        try:
+            refused = subprocess.run(
+                [str(binary), "--take-terminal", "--follow-events-fd", str(fd)],
+                stdin=slave, stdout=slave, stderr=subprocess.PIPE, pass_fds=(fd,),
+                start_new_session=True, timeout=5, check=False,
+            )
+            if (
+                refused.returncode == 0 or b"nonblocking read end" not in refused.stderr
+                or termios.tcgetattr(slave) != original or select.select([master], [], [], 0)[0]
+            ):
+                raise RuntimeError("blocking pipe must be refused before terminal takeover")
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            wait_for(master, b"read-only")
+            frame = (
+                json.dumps(dict(version=1, sequence=1, type="text_delta", item_id="reply",
+                                text="LIVE-REPLY")) + "\n"
+            ).encode()
+            os.write(writer, frame[:10])
+            time.sleep(0.1)
+            os.write(writer, frame[10:])
+            wait_for(master, b"LIVE-REPLY")
+            os.write(writer, b'{"version":')
+            time.sleep(0.1)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("partial frame prevented safe Escape")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+
+        fd, writer = os.pipe()
+        os.close(writer)
+        try:
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            wait_for(master, b"unknown")
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("stream EOF without outcome did not stay unknown")
+        finally:
+            reap(capture)
+            os.close(fd)
+
+        for detach_early in (False, True):
+            with tempfile.TemporaryDirectory() as directory:
+                Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+                producer = subprocess.Popen(
+                    [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                     "--task-history-events", "--max-actions", "4", "--goal", "live event smoke"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    cwd=directory, env={"HOME": directory, "PATH": os.defpath},
+                )
+                fd, writer = os.pipe()
+                try:
+                    os.set_blocking(fd, False)
+                    os.set_blocking(writer, False)
+                    capture = viewer(fd)
+                except OSError:
+                    os.close(writer)
+                    raise
+                finally:
+                    os.close(fd)
+                result = []
+                relay = threading.Thread(
+                    target=relay_fixture_events, args=(producer.stdout, writer, result),
+                    daemon=True,
+                )
+                relay.start()
+                try:
+                    screen = StatusRow(32)
+                    screen.feed(wait_for(master, b"read-only"))
+                    producer.stdin.write(b"read sample.txt\ncontinue\n")
+                    producer.stdin.flush()
+                    screen.wait_for(master, b"Activity received")
+                    if producer.poll() is not None:
+                        raise RuntimeError("activity was not displayed before the real CLI finished")
+                    if detach_early:
+                        os.write(master, b"\x1b")
+                        wait_for(master, b"\x1b[?1049l")
+                        if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                            raise RuntimeError("live view failed to restore terminal on early exit")
+                        if producer.poll() is not None:
+                            raise RuntimeError("closing the viewer stopped the host-controlled task")
+                        producer.stdin.write(b"read sample.txt\n")
+                    producer.stdin.write(b"complete finished\n")
+                    producer.stdin.close()
+                    if producer.wait(timeout=5) != 0:
+                        raise RuntimeError("real CLI task failed")
+                    relay.join(timeout=5)
+                    if result != [("succeeded", detach_early)]:
+                        raise RuntimeError(f"host did not drain the expected outcome: {result!r}")
+                    if not detach_early:
+                        screen.wait_for(master, b"Outcome: succeeded")
+                        os.write(master, b"\x1b")
+                        wait_for(master, b"\x1b[?1049l")
+                        if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                            raise RuntimeError("live view failed to restore terminal")
+                finally:
+                    reap(capture)
+                    reap(producer)
+                    relay.join(timeout=5)
+    finally:
+        reap(capture)
+        reap(producer)
+        os.close(slave)
+        os.close(master)
+    print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
+    print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
+
+
 def stall_output(slave):
     # Model a host that no longer reads the PTY. Fill the queue through a
     # separate descriptor without changing flow control or inherited flags.
@@ -371,11 +606,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--measure-linux", action="store_true", help="read local Linux /proc metrics")
+    parser.add_argument("--cli-binary", type=Path, help="exercise real CLI live event delivery")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
     smoke_compact(binary)
     smoke_event_capture(binary)
+    if args.cli_binary:
+        check_fragmented_status_row()
+        smoke_live_events(binary, args.cli_binary.resolve(strict=True))
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)

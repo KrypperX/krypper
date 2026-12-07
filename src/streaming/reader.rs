@@ -2,6 +2,7 @@ use super::events::{StreamEnvelope, STREAM_ENVELOPE_VERSION};
 use std::fmt;
 use std::io::{self, BufRead, Read};
 use std::num::NonZeroUsize;
+use std::task::Poll;
 
 /// Incremental reader of a single, existing Krypper JSONL invocation stream.
 ///
@@ -63,25 +64,58 @@ impl<R: BufRead> JsonlEventReader<R> {
     /// cancellation. After an error the reader will not attempt to skip the
     /// frame or guess the next event boundary.
     pub fn next_event(&mut self) -> Result<Option<StreamEnvelope>, JsonlEventReadError> {
+        self.advance(false).map(|state| match state {
+            Poll::Ready(event) => event,
+            Poll::Pending => unreachable!("blocking reads do not return pending"),
+        })
+    }
+
+    /// Poll one event from a source the caller configured as nonblocking.
+    /// WouldBlock retains a partial frame under the same byte limit. This
+    /// does not register a waker; the host decides when to poll again. EOF
+    /// and any other error have the same meanings as in `next_event`.
+    pub fn poll_event(&mut self) -> Result<Poll<Option<StreamEnvelope>>, JsonlEventReadError> {
+        self.advance(true)
+    }
+
+    fn advance(
+        &mut self,
+        nonblocking: bool,
+    ) -> Result<Poll<Option<StreamEnvelope>>, JsonlEventReadError> {
         if self.failed {
             return Err(JsonlEventReadError::StreamTerminated);
         }
-        let result = self.read_frame();
+        let result = self.read_frame(nonblocking);
         self.failed = result.is_err();
         result
     }
 
-    fn read_frame(&mut self) -> Result<Option<StreamEnvelope>, JsonlEventReadError> {
-        self.frame.clear();
+    fn read_frame(
+        &mut self,
+        nonblocking: bool,
+    ) -> Result<Poll<Option<StreamEnvelope>>, JsonlEventReadError> {
         let limit = self.max_frame_bytes.get();
-        let probe = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-        self.source
+        let probe = u64::try_from(limit.saturating_sub(self.frame.len()))
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let read = self
+            .source
             .by_ref()
             .take(probe)
-            .read_until(b'\n', &mut self.frame)
-            .map_err(JsonlEventReadError::Io)?;
+            .read_until(b'\n', &mut self.frame);
+        match read {
+            Err(e) if nonblocking && e.kind() == io::ErrorKind::WouldBlock => {
+                return if self.frame.len() >= limit {
+                    Err(JsonlEventReadError::FrameTooLarge)
+                } else {
+                    Ok(Poll::Pending)
+                };
+            }
+            Err(e) => return Err(JsonlEventReadError::Io(e)),
+            Ok(_) => {}
+        }
         if self.frame.is_empty() {
-            return Ok(None);
+            return Ok(Poll::Ready(None));
         }
         if self.frame.len() > limit {
             return Err(JsonlEventReadError::FrameTooLarge);
@@ -101,7 +135,8 @@ impl<R: BufRead> JsonlEventReader<R> {
             .next_sequence
             .checked_add(1)
             .ok_or(JsonlEventReadError::UnexpectedSequence)?;
-        Ok(Some(event))
+        self.frame.clear();
+        Ok(Poll::Ready(Some(event)))
     }
 }
 
@@ -197,6 +232,93 @@ mod tests {
             Err(JsonlEventReadError::UnexpectedSequence)
         ));
     }
+    struct AvailableSource<'a> {
+        bytes: &'a [u8],
+        available: usize,
+        ended: bool,
+    }
+
+    impl Read for AvailableSource<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let ready = self.fill_buf()?;
+            let count = buffer.len().min(ready.len());
+            buffer[..count].copy_from_slice(&ready[..count]);
+            self.consume(count);
+            Ok(count)
+        }
+    }
+
+    impl BufRead for AvailableSource<'_> {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.available == 0 && !self.ended {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(&self.bytes[..self.available])
+        }
+
+        fn consume(&mut self, count: usize) {
+            self.bytes = &self.bytes[count..];
+            self.available -= count;
+        }
+    }
+
+    #[test]
+    fn nonblocking_reader_keeps_split_records_and_sequence_across_idle_polls() {
+        let bytes = sample();
+        let source = AvailableSource {
+            bytes: &bytes,
+            available: 5,
+            ended: false,
+        };
+        let mut reader = JsonlEventReader::new(source, NonZeroUsize::new(4096).unwrap());
+        assert!(reader.poll_event().unwrap().is_pending());
+        assert!(reader.poll_event().unwrap().is_pending());
+        assert_eq!(&reader.frame, &bytes[..5]);
+        reader.source.available = reader.source.bytes.len();
+        for sequence in [1, 2] {
+            let Poll::Ready(Some(event)) = reader.poll_event().unwrap() else {
+                panic!("complete frame expected");
+            };
+            assert_eq!(event.sequence, sequence);
+        }
+        assert!(reader.poll_event().unwrap().is_pending());
+        reader.source.ended = true;
+        assert!(matches!(reader.poll_event().unwrap(), Poll::Ready(None)));
+    }
+
+    #[test]
+    fn nonblocking_reader_rejects_partial_eof_and_exhausted_budget() {
+        let bytes = b"{not a complete frame";
+        let source = || AvailableSource {
+            bytes,
+            available: 4,
+            ended: false,
+        };
+        let mut reader = JsonlEventReader::new(source(), NonZeroUsize::new(5).unwrap());
+        assert!(reader.poll_event().unwrap().is_pending());
+        reader.source.available = 1;
+        assert!(matches!(
+            reader.poll_event(),
+            Err(JsonlEventReadError::FrameTooLarge)
+        ));
+        assert!(matches!(
+            reader.poll_event(),
+            Err(JsonlEventReadError::StreamTerminated)
+        ));
+
+        let mut reader = JsonlEventReader::new(source(), NonZeroUsize::new(4096).unwrap());
+        assert!(reader.poll_event().unwrap().is_pending());
+        reader.source.ended = true;
+        assert!(matches!(
+            reader.poll_event(),
+            Err(JsonlEventReadError::IncompleteFrame)
+        ));
+        assert!(matches!(
+            reader.poll_event(),
+            Err(JsonlEventReadError::StreamTerminated)
+        ));
+    }
+
     #[test]
     fn stops_reading_after_an_io_error_consumes_part_of_a_frame() {
         struct InterruptedSource<'a> {
