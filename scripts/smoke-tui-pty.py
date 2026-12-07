@@ -394,14 +394,24 @@ def smoke_live_events(binary, cli):
             os.set_blocking(fd, False)
             capture = viewer(fd)
             wait_for(master, b"read-only")
+            # Split inside the first UTF-8 scalar of a Thai grapheme, not just
+            # between JSON tokens. The reader must retain the incomplete frame.
+            grapheme = "ก้"
+            marker = grapheme.encode("utf-8")
             frame = (
-                json.dumps(dict(version=1, sequence=1, type="text_delta", item_id="reply",
-                                text="LIVE-REPLY")) + "\n"
-            ).encode()
-            os.write(writer, frame[:10])
+                json.dumps(
+                    dict(version=1, sequence=1, type="text_delta", item_id="reply",
+                         text=f"LIVE-REPLY {grapheme} 日"),
+                    ensure_ascii=False,
+                ) + "\n"
+            ).encode("utf-8")
+            split = frame.index(marker) + 1
+            os.write(writer, frame[:split])
             time.sleep(0.1)
-            os.write(writer, frame[10:])
-            wait_for(master, b"LIVE-REPLY")
+            if capture.poll() is not None:
+                raise RuntimeError("split UTF-8 bytes stopped the live viewer")
+            os.write(writer, frame[split:])
+            wait_for(master, marker)
             os.write(writer, b'{"version":')
             time.sleep(0.1)
             os.write(master, b"\x1b")
@@ -539,6 +549,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
     print("Unix PTY: typed file-read activity displayed without raw file contents")
     print("Unix PTY: live task transition displayed without inferring an outcome")
+    print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
     print("Unix PTY: invalid live event rejected without echo; terminal restored")
 
