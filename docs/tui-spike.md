@@ -55,8 +55,11 @@ Do not combine this with `--take-terminal`. The command prints only the saved
 summary and exits without changing the terminal or checkpoint. It opens only
 the explicitly selected file and never starts a provider or replays actions.
 A recorded running state does not mean a worker is running. No checkpoint is
-created on Escape, and an ID alone does not resume a task. Any continuation
-still uses the existing host-controlled execution path. This checkpoint mode
+created on Escape. Keep the checkpoint file: a displayed ID is for reference,
+not an argument to resume. To continue a saved, resumable task explicitly,
+follow the [CLI checkpoint and resume guide](CLI_REFERENCE.md#pause-and-resume-a-task)
+using `krypper task --resume <checkpoint-file> --max-actions N`. The CLI starts
+a new turn without replaying earlier workspace actions. This checkpoint mode
 is unavailable on Windows; the interactive offline fixture is separate.
 
 ## Verification
