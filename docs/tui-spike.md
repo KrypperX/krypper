@@ -25,7 +25,9 @@ earlier wrapped lines and Page Down at the bottom resumes following. The pane
 shows only the current fixture reply, not saved or prior session history.
 Ctrl+C cancels the task, and Escape exits. The message
 stays in the view. The status line drops repeated context as the terminal
-narrows so the task state stays visible whenever it fits. No provider, model,
+narrows so the task state stays visible whenever it fits. On compact
+terminals, key hints prioritize cancellation and exit while running, and
+submission and exit when idle. Key behavior is unchanged. No provider, model,
 credentials, workspace action, or service is used. The normal `krypper` binary does not enable the TUI feature.
 
 The prototype draws inspiration from Codex TUI's separate

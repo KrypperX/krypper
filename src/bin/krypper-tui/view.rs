@@ -63,6 +63,30 @@ fn status_text(label: &str, width: u16) -> String {
     format!("{prefix}{label}")
 }
 
+fn key_hints(running: bool, width: u16) -> &'static str {
+    // Keep each hint group whole. While running, expose cancellation and exit
+    // before optional navigation; otherwise expose submission and exit.
+    let choices: &[&str] = if running {
+        &[
+            "Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply",
+            "Ctrl+C: cancel | Esc: exit",
+            "^C | Esc",
+        ]
+    } else {
+        &[
+            "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply",
+            "Enter: run | Esc: exit",
+            "Enter | Esc",
+        ]
+    };
+    choices
+        .iter()
+        .copied()
+        .chain(["Esc", ""])
+        .find(|hint| hint.len() <= usize::from(width))
+        .unwrap_or_default()
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     input: &str,
@@ -158,7 +182,7 @@ pub(super) fn render(
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
     frame.render_widget(
-        Line::from(" Enter: run | Ctrl+O: newline | Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply"),
+        Line::from(key_hints(state == Some(TaskState::Running), keys.width)),
         keys,
     );
 }
@@ -345,6 +369,45 @@ mod tests {
                 .collect::<String>();
             assert_eq!(row.trim(), expected, "status row at width {width}");
         }
+    }
+
+    #[test]
+    fn key_hints_keep_complete_relevant_controls_on_small_terminals() {
+        let mut run = Run::start().unwrap();
+        let running = run.snapshot().unwrap();
+        run.cancel().unwrap();
+        let cancelled = run.snapshot().unwrap();
+        let row = |width: u16, snapshot| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 9)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        "",
+                        0,
+                        "",
+                        "",
+                        snapshot,
+                        &mut ReplyViewport::default(),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let text: String = buffer.content()[8 * usize::from(width)..]
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            text.trim().to_owned()
+        };
+        assert_eq!(row(32, None), "Enter: run | Esc: exit");
+        assert_eq!(row(32, Some(running)), "Ctrl+C: cancel | Esc: exit");
+        assert_eq!(row(32, Some(cancelled)), "Enter: run | Esc: exit");
+        assert_eq!(row(8, Some(running)), "^C | Esc");
+        assert_eq!(row(8, None), "Esc");
+        let idle = row(100, None);
+        assert!(idle.contains("Ctrl+O: newline") && idle.contains("PgUp/PgDn: reply"));
+        let active = row(100, Some(running));
+        assert!(active.contains("PgUp/PgDn: reply") && !active.contains("Enter: run"));
     }
 
     #[test]
