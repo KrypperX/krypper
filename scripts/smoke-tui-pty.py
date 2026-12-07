@@ -39,6 +39,17 @@ def linux_usage(pid):
     return ticks, rss_kib
 
 
+def launch(binary, slave):
+    return subprocess.Popen(
+        [str(binary), "--take-terminal"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        start_new_session=True,
+        env={**os.environ, "TERM": "xterm-256color"},
+    )
+
+
 def smoke(binary, measure):
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
@@ -58,14 +69,7 @@ def smoke(binary, measure):
             raise RuntimeError("missing ownership opt-in must not touch terminal mode or display")
 
         start = time.monotonic()
-        proc = subprocess.Popen(
-            [str(binary), "--take-terminal"],
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            start_new_session=True,
-            env={**os.environ, "TERM": "xterm-256color"},
-        )
+        proc = launch(binary, slave)
         wait_for(master, b"offline fixture")
         if measure:
             startup_ms = (time.monotonic() - start) * 1000
@@ -110,6 +114,33 @@ def smoke(binary, measure):
             proc.wait(timeout=5)
         os.close(slave)
         os.close(master)
+
+
+def smoke_compact(binary):
+    master, slave = pty.openpty()
+    proc = None
+    try:
+        before = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+        proc = launch(binary, slave)
+        wait_for(master, b"idle")
+        os.write(master, b"compact cancel\r")
+        wait_for(master, b"running")
+        os.write(master, b"\x03")
+        wait_for(master, b"cancelled")
+        os.write(master, b"compact success\r")
+        wait_for(master, b"succeeded")
+        os.write(master, b"\x1b")
+        wait_for(master, b"\x1b[?1049l")
+        if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
+            raise RuntimeError("Compact TUI did not exit and restore the original terminal mode")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave)
+        os.close(master)
+    print("Unix PTY 32x9: idle, running, cancelled, succeeded, Escape and terminal mode verified")
 
 
 def stall_output(slave):
@@ -262,6 +293,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
+    smoke_compact(binary)
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)
