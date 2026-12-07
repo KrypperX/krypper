@@ -40,6 +40,19 @@ The fixture adapter owns its in-memory task, uses the existing TaskSession
 for completion and cancellation, and delivers bounded metadata through the
 existing history contract. The renderer has no execution authority.
 
+## Saved-task boundary
+
+The standalone TUI fixture still does not save, load or resume tasks. A future
+local adapter can use the shared `FrontendProtocol::inspect_saved_task`
+contract to inspect a checkpoint the host has authorized it to read. It uses
+existing TaskSession validation, including the current-workspace binding, and
+returns only the stored session ID, task ID and recorded state for a single
+task. A recorded running state does not mean a worker is running. The summary
+has no live history cursor, file picker, write access or resume authority.
+Actual continuation must still use the existing host-controlled execution path.
+
+## Verification
+
 The default CLI does not pull in Ratatui or Crossterm. The existing Verify
 matrix checks both dependency graphs on each host. To repeat locally from
 the repository root, run:

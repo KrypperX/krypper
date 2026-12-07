@@ -1,13 +1,16 @@
 use krypper::frontend::{
-    FrontendHistoryError, FrontendInitError, FrontendProtocol, FrontendSnapshotError,
-    FRONTEND_PROTOCOL_VERSION, TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY,
+    FrontendHistoryError, FrontendInitError, FrontendProtocol, FrontendSavedTaskError,
+    FrontendSnapshotError, FRONTEND_PROTOCOL_VERSION, TASK_HISTORY_CAPABILITY,
+    TASK_SNAPSHOT_CAPABILITY,
 };
 use krypper::harness::execution::{self, WorkspaceAction, WorkspaceObservation};
 use krypper::streaming::{
     EventSink, StreamEmitter, StreamEnvelope, StreamEvent, TaskHistoryReadError,
     MAX_HISTORY_PAGE_PER_LOG,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+use krypper::task_lifecycle::{
+    TaskSession, TaskState, TurnState, MAX_TASK_SESSION_CHECKPOINT_BYTES,
+};
 use std::convert::Infallible;
 
 #[derive(Default)]
@@ -41,6 +44,75 @@ fn version_and_required_capabilities_are_explicit() {
             .unwrap();
     assert_eq!(protocol.version(), FRONTEND_PROTOCOL_VERSION);
     assert!(protocol.supports_task_history());
+}
+
+#[test]
+fn saved_task_summary_preserves_identifiers_without_exposing_checkpoint_content() {
+    let mut session = TaskSession::new();
+    let task = session.create_task("PRIVATE_SAVED_TASK_GOAL");
+    let task_id = task.id();
+    task.transition(TaskState::Running).unwrap();
+    task.create_turn().unwrap();
+    let bytes = session.export_checkpoint().unwrap();
+    let protocol =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    let summary = protocol.inspect_saved_task(&bytes).unwrap();
+    assert_eq!(summary.session_id, session.id());
+    assert_eq!(summary.task_id, task_id);
+    assert_eq!(summary.state, TaskState::Running);
+    assert_eq!(protocol.inspect_saved_task(&bytes).unwrap(), summary);
+    assert!(!format!("{summary:?}").contains("PRIVATE_SAVED_TASK_GOAL"));
+    assert_eq!(session.export_checkpoint().unwrap(), bytes);
+}
+
+#[test]
+fn saved_task_summary_rejects_missing_capability_malformed_and_ambiguous_input() {
+    let history_only =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_HISTORY_CAPABILITY], &[])
+            .unwrap();
+    let protocol =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    let malformed = b"PRIVATE_MALFORMED_CHECKPOINT";
+    assert_eq!(
+        history_only.inspect_saved_task(malformed),
+        Err(FrontendSavedTaskError::CapabilityNotNegotiated)
+    );
+    let error = protocol.inspect_saved_task(malformed).unwrap_err();
+    assert_eq!(error, FrontendSavedTaskError::InvalidCheckpoint);
+    assert!(!error.to_string().contains("PRIVATE_MALFORMED_CHECKPOINT"));
+    assert_eq!(
+        protocol.inspect_saved_task(&vec![0; MAX_TASK_SESSION_CHECKPOINT_BYTES + 1]),
+        Err(FrontendSavedTaskError::InvalidCheckpoint)
+    );
+    let mut session = TaskSession::new();
+    assert_eq!(
+        protocol.inspect_saved_task(&session.export_checkpoint().unwrap()),
+        Err(FrontendSavedTaskError::ExpectedSingleTask)
+    );
+    session.create_task("first");
+    session.create_task("second");
+    assert_eq!(
+        protocol.inspect_saved_task(&session.export_checkpoint().unwrap()),
+        Err(FrontendSavedTaskError::ExpectedSingleTask)
+    );
+}
+
+#[test]
+fn saved_task_summary_keeps_the_checkpoint_workspace_binding() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
+    session.create_task("PRIVATE_OTHER_WORKSPACE_GOAL");
+    let bytes = session.export_checkpoint().unwrap();
+    let protocol =
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
+            .unwrap();
+    assert_eq!(
+        protocol.inspect_saved_task(&bytes),
+        Err(FrontendSavedTaskError::InvalidCheckpoint)
+    );
+    assert_eq!(session.export_checkpoint().unwrap(), bytes);
 }
 
 #[test]
