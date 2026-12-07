@@ -2,6 +2,7 @@
 import argparse
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -11,6 +12,7 @@ import struct
 import subprocess
 import sys
 import termios
+import tempfile
 import time
 
 
@@ -141,6 +143,61 @@ def smoke_compact(binary):
         os.close(slave)
         os.close(master)
     print("Unix PTY 32x9: ready, running, cancelled, succeeded, Escape and terminal mode verified")
+
+
+def smoke_event_capture(binary):
+    master, slave = pty.openpty()
+    proc = None
+    try:
+        original = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+        with tempfile.TemporaryDirectory() as directory:
+            capture = Path(directory) / "events.jsonl"
+            args = [str(binary), "--take-terminal", "--view-events", str(capture)]
+            capture.write_bytes(b"{incomplete")
+            rejected = subprocess.run(
+                args, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                start_new_session=True, timeout=5, check=False,
+            )
+            if (
+                rejected.returncode == 0
+                or b"event record" not in rejected.stderr
+                or select.select([master], [], [], 0)[0]
+                or termios.tcgetattr(slave) != original
+            ):
+                raise RuntimeError("invalid event capture must not take over the terminal")
+
+            events = [
+                dict(version=1, sequence=1, type="text_delta", item_id="reply", text="CAPTURED-REPLY"),
+                dict(
+                    version=1, sequence=2, type="task_outcome",
+                    task_id="00000000-0000-4000-8000-000000000001",
+                    turn_id="00000000-0000-4000-8000-000000000002",
+                    outcome="succeeded",
+                ),
+            ]
+            payload = "".join(json.dumps(event) + "\n" for event in events)
+            capture.write_text(payload, encoding="utf-8")
+            proc = subprocess.Popen(
+                args, stdin=slave, stdout=slave, stderr=slave,
+                start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+            )
+            wait_for(master, b"CAPTURED-REPLY")
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if (
+                proc.wait(timeout=5) != 0
+                or termios.tcgetattr(slave) != original
+                or capture.read_text(encoding="utf-8") != payload
+            ):
+                raise RuntimeError("capture viewer altered its input or did not restore the terminal")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave)
+        os.close(master)
+    print("Unix PTY: read-only event capture and invalid-input terminal preservation verified")
 
 
 def stall_output(slave):
@@ -294,6 +351,7 @@ def main():
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
     smoke_compact(binary)
+    smoke_event_capture(binary)
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)

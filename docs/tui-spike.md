@@ -56,9 +56,25 @@ events or connect a model. The renderer has no execution authority.
 
 The shared `JsonlEventReader` can read the regular CLI's existing event
 format one record at a time with a caller-supplied byte limit. End of input
-does not imply task success. This reader is not yet wired to the interactive
-preview; the CLI integration test verifies it can receive events from a
-running headless task before the next turn finishes.
+does not imply task success. The CLI integration test verifies that it can receive events from a running
+headless task before the next turn finishes.
+
+To open a **recorded** CLI event stream read-only on Linux or macOS, capture
+the JSONL output of the usual CLI command and then open it in a terminal
+you control:
+
+```sh
+krypper task --json --task-outcome-events --goal "Example" > events.jsonl
+cargo run --locked --features tui --bin krypper-tui -- --take-terminal --view-events events.jsonl
+```
+
+This viewer is not a live connection. It displays bounded recorded reply
+text and the recorded outcome, or says when no outcome was recorded.
+Page Up / Page Down scroll; Escape returns to the shell. It does not start,
+cancel, approve, replay or resume anything, or show tool/process payloads.
+The capture must be a complete regular file (up to 256 KiB and 1024 events,
+with up to 4 KiB of displayable reply text). Invalid captures are rejected
+before terminal takeover. Windows retains the existing interactive preview.
 
 ## Saved-task boundary
 
