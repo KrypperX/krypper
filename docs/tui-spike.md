@@ -56,9 +56,67 @@ events or connect a model. The renderer has no execution authority.
 
 The shared `JsonlEventReader` can read the regular CLI's existing event
 format one record at a time with a caller-supplied byte limit. End of input
-does not imply task success. This reader is not yet wired to the interactive
-preview; the CLI integration test verifies it can receive events from a
-running headless task before the next turn finishes.
+does not imply task success. The CLI integration test verifies that it can
+receive events from a running headless task before the next turn finishes.
+
+To open a **recorded** CLI event stream read-only on Linux or macOS, capture
+the JSONL output of the usual CLI command. Pass the completed file on a
+read-only descriptor from a terminal you control; the viewer never opens a
+path. Use only a capture file you trust, not a device or pipe. These examples
+create a fresh owner-only directory and file and remove them when the viewer
+exits normally. Run from the repository root. The commands assume Cargo's
+default local debug output; adjust both binary paths if using a different
+target directory.
+
+```sh
+cargo build --locked --features tui --bin krypper --bin krypper-tui && (
+  umask 077
+  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
+  capture="$capture_dir/events.jsonl"
+  trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
+
+  ./target/debug/krypper task --no-config --json --task-outcome-events --max-actions 1 \
+    --goal "Example" > "$capture"
+  # At the action prompt, enter: complete done
+  ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
+)
+```
+
+That command records task events and the outcome, not provider text. To
+record text as well, set `PROVIDER` to `openai` (Responses), `xai` (Responses)
+or `anthropic` (Messages), and set `MODEL` to an enabled model on that provider.
+Export the matching key in your shell: `OPENAI_API_KEY`, `XAI_API_KEY`, or
+`ANTHROPIC_API_KEY`, respectively. This example uses `--no-config`, so it does
+not read credentials saved by setup. Use the binaries built above:
+
+```sh
+(
+  umask 077
+  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
+  capture="$capture_dir/events.jsonl"
+  trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
+
+  ./target/debug/krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
+    --model "${MODEL:?Set MODEL}" --max-actions 1 \
+    --goal "Give a brief reply, then complete without using workspace tools." \
+    --json --task-outcome-events --stream-text-jsonl > "$capture"
+  ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
+)
+```
+
+Only emitted provider text is recorded; a model may return an action with
+no text. If you need to keep a capture after the viewer exits, use a private
+directory and a new owner-only file from the start, not a pre-existing file
+that might already be readable by others.
+
+This viewer is not a live connection. It shows bounded recorded text in
+arrival order, breaks between distinct text items, and reports the recorded
+outcome independently, if one exists.
+Page Up / Page Down scroll; Escape returns to the shell. It does not start,
+cancel, approve, replay or resume anything, or show tool/process payloads.
+The capture must be a complete regular file (up to 256 KiB and 1024 events,
+with up to 4 KiB of displayable reply text). Invalid captures are rejected
+before terminal takeover. Windows retains the existing interactive preview.
 
 ## Saved-task boundary
 

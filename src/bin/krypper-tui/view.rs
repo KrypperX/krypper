@@ -1,3 +1,4 @@
+use crate::capture::EventCapture;
 use crate::editor::{visible_line, visible_line_for_caret};
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
@@ -16,6 +17,13 @@ pub(super) struct ReplyViewport {
 }
 
 impl ReplyViewport {
+    pub(super) fn start_at_top() -> Self {
+        Self {
+            reading_row: Some(0),
+            ..Self::default()
+        }
+    }
+
     fn measure(&mut self, wrapped_rows: usize, height: u16) -> u16 {
         self.height = height;
         // The fixture adapter caps text at 1024 bytes. Saturate defensively to
@@ -87,6 +95,47 @@ fn key_hints(running: bool, width: u16) -> &'static str {
         .chain(["Esc", ""])
         .find(|hint| hint.len() <= usize::from(width))
         .unwrap_or_default()
+}
+
+pub(super) fn render_capture(
+    frame: &mut Frame<'_>,
+    capture: &EventCapture,
+    reply: &mut ReplyViewport,
+) {
+    let [heading, status, body, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(
+        Line::styled(
+            "Captured events (read-only)",
+            Style::default().fg(Color::Cyan),
+        ),
+        heading,
+    );
+    frame.render_widget(Line::raw(capture.outcome_text()), status);
+    if !body.is_empty() {
+        let paragraph = Paragraph::new(capture.text()).wrap(Wrap { trim: false });
+        let offset = reply.measure(paragraph.line_count(body.width), body.height);
+        frame.render_widget(paragraph.scroll((offset, 0)), body);
+    } else {
+        reply.measure(0, 0);
+    }
+    let hint = if keys.width >= 26 {
+        "PgUp/PgDn: read | Esc: exit"
+    } else {
+        "Esc"
+    };
+    frame.render_widget(Line::raw(hint), keys);
+    // Keep a visible, valid cursor; no alternate hidden-cursor cleanup state.
+    let area = frame.area();
+    frame.set_cursor_position((
+        area.right().saturating_sub(1),
+        area.bottom().saturating_sub(1),
+    ));
 }
 
 pub(super) fn render(

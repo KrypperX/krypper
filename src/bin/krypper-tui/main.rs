@@ -1,6 +1,7 @@
 //! Explicit, offline TUI integration spike; the regular CLI is unchanged.
 
 mod adapter;
+mod capture;
 mod editor;
 mod terminal_output;
 mod view;
@@ -8,6 +9,7 @@ mod view;
 mod windows_input;
 
 use adapter::Run;
+use capture::EventCapture;
 use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -40,8 +42,8 @@ fn main() -> ExitCode {
 
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next(), args.next()) {
-        (Some(option), Some(path), None) if option == "--inspect-checkpoint" => {
+    match (args.next(), args.next(), args.next(), args.next()) {
+        (Some(option), Some(path), None, None) if option == "--inspect-checkpoint" => {
             let saved = krypper::cli::inspect_local_saved_task(Path::new(&path))?;
             let mut output = io::stdout().lock();
             writeln!(output, "Session ID: {}", saved.session_id)?;
@@ -50,21 +52,31 @@ fn run() -> io::Result<ExitCode> {
             output.flush()?;
             Ok(ExitCode::SUCCESS)
         }
-        (Some(option), None, None) if option == "--take-terminal" => run_interactive(),
+        (Some(option), None, None, None) if option == "--take-terminal" => run_interactive(None),
+        (Some(take), Some(view), Some(fd), None)
+            if take == "--take-terminal" && view == "--view-events-fd" =>
+        {
+            let fd = fd.to_str().and_then(|text| text.parse::<i32>().ok());
+            let fd = fd.filter(|fd| *fd >= 3).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected a capture descriptor >= 3")
+            })?;
+            run_interactive(Some(fd))
+        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "use krypper-tui --take-terminal in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
+            "use krypper-tui --take-terminal [--view-events-fd FD] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
         )),
     }
 }
 
-fn run_interactive() -> io::Result<ExitCode> {
+fn run_interactive(capture_fd: Option<i32>) -> io::Result<ExitCode> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "krypper-tui requires an interactive terminal",
         ));
     }
+    let capture = capture_fd.map(EventCapture::from_fd).transpose()?;
     // The caller explicitly grants exclusive use of an ordinary terminal screen.
     // Terminal handles alone cannot tell us whether a launcher owns its display.
     let shutdown = Shutdown::install()?;
@@ -78,7 +90,10 @@ fn run_interactive() -> io::Result<ExitCode> {
         || started,
         || {
             let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
-            interact(&mut terminal, &shutdown)
+            match &capture {
+                Some(capture) => view_capture(&mut terminal, &shutdown, capture),
+                None => interact(&mut terminal, &shutdown),
+            }
         },
         || guard.finish(),
     )
@@ -269,6 +284,47 @@ fn requests_line_break(key: KeyEvent) -> bool {
             (KeyCode::Enter, KeyModifiers::SHIFT)
                 | (KeyCode::Char('o' | 'O'), KeyModifiers::CONTROL)
         )
+}
+
+fn view_capture(
+    terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
+    shutdown: &Shutdown,
+    capture: &EventCapture,
+) -> io::Result<ExitCode> {
+    let mut viewport = view::ReplyViewport::start_at_top();
+    let mut redraw = true;
+    loop {
+        if let Some(code) = shutdown.exit_code() {
+            return Ok(code);
+        }
+        if redraw {
+            terminal.draw(|frame| view::render_capture(frame, capture, &mut viewport))?;
+            redraw = false;
+        }
+        if !shutdown.wait_for_event(None)? || shutdown.requested() {
+            continue;
+        }
+        match event::read() {
+            Ok(Event::Resize(..)) => redraw = true,
+            Ok(Event::Key(key)) if key.modifiers.is_empty() => match key.code {
+                KeyCode::Esc if key.kind == KeyEventKind::Press => return Ok(ExitCode::SUCCESS),
+                KeyCode::PageUp
+                    if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
+                {
+                    redraw = viewport.page_up();
+                }
+                KeyCode::PageDown
+                    if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
+                {
+                    redraw = viewport.page_down();
+                }
+                _ => {}
+            },
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && shutdown.requested() => {}
+            Err(error) => return Err(error),
+            _ => {}
+        }
+    }
 }
 
 fn interact(
