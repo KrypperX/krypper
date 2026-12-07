@@ -39,9 +39,10 @@ impl ReplyViewport {
 
     pub(super) fn page_up(&mut self) -> bool {
         let top = self.top();
-        if self.height == 0 || top == 0 {
+        if self.height == 0 || (top == 0 && self.reading_row.is_some()) {
             return false;
         }
+        // Enter reading mode even before the first overflow.
         self.reading_row = Some(top.saturating_sub(self.height));
         true
     }
@@ -414,6 +415,17 @@ mod tests {
         assert_eq!(draw(&extended, &mut live), reading);
         while live.page_down() {}
         assert!(draw(&extended, &mut live).contains("LATEST TAIL"));
+    }
+
+    #[test]
+    fn page_up_pins_the_live_view_even_before_the_reply_overflows() {
+        let mut viewport = ReplyViewport::default();
+        assert_eq!(viewport.measure(3, 6), 0);
+        assert!(viewport.page_up());
+        assert!(!viewport.page_up());
+        assert_eq!(viewport.measure(12, 6), 0);
+        while viewport.page_down() {}
+        assert_eq!(viewport.measure(15, 6), 9);
     }
 
     #[test]
