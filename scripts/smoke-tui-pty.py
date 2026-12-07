@@ -70,7 +70,7 @@ def smoke(binary, measure):
 
         start = time.monotonic()
         proc = launch(binary, slave)
-        wait_for(master, b"offline fixture")
+        wait_for(master, b"preview")
         if measure:
             startup_ms = (time.monotonic() - start) * 1000
             ticks_before, _ = linux_usage(proc.pid)
@@ -123,7 +123,7 @@ def smoke_compact(binary):
         before = termios.tcgetattr(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
         proc = launch(binary, slave)
-        wait_for(master, b"idle")
+        wait_for(master, b"preview")
         os.write(master, b"compact cancel\r")
         wait_for(master, b"running")
         os.write(master, b"\x03")
@@ -140,7 +140,7 @@ def smoke_compact(binary):
             proc.wait(timeout=5)
         os.close(slave)
         os.close(master)
-    print("Unix PTY 32x9: idle, running, cancelled, succeeded, Escape and terminal mode verified")
+    print("Unix PTY 32x9: ready, running, cancelled, succeeded, Escape and terminal mode verified")
 
 
 def stall_output(slave):
@@ -181,7 +181,7 @@ def smoke_signal(binary, signum, active=False, stall=False):
             env={**os.environ, "TERM": "xterm-256color"},
             **grouping,
         )
-        wait_for(master, b"offline fixture")
+        wait_for(master, b"preview")
         if active:
             os.write(master, b"stream until shutdown\r")
             wait_for(master, b"example")
