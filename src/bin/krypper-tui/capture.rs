@@ -3,6 +3,8 @@
 use krypper::streaming::TaskInvocationOutcome;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use krypper::streaming::{JsonlEventReader, StreamEnvelope, StreamEvent};
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+use krypper::task_lifecycle::TaskActivityKind;
 use std::io;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::num::NonZeroUsize;
@@ -48,8 +50,8 @@ pub(super) struct EventCapture {
     task: Option<Uuid>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_text_item: Option<String>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    saw_activity: bool,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    last_activity: Option<EventStatus>,
 }
 
 impl EventCapture {
@@ -146,12 +148,20 @@ impl EventCapture {
                 bind_task(&mut self.task, &task_id)?;
                 self.outcome = Some(outcome);
             }
-            StreamEvent::TaskActivityRecorded { task_id, .. } => {
+            StreamEvent::TaskActivityRecorded { task_id, kind, .. } => {
                 bind_task(&mut self.task, &task_id)?;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                {
-                    self.saw_activity = true;
-                }
+                // Only use fixed labels for authoritative metadata. Never show a
+                // path, argument, tool-call identifier, or raw process output.
+                let generic = EventStatus::new("Activity received", "Activity");
+                self.last_activity = Some(match kind {
+                    TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
+                        EventStatus::new("Activity: file read", "File read")
+                    }
+                    // A continuation marker can arrive in the same batch as
+                    // the action it followed; do not replace that action label.
+                    TaskActivityKind::Continued => self.last_activity.unwrap_or(generic),
+                    _ => generic,
+                });
             }
             StreamEvent::TurnStarted { task_id, .. }
             | StreamEvent::TurnCompleted { task_id, .. }
@@ -166,7 +176,7 @@ impl EventCapture {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(super) fn live_status(&self, ended: bool) -> EventStatus {
         match self.outcome {
             Some(TaskInvocationOutcome::Paused) => EventStatus::new("Outcome: paused", "Paused"),
@@ -178,8 +188,9 @@ impl EventCapture {
                 EventStatus::new("Outcome: cancelled", "Cancelled")
             }
             None if ended => EventStatus::new("Stream ended; outcome unknown", "Unknown"),
-            None if self.saw_activity => EventStatus::new("Activity received", "Activity"),
-            None => EventStatus::new("Waiting for task activity", "Waiting"),
+            None => self
+                .last_activity
+                .unwrap_or(EventStatus::new("Waiting for task activity", "Waiting")),
         }
     }
 
@@ -272,6 +283,43 @@ mod tests {
             turn_id: Uuid::new_v4().to_string(),
             outcome: TaskInvocationOutcome::Succeeded,
         }
+    }
+
+    #[test]
+    fn live_file_read_metadata_never_substitutes_for_a_task_outcome() {
+        let task = Uuid::new_v4();
+        let activity = |kind| StreamEvent::TaskActivityRecorded {
+            task_id: task.to_string(),
+            turn_id: Uuid::new_v4().to_string(),
+            activity_position: 1,
+            kind,
+            tool_call_id: Some("test-only-tool-identifier".into()),
+        };
+        for kind in [TaskActivityKind::FileRead, TaskActivityKind::FileRangeRead] {
+            let view = EventCapture::decode(&encode([activity(kind)])).unwrap();
+            assert_eq!(view.live_status(false).label(32), "Activity: file read");
+            assert_eq!(view.live_status(false).label(12), "File read");
+            assert_eq!(
+                view.live_status(true).label(32),
+                "Stream ended; outcome unknown"
+            );
+            assert_eq!(view.text(), "No reply text recorded.");
+            assert_eq!(view.recorded_status().label(32), "No outcome recorded");
+        }
+        let view = EventCapture::decode(&encode([
+            activity(TaskActivityKind::FileRead),
+            activity(TaskActivityKind::Continued),
+        ]))
+        .unwrap();
+        assert_eq!(view.live_status(false).label(32), "Activity: file read");
+        let view = EventCapture::decode(&encode([activity(TaskActivityKind::Completed)])).unwrap();
+        assert_eq!(view.live_status(false).label(32), "Activity received");
+        let view = EventCapture::decode(&encode([
+            activity(TaskActivityKind::FileRead),
+            outcome(task),
+        ]))
+        .unwrap();
+        assert_eq!(view.live_status(false).label(32), "Outcome: succeeded");
     }
 
     #[test]
