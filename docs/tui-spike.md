@@ -131,9 +131,11 @@ separate from the pipe; Windows does not provide this mode yet.
 
 The screen shows bounded text and an indicator when task activity arrives.
 A file-read event can display the fixed label `Activity: file read`, even when
-the same batch also reports a continuation. Other actions use a generic label.
-The panel does not show paths, arguments, or tool-call IDs.
-The live reply follows the latest text. Page Up holds an earlier
+the same batch also reports a continuation. Each file or range read also
+adds a fixed `[File read]` line in arrival order among live reply text.
+Continuation markers do not add lines, and other actions retain the generic
+status-only label. The panel does not show paths, arguments, or tool-call IDs.
+The live timeline follows the latest content. Page Up holds an earlier
 reading position while more text arrives; Page Down at the bottom resumes
 following. A recorded capture still opens at the beginning. The live viewer
 does not show raw tool output or act on events. A running task transition can
@@ -141,7 +143,8 @@ show `Task running` before any activity, while a terminal transition by itself
 shows `Awaiting task outcome`. The outcome is shown only if it is received; EOF
 without one leaves the
 outcome unknown. The viewer handles one invocation, at most 1,024 events
-of 16 KiB each and up to 4 KiB of displayable text. Malformed or oversized
+of 16 KiB each and up to 4 KiB of reply text plus one fixed activity label
+per eligible event. Malformed or oversized
 frames stop the view without showing raw input. Escape exits the viewer
 without sending a task command. If the task should continue after the viewer
 closes, do not give the viewer the producer's only output reader: a broken

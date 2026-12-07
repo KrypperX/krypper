@@ -31,7 +31,7 @@ impl LiveEvents {
         }
         Ok(Self {
             reader: Some(JsonlEventReader::new(BufReader::new(file), MAX_FRAME)),
-            capture: EventCapture::default(),
+            capture: EventCapture::live(),
         })
     }
 
@@ -60,11 +60,11 @@ impl LiveEvents {
     }
 
     fn visible_revision(&self) -> (EventStatus, usize) {
-        // Reply text only grows. Metadata still goes through the same
+        // Timeline text only grows. Metadata still goes through the same
         // validation, but it need not repaint when neither field changes.
         (
             self.capture.live_status(self.reader.is_none()),
-            self.capture.reply_text().map_or(0, str::len),
+            self.capture.display_text().map_or(0, str::len),
         )
     }
 
@@ -77,7 +77,7 @@ impl LiveEvents {
             "Live events (read-only)",
             self.capture.live_status(self.reader.is_none()),
             self.capture
-                .reply_text()
+                .display_text()
                 .unwrap_or("No reply text received."),
         )
     }
@@ -113,7 +113,7 @@ mod tests {
         file.seek(SeekFrom::Start(0)).unwrap();
         let mut view = LiveEvents {
             reader: Some(JsonlEventReader::new(BufReader::new(file), MAX_FRAME)),
-            capture: EventCapture::default(),
+            capture: EventCapture::live(),
         };
 
         assert!(!view.update().unwrap());

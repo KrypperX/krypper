@@ -262,12 +262,12 @@ def smoke_event_capture(binary):
 
 
 class StatusRow:
-    """Read row 2 of this ASCII fixture, including cursor-positioned patches."""
+    """Read status and first timeline row, including cursor-positioned patches."""
 
     escape = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
 
     def __init__(self, width):
-        self.cells = bytearray(b" " * width)
+        self.rows = {row: bytearray(b" " * width) for row in (2, 3)}
         self.row, self.column = 1, 1
         self.pending = b""
         self.recent = b""
@@ -295,7 +295,8 @@ class StatusRow:
                     self.row = int(values[0] or b"1")
                     self.column = int(values[1] or b"1") if len(values) > 1 else 1
                 elif (final == b"J" and params == b"2") or (final == b"h" and params == b"?1049"):
-                    self.cells[:] = b" " * len(self.cells)
+                    for cells in self.rows.values():
+                        cells[:] = b" " * len(cells)
                 index = match.end()
                 continue
             if byte == 13:
@@ -303,17 +304,19 @@ class StatusRow:
             elif byte == 10:
                 self.row += 1
             elif 32 <= byte <= 126:
-                if self.row == 2 and 1 <= self.column <= len(self.cells):
-                    self.cells[self.column - 1] = byte
+                cells = self.rows.get(self.row)
+                if cells is not None and 1 <= self.column <= len(cells):
+                    cells[self.column - 1] = byte
                 self.column += 1
             index += 1
 
-    def wait_for(self, fd, expected, timeout=8):
+    def wait_for(self, fd, expected, timeout=8, row=2):
         deadline = time.monotonic() + timeout
-        while self.cells.rstrip() != expected:
+        cells = self.rows[row]
+        while cells.rstrip() != expected:
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([fd], [], [], left)[0]:
-                raise RuntimeError(f"wanted status {expected!r}, saw {self.cells!r}")
+                raise RuntimeError(f"wanted row {row}: {expected!r}, saw {cells!r}")
             data = os.read(fd, 4096)
             if not data:
                 raise RuntimeError("terminal closed before expected status")
@@ -326,7 +329,7 @@ def check_fragmented_status_row():
     screen.feed(b"\x1b[2;1HActivity received")
     screen.feed(b"\x1b[2;1HOu\x1b[2;4Hcome:\x1b[2;10Hsu\x1b[2;")
     screen.feed(b"13Hceeded")
-    if screen.cells.rstrip() != b"Outcome: succeeded":
+    if screen.rows[2].rstrip() != b"Outcome: succeeded":
         raise RuntimeError("fixture failed to reconstruct a fragmented outcome repaint")
 
 def relay_fixture_events(source, sink, result):
@@ -514,6 +517,7 @@ def smoke_live_events(binary, cli):
                     producer.stdin.write(b"read sample.txt\ncontinue\n")
                     producer.stdin.flush()
                     screen.wait_for(master, b"Activity: file read")
+                    screen.wait_for(master, b"[File read]", row=3)
                     if producer.poll() is not None:
                         raise RuntimeError("activity was not displayed before the real CLI finished")
                     if detach_early:
@@ -548,6 +552,7 @@ def smoke_live_events(binary, cli):
         os.close(master)
     print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
     print("Unix PTY: typed file-read activity displayed without raw file contents")
+    print("Unix PTY: real CLI file read appears in the live timeline body")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")

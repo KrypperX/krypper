@@ -49,6 +49,12 @@ pub(super) struct EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     task: Option<Uuid>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    show_live_activity: bool,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    reply_bytes: usize,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    after_activity: bool,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_text_item: Option<String>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_activity: Option<EventStatus>,
@@ -57,6 +63,14 @@ pub(super) struct EventCapture {
 }
 
 impl EventCapture {
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    pub(super) fn live() -> Self {
+        Self {
+            show_live_activity: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn from_fd(fd: i32) -> io::Result<Self> {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -125,21 +139,22 @@ impl EventCapture {
                     .last_text_item
                     .as_ref()
                     .is_some_and(|id| id != &item_id);
-                if self
-                    .text
-                    .len()
+                let reply_bytes = self
+                    .reply_bytes
                     .saturating_add(text.len())
-                    .saturating_add(usize::from(separator))
-                    > MAX_TEXT_BYTES
+                    .saturating_add(usize::from(separator));
+                if reply_bytes > MAX_TEXT_BYTES
                     || text
                         .chars()
                         .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
                 {
                     return Err(invalid("unsafe or oversized event capture text"));
                 }
-                if separator {
+                self.reply_bytes = reply_bytes;
+                if separator && !self.after_activity {
                     self.text.push('\n');
                 }
+                self.after_activity = false;
                 self.last_text_item = Some(item_id);
                 self.text
                     .extend(text.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
@@ -157,6 +172,15 @@ impl EventCapture {
                 let generic = EventStatus::new("Activity received", "Activity");
                 self.last_activity = Some(match kind {
                     TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
+                        if self.show_live_activity {
+                            // At most one fixed label per bounded input event.
+                            // Labels do not consume the reply-text allowance.
+                            if !self.text.is_empty() && !self.text.ends_with('\n') {
+                                self.text.push('\n');
+                            }
+                            self.text.push_str("[File read]\n");
+                            self.after_activity = true;
+                        }
                         EventStatus::new("Activity: file read", "File read")
                     }
                     // A continuation marker can arrive in the same batch as
@@ -215,10 +239,10 @@ impl EventCapture {
     }
 
     pub(super) fn text(&self) -> &str {
-        self.reply_text().unwrap_or("No reply text recorded.")
+        self.display_text().unwrap_or("No reply text recorded.")
     }
 
-    pub(super) fn reply_text(&self) -> Option<&str> {
+    pub(super) fn display_text(&self) -> Option<&str> {
         (!self.text.is_empty()).then_some(self.text.as_str())
     }
 
@@ -361,6 +385,72 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(view.live_status(false).label(32), "Outcome: succeeded");
+    }
+
+    #[test]
+    fn live_file_reads_stay_between_replies_without_leaking_metadata() {
+        let task = Uuid::new_v4();
+        let activity = |position, kind| StreamEvent::TaskActivityRecorded {
+            task_id: task.to_string(),
+            turn_id: Uuid::new_v4().to_string(),
+            activity_position: position,
+            kind,
+            tool_call_id: Some("hidden-tool-id".into()),
+        };
+        let events = [
+            delta("Before"),
+            activity(1, TaskActivityKind::FileRead),
+            activity(2, TaskActivityKind::Continued),
+            delta("After"),
+            activity(3, TaskActivityKind::FileRangeRead),
+            StreamEvent::TextDelta {
+                item_id: "another-item".into(),
+                text: "Later".into(),
+            },
+            outcome(task),
+        ];
+        let bytes = encode(events);
+        let mut reader = JsonlEventReader::new(
+            bytes.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        while let Some(event) = reader.next_event().unwrap() {
+            live.apply(event).unwrap();
+        }
+        assert_eq!(
+            live.display_text(),
+            Some("Before\n[File read]\nAfter\n[File read]\nLater")
+        );
+        assert_eq!(live.live_status(false).label(32), "Outcome: succeeded");
+        assert_eq!(
+            EventCapture::decode(&bytes).unwrap().text(),
+            "BeforeAfter\nLater"
+        );
+    }
+
+    #[test]
+    fn live_file_read_labels_do_not_consume_reply_budget() {
+        let events = encode([
+            StreamEvent::TaskActivityRecorded {
+                task_id: Uuid::new_v4().to_string(),
+                turn_id: Uuid::new_v4().to_string(),
+                activity_position: 1,
+                kind: TaskActivityKind::FileRead,
+                tool_call_id: None,
+            },
+            delta(&"a".repeat(MAX_TEXT_BYTES)),
+            delta("b"),
+        ]);
+        let mut reader = JsonlEventReader::new(
+            events.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert_eq!(live.display_text().unwrap().len(), MAX_TEXT_BYTES + 12);
+        assert!(live.apply(reader.next_event().unwrap().unwrap()).is_err());
     }
 
     #[test]
