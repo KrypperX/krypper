@@ -43,9 +43,19 @@ python3 scripts/smoke-tui-pty.py target/debug/krypper-tui
 ```
 
 This checks streamed text, cancellation, completion and terminal-mode
-restoration. It does not test a native Windows console; the Windows runner's
-in-memory tests alone are not console acceptance. Layout, interaction and
-recovery coverage beyond this offline fixture is not implied. Escape
+restoration on Unix. The Windows runner separately exercises the native
+pseudoconsole with Python 3.11 or newer and a Windows version that supports
+ConPTY:
+
+```powershell
+cargo build --locked --features tui --bin krypper-tui
+python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe
+```
+
+The Windows fixture checks startup, streaming, Ctrl+C cancellation, resize,
+a second successful turn and exit after Escape. It does not inspect restoration
+inside an existing interactive Windows console. Layout, interaction and
+recovery coverage beyond these offline fixtures is not implied. Escape
 allows normal terminal cleanup. On Unix the launcher must leave the handled
 shutdown signals unblocked; the spike rejects a blocked signal before changing
 terminal state. External SIGHUP, SIGTERM, SIGINT and SIGQUIT also request cleanup and exit with status 128 plus the signal number
