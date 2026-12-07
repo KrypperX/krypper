@@ -1,6 +1,6 @@
 //! Read-only provider-neutral projection of one caller-owned CLI event pipe.
 
-use crate::capture::{duplicate_input, EventCapture};
+use crate::capture::{duplicate_input, EventCapture, EventStatus};
 use krypper::streaming::JsonlEventReader;
 use std::fs::File;
 use std::io::{self, BufReader};
@@ -59,7 +59,7 @@ impl LiveEvents {
         Ok(previous != self.visible_revision())
     }
 
-    fn visible_revision(&self) -> (&'static str, usize) {
+    fn visible_revision(&self) -> (EventStatus, usize) {
         // Reply text only grows. Metadata still goes through the same
         // validation, but it need not repaint when neither field changes.
         (
@@ -72,7 +72,7 @@ impl LiveEvents {
         self.reader.as_ref().map(|_| Instant::now() + POLL_INTERVAL)
     }
 
-    pub(super) fn presentation(&self) -> (&'static str, &'static str, &str) {
+    pub(super) fn presentation(&self) -> (&'static str, EventStatus, &str) {
         (
             "Live events (read-only)",
             self.capture.live_status(self.reader.is_none()),
@@ -117,11 +117,14 @@ mod tests {
         };
 
         assert!(!view.update().unwrap());
-        assert_eq!(view.presentation().1, "Waiting for task activity");
+        assert_eq!(view.presentation().1.label(80), "Waiting for task activity");
         assert!(view.update().unwrap());
         assert_eq!(view.presentation().2, "reply");
         assert!(view.update().unwrap());
-        assert_eq!(view.presentation().1, "Stream ended; outcome unknown");
+        assert_eq!(
+            view.presentation().1.label(80),
+            "Stream ended; outcome unknown"
+        );
         assert!(!view.update().unwrap());
         assert!(view.next_poll().is_none());
     }
