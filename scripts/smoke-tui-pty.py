@@ -330,10 +330,10 @@ def smoke_live_events(binary, cli):
     original = termios.tcgetattr(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
 
-    def viewer(fd):
+    def viewer(fd, stderr=slave):
         return subprocess.Popen(
             [str(binary), "--take-terminal", "--follow-events-fd", str(fd)],
-            stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
+            stdin=slave, stdout=slave, stderr=stderr, pass_fds=(fd,),
             start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
         )
 
@@ -373,6 +373,35 @@ def smoke_live_events(binary, cli):
             wait_for(master, b"\x1b[?1049l")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
                 raise RuntimeError("partial frame prevented safe Escape")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+
+        fd, writer = os.pipe()
+        try:
+            os.set_blocking(fd, False)
+            capture = viewer(fd, stderr=subprocess.PIPE)
+            wait_for(master, b"read-only")
+            os.write(writer, frame)
+            wait_for(master, b"LIVE-REPLY")
+            sentinel = b"test_only_unsupported_record"
+            os.write(writer, b'{"version":1,"sequence":2,"type":"' + sentinel + b'"}\n')
+            terminal = wait_for(master, b"\x1b[?1049l")
+            _, diagnostic = capture.communicate(timeout=5)
+            # The child has exited; also check any bytes it wrote after restoration.
+            while select.select([master], [], [], 0)[0]:
+                terminal += os.read(master, 4096)
+                if len(terminal) > 65536:
+                    raise RuntimeError("unexpected output after live view failure")
+            if (
+                capture.returncode != 1
+                or b"invalid event record" not in diagnostic
+                or sentinel in terminal
+                or sentinel in diagnostic
+                or termios.tcgetattr(slave) != original
+            ):
+                raise RuntimeError("invalid live event did not fail safely after terminal takeover")
         finally:
             reap(capture)
             os.close(fd)
@@ -457,6 +486,7 @@ def smoke_live_events(binary, cli):
         os.close(master)
     print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
+    print("Unix PTY: invalid live event rejected without echo; terminal restored")
 
 
 def stall_output(slave):
