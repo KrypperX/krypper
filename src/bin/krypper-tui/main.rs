@@ -239,7 +239,8 @@ fn requests_line_break(key: KeyEvent) -> bool {
     key.kind == KeyEventKind::Press
         && matches!(
             (key.code, key.modifiers),
-            (KeyCode::Enter, KeyModifiers::SHIFT) | (KeyCode::Char('o'), KeyModifiers::CONTROL)
+            (KeyCode::Enter, KeyModifiers::SHIFT)
+                | (KeyCode::Char('o' | 'O'), KeyModifiers::CONTROL)
         )
 }
 
@@ -370,6 +371,14 @@ mod tests {
         assert!(requests_line_break(KeyEvent::new(
             KeyCode::Char('o'),
             KeyModifiers::CONTROL
+        )));
+        assert!(requests_line_break(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(!requests_line_break(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::NONE
         )));
         assert!(!requests_line_break(KeyEvent::new(
             KeyCode::Enter,
