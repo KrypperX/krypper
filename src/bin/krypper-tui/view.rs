@@ -1,8 +1,8 @@
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 use ratatui::Frame;
 
@@ -13,10 +13,14 @@ pub(super) fn render(
     transcript: &str,
     snapshot: Option<FrontendTaskSnapshot>,
 ) {
+    let line_count = input.split('\n').count();
+    let extra_rows = (line_count - 1)
+        .min(2)
+        .min(usize::from(frame.area().height.saturating_sub(12))) as u16;
     let [status, conversation, composer, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(3),
+        Constraint::Length(3 + extra_rows),
         Constraint::Length(1),
     ])
     .areas(frame.area());
@@ -38,13 +42,13 @@ pub(super) fn render(
     let conversation_block = Block::bordered().title(" Conversation ");
     let body = conversation_block.inner(conversation);
     frame.render_widget(conversation_block, conversation);
-    let prompt_line = Line::from(if prompt.is_empty() {
+    let prompt_text = Text::from(if prompt.is_empty() {
         "Start a scripted chat from the composer.".to_owned()
     } else {
         format!("You: {prompt}")
     });
     let wrap = Wrap { trim: false };
-    let prompt = Paragraph::new(prompt_line).wrap(wrap);
+    let prompt = Paragraph::new(prompt_text).wrap(wrap);
     if transcript.is_empty() {
         frame.render_widget(prompt, body);
     } else if !body.is_empty() {
@@ -61,30 +65,44 @@ pub(super) fn render(
         );
     }
 
-    let composer_block = Block::bordered().title(" Composer ");
+    let composer_title = if line_count == 1 {
+        " Composer ".to_owned()
+    } else {
+        format!(" Composer ({line_count} lines) ")
+    };
+    let composer_block = Block::bordered().title(composer_title);
     let input_area = composer_block.inner(composer);
     frame.render_widget(composer_block, composer);
-    let input_line = Line::raw(input);
-    let input_width = input_line.width();
-    // Right alignment on overflow uses Ratatui's grapheme-aware left clipping.
-    let input_line = if input_width > usize::from(input_area.width) {
-        input_line.right_aligned()
-    } else {
-        input_line
-    };
-    frame.render_widget(input_line, input_area);
-    // Keep a visible caret so shutdown never needs Ratatui's hidden-cursor
-    // Drop path, which may try to log to blocking stderr after a write error.
-    let caret = if input_area.is_empty() {
-        (frame.area().x, frame.area().y)
-    } else {
-        // A full line parks the caret on the right border, past the last glyph.
-        let offset = input_width.min(usize::from(input_area.width)) as u16;
-        (input_area.x + offset, input_area.y)
-    };
+    // Keep each logical line's edited tail visible with Ratatui's grapheme-aware
+    // clipping. Compact terminals display only the newest lines.
+    let mut caret = (frame.area().x, frame.area().y);
+    if !input_area.is_empty() {
+        let visible: Vec<_> = input
+            .rsplit('\n')
+            .take(usize::from(input_area.height))
+            .collect();
+        for (row, line) in visible.into_iter().rev().enumerate() {
+            let y = input_area.y + row as u16;
+            let line = Line::raw(line);
+            let width = line.width();
+            let area = Rect::new(input_area.x, y, input_area.width, 1);
+            frame.render_widget(
+                if width > usize::from(area.width) {
+                    line.right_aligned()
+                } else {
+                    line
+                },
+                area,
+            );
+            // A full line parks on the right border. An empty final line
+            // retains its row and places the visible caret at the left edge.
+            caret = (area.x + width.min(usize::from(area.width)) as u16, y);
+        }
+    }
+    // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
     frame.render_widget(
-        Line::from(" Enter: run fixture | Ctrl+C: cancel | Esc: exit"),
+        Line::from(" Enter: run | Ctrl+O: newline | Ctrl+C: cancel | Esc: exit"),
         keys,
     );
 }
@@ -141,6 +159,31 @@ mod tests {
         let after = screen(80, 12, &edited, "", "");
         assert!(after.contains("e\u{301}界 en"));
         assert!(!after.contains("界 end"));
+    }
+
+    #[test]
+    fn multiline_editor_keeps_the_latest_line_visible_at_compact_height() {
+        let compact = screen(64, 12, "old draft\nlatest draft", "", "");
+        assert!(!compact.contains("old draft"));
+        assert!(compact.contains("latest draft"));
+        assert!(compact.contains("Composer (2 lines)"));
+        let tall = screen(80, 18, "old draft\nlatest draft", "", "");
+        assert!(tall.contains("old draft"));
+        assert!(tall.contains("latest draft"));
+    }
+
+    #[test]
+    fn submitted_prompt_preserves_line_breaks_without_hiding_the_reply() {
+        let rendered = screen(
+            64,
+            16,
+            "",
+            "first line\nsecond line",
+            "This offline example",
+        );
+        assert!(rendered.contains("You: first line"));
+        assert!(rendered.contains("second line"));
+        assert!(rendered.contains("Krypper: This offline example"));
     }
 
     #[test]

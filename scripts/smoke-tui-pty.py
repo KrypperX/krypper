@@ -77,7 +77,9 @@ def smoke(binary, measure):
                 f"idle CPU: {ticks_after - ticks_before} ticks over 2 s "
                 f"at {os.sysconf('SC_CLK_TCK')} Hz; binary: {binary.stat().st_size} B"
             )
-        os.write(master, "check café\r".encode())
+        os.write(master, "check café\x0fsecondline".encode())
+        wait_for(master, b"lines)")
+        os.write(master, b"\r")
         # The backend can move the cursor across spaces instead of writing them.
         wait_for(master, b"example")
         os.write(master, b"\x03")

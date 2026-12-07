@@ -152,7 +152,9 @@ class Console:
 
 def exercise(c):
     c.output.expect(b"offline fixture")
-    c.write(b"check windows\r")
+    c.write(b"check windows\x0fsecondline")
+    c.output.expect(b"lines)")
+    c.write(b"\r")
     c.output.expect(b"example")
     c.write(b"\x03")
     c.output.expect(b"cancelled")
