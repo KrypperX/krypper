@@ -4,8 +4,8 @@
 //! an actor, grant access to a task, or create an approval or execution route.
 
 use crate::streaming::{
-    history_cursor_at_validated_positions, prepare_live_task_history_page, LiveTaskHistoryPage,
-    TaskHistoryCursor, TaskHistoryReadError,
+    history_cursor_at_validated_positions, prepare_live_task_history_page, project_task_outcome,
+    LiveTaskHistoryPage, StreamEvent, TaskHistoryCursor, TaskHistoryReadError,
 };
 use crate::task_lifecycle::{TaskSession, TaskState, TurnSnapshot, TurnState};
 use std::{error::Error, fmt};
@@ -19,6 +19,9 @@ pub const TASK_HISTORY_CAPABILITY: &str = "krypper.task-history.v1";
 
 /// Capability for a metadata-only point-in-time task snapshot.
 pub const TASK_SNAPSHOT_CAPABILITY: &str = "krypper.task-snapshot.v1";
+
+/// Capability for metadata-only terminal task outcomes, not saved pauses.
+pub const TASK_TERMINAL_OUTCOME_CAPABILITY: &str = "krypper.task-terminal-outcome.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -40,6 +43,27 @@ pub enum FrontendSnapshotError {
     CapabilityNotNegotiated,
     TaskNotFound,
 }
+
+/// Rejections from reading a task invocation's terminal event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontendTerminalOutcomeError {
+    CapabilityNotNegotiated,
+    TaskOrTurnNotFound,
+}
+
+impl fmt::Display for FrontendTerminalOutcomeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::CapabilityNotNegotiated => {
+                "frontend terminal outcome capability was not negotiated"
+            }
+            Self::TaskOrTurnNotFound => "task or turn does not exist in this session",
+        })
+    }
+}
+
+impl Error for FrontendTerminalOutcomeError {}
 
 /// Rejections from inspecting a saved task, without checkpoint contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +167,7 @@ pub struct FrontendSavedTask {
 pub struct FrontendProtocol {
     task_history: bool,
     task_snapshot: bool,
+    terminal_outcome: bool,
 }
 
 impl FrontendProtocol {
@@ -156,10 +181,14 @@ impl FrontendProtocol {
         if version != FRONTEND_PROTOCOL_VERSION {
             return Err(FrontendInitError::UnsupportedVersion);
         }
-        if required
-            .iter()
-            .any(|name| !matches!(*name, TASK_HISTORY_CAPABILITY | TASK_SNAPSHOT_CAPABILITY))
-        {
+        if required.iter().any(|name| {
+            !matches!(
+                *name,
+                TASK_HISTORY_CAPABILITY
+                    | TASK_SNAPSHOT_CAPABILITY
+                    | TASK_TERMINAL_OUTCOME_CAPABILITY
+            )
+        }) {
             return Err(FrontendInitError::UnsupportedRequiredCapability);
         }
         Ok(Self {
@@ -167,6 +196,8 @@ impl FrontendProtocol {
                 || optional.contains(&TASK_HISTORY_CAPABILITY),
             task_snapshot: required.contains(&TASK_SNAPSHOT_CAPABILITY)
                 || optional.contains(&TASK_SNAPSHOT_CAPABILITY),
+            terminal_outcome: required.contains(&TASK_TERMINAL_OUTCOME_CAPABILITY)
+                || optional.contains(&TASK_TERMINAL_OUTCOME_CAPABILITY),
         })
     }
 
@@ -180,6 +211,25 @@ impl FrontendProtocol {
 
     pub fn supports_task_snapshot(&self) -> bool {
         self.task_snapshot
+    }
+
+    /// Project an authoritative terminal event for an already authorized task and turn.
+    ///
+    /// A running task is not a terminal outcome. A saved pause requires host
+    /// persistence evidence and is not produced by this read. This never
+    /// changes task state or grants permission to control it. The host must
+    /// supply the turn ID of the invocation whose result it is presenting.
+    pub fn project_terminal_outcome(
+        &self,
+        session: &TaskSession,
+        task_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Option<StreamEvent>, FrontendTerminalOutcomeError> {
+        if !self.terminal_outcome {
+            return Err(FrontendTerminalOutcomeError::CapabilityNotNegotiated);
+        }
+        project_task_outcome(session, task_id, turn_id, false)
+            .map_err(|_| FrontendTerminalOutcomeError::TaskOrTurnNotFound)
     }
 
     /// Read current state and both history positions from the same authorized

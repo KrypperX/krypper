@@ -48,7 +48,11 @@ third-party notices.
 The terminal view consumes the shared frontend snapshot and typed events.
 The fixture adapter owns its in-memory task, uses the existing TaskSession
 for completion and cancellation, and delivers bounded metadata through the
-existing history contract. The renderer has no execution authority.
+existing history contract. It sends the terminal task outcome through the same
+stream as text deltas using the existing authoritative task projection.
+A terminal event is separate from reply text; subsequent text and duplicate
+outcomes for that run are rejected. This preview does not send saved-pause
+events or connect a model. The renderer has no execution authority.
 
 ## Saved-task boundary
 
