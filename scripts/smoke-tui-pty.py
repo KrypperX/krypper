@@ -43,6 +43,49 @@ def linux_usage(pid):
     return ticks, rss_kib
 
 
+def report_linux_measurement(label, binary, pid, start):
+    startup_ms = (time.monotonic() - start) * 1000
+    ticks_before, _ = linux_usage(pid)
+    sample_start = time.monotonic()
+    time.sleep(2)
+    ticks_after, rss = linux_usage(pid)
+    sample_seconds = time.monotonic() - sample_start
+    print(
+        f"{label}: first draw: {startup_ms:.1f} ms; idle RSS: {rss} KiB; "
+        f"idle CPU: {ticks_after - ticks_before} ticks over {sample_seconds:.3f} s "
+        f"at {os.sysconf('SC_CLK_TCK')} Hz; binary: {binary.stat().st_size} B"
+    )
+
+
+def measure_idle_live_view(binary):
+    master, slave = pty.openpty()
+    read_fd, write_fd = os.pipe()
+    proc = None
+    try:
+        original = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        os.set_blocking(read_fd, False)
+        start = time.monotonic()
+        proc = subprocess.Popen(
+            [str(binary), "--take-terminal", "--follow-events-fd", str(read_fd)],
+            stdin=slave, stdout=slave, stderr=slave, pass_fds=(read_fd,),
+            start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+        )
+        # Keep the write end open and empty: EOF would stop the live reader.
+        StatusRow(80).wait_for(master, b"Waiting for task activity")
+        report_linux_measurement("Live view, open idle pipe", binary, proc.pid, start)
+        os.write(master, b"\x1b")
+        wait_for(master, b"\x1b[?1049l")
+        if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+            raise RuntimeError("idle live measurement did not restore the terminal")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        for fd in (master, slave, read_fd, write_fd):
+            os.close(fd)
+
+
 def launch(binary, slave):
     return subprocess.Popen(
         [str(binary), "--take-terminal"],
@@ -76,15 +119,7 @@ def smoke(binary, measure):
         proc = launch(binary, slave)
         wait_for(master, b"preview")
         if measure:
-            startup_ms = (time.monotonic() - start) * 1000
-            ticks_before, _ = linux_usage(proc.pid)
-            time.sleep(2)
-            ticks_after, rss = linux_usage(proc.pid)
-            print(
-                f"first draw: {startup_ms:.1f} ms; idle RSS: {rss} KiB; "
-                f"idle CPU: {ticks_after - ticks_before} ticks over 2 s "
-                f"at {os.sysconf('SC_CLK_TCK')} Hz; binary: {binary.stat().st_size} B"
-            )
+            report_linux_measurement("Offline fixture", binary, proc.pid, start)
         os.write(master, b"draft\x1b[D\x1b[DZ")
         # Inserting before "ft" changes these three visible cells. A tail-only
         # edit would paint only "Z" and never produce this contiguous update.
@@ -638,8 +673,12 @@ def main():
     parser.add_argument("--measure-linux", action="store_true", help="read local Linux /proc metrics")
     parser.add_argument("--cli-binary", type=Path, help="exercise real CLI live event delivery")
     args = parser.parse_args()
+    if args.measure_linux and sys.platform != "linux":
+        parser.error("--measure-linux requires Linux /proc")
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
+    if args.measure_linux:
+        measure_idle_live_view(binary)
     smoke_compact(binary)
     smoke_event_capture(binary)
     if args.cli_binary:
