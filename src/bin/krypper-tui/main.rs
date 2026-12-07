@@ -11,7 +11,7 @@ mod view;
 mod windows_input;
 
 use adapter::Run;
-use capture::EventCapture;
+use capture::{EventCapture, EventStatus};
 use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -114,11 +114,11 @@ impl EventView {
         }
     }
 
-    fn presentation(&self) -> (&'static str, &'static str, &str) {
+    fn presentation(&self) -> (&'static str, EventStatus, &str) {
         match self {
             Self::Recorded(capture) => (
                 "Captured events (read-only)",
-                capture.outcome_text(),
+                capture.recorded_status(),
                 capture.text(),
             ),
             #[cfg(any(target_os = "linux", target_os = "macos"))]

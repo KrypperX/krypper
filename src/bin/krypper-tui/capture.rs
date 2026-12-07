@@ -16,6 +16,30 @@ const MAX_EVENTS: u64 = 1024;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 const MAX_TEXT_BYTES: usize = 4096;
 
+/// Text for the same read-only state at normal and narrow terminal widths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct EventStatus {
+    full: &'static str,
+    compact: &'static str,
+}
+
+impl EventStatus {
+    pub(super) const fn new(full: &'static str, compact: &'static str) -> Self {
+        Self { full, compact }
+    }
+
+    pub(super) fn label(self, width: u16) -> &'static str {
+        let width = usize::from(width);
+        if self.full.len() <= width {
+            self.full
+        } else if self.compact.len() <= width {
+            self.compact
+        } else {
+            ""
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct EventCapture {
     text: String,
@@ -143,15 +167,19 @@ impl EventCapture {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn live_status(&self, ended: bool) -> &'static str {
+    pub(super) fn live_status(&self, ended: bool) -> EventStatus {
         match self.outcome {
-            Some(TaskInvocationOutcome::Paused) => "Outcome: paused",
-            Some(TaskInvocationOutcome::Succeeded) => "Outcome: succeeded",
-            Some(TaskInvocationOutcome::Failed) => "Outcome: failed",
-            Some(TaskInvocationOutcome::Cancelled) => "Outcome: cancelled",
-            None if ended => "Stream ended; outcome unknown",
-            None if self.saw_activity => "Activity received",
-            None => "Waiting for task activity",
+            Some(TaskInvocationOutcome::Paused) => EventStatus::new("Outcome: paused", "Paused"),
+            Some(TaskInvocationOutcome::Succeeded) => {
+                EventStatus::new("Outcome: succeeded", "Succeeded")
+            }
+            Some(TaskInvocationOutcome::Failed) => EventStatus::new("Outcome: failed", "Failed"),
+            Some(TaskInvocationOutcome::Cancelled) => {
+                EventStatus::new("Outcome: cancelled", "Cancelled")
+            }
+            None if ended => EventStatus::new("Stream ended; outcome unknown", "Unknown"),
+            None if self.saw_activity => EventStatus::new("Activity received", "Activity"),
+            None => EventStatus::new("Waiting for task activity", "Waiting"),
         }
     }
 
@@ -163,13 +191,21 @@ impl EventCapture {
         (!self.text.is_empty()).then_some(self.text.as_str())
     }
 
-    pub(super) fn outcome_text(&self) -> &'static str {
+    pub(super) fn recorded_status(&self) -> EventStatus {
         match self.outcome {
-            Some(TaskInvocationOutcome::Paused) => "Recorded outcome: paused",
-            Some(TaskInvocationOutcome::Succeeded) => "Recorded outcome: succeeded",
-            Some(TaskInvocationOutcome::Failed) => "Recorded outcome: failed",
-            Some(TaskInvocationOutcome::Cancelled) => "Recorded outcome: cancelled",
-            None => "No outcome recorded",
+            Some(TaskInvocationOutcome::Paused) => {
+                EventStatus::new("Recorded outcome: paused", "Paused")
+            }
+            Some(TaskInvocationOutcome::Succeeded) => {
+                EventStatus::new("Recorded outcome: succeeded", "Succeeded")
+            }
+            Some(TaskInvocationOutcome::Failed) => {
+                EventStatus::new("Recorded outcome: failed", "Failed")
+            }
+            Some(TaskInvocationOutcome::Cancelled) => {
+                EventStatus::new("Recorded outcome: cancelled", "Cancelled")
+            }
+            None => EventStatus::new("No outcome recorded", "Unknown"),
         }
     }
 }
@@ -243,9 +279,12 @@ mod tests {
         let text = delta("first\n\tsecond");
         let capture = EventCapture::decode(&encode([text.clone()])).unwrap();
         assert_eq!(capture.text(), "first\n second");
-        assert_eq!(capture.outcome_text(), "No outcome recorded");
+        assert_eq!(capture.recorded_status().label(80), "No outcome recorded");
         let capture = EventCapture::decode(&encode([text, outcome(Uuid::new_v4())])).unwrap();
-        assert_eq!(capture.outcome_text(), "Recorded outcome: succeeded");
+        assert_eq!(
+            capture.recorded_status().label(80),
+            "Recorded outcome: succeeded"
+        );
     }
 
     #[test]

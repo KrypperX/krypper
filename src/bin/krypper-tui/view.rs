@@ -1,3 +1,4 @@
+use crate::capture::EventStatus;
 use crate::editor::{visible_line, visible_line_for_caret};
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
@@ -100,7 +101,7 @@ fn key_hints(running: bool, width: u16) -> &'static str {
 pub(super) fn render_events(
     frame: &mut Frame<'_>,
     title: &str,
-    outcome: &str,
+    outcome: EventStatus,
     text: &str,
     reply: &mut ReplyViewport,
 ) {
@@ -115,7 +116,7 @@ pub(super) fn render_events(
         Line::styled(title, Style::default().fg(Color::Cyan)),
         heading,
     );
-    frame.render_widget(Line::raw(outcome), status);
+    frame.render_widget(Line::raw(outcome.label(status.width)), status);
     if !body.is_empty() {
         let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
         let offset = reply.measure(paragraph.line_count(body.width), body.height);
@@ -393,7 +394,15 @@ mod tests {
         let extended = format!("{first}\n8\n9\nLATEST TAIL");
         let mut draw = |text: &str, viewport: &mut ReplyViewport| {
             terminal
-                .draw(|frame| render_events(frame, "Events", "Activity", text, viewport))
+                .draw(|frame| {
+                    render_events(
+                        frame,
+                        "Events",
+                        EventStatus::new("Activity", "Activity"),
+                        text,
+                        viewport,
+                    )
+                })
                 .unwrap();
             terminal
                 .backend()
@@ -426,6 +435,41 @@ mod tests {
         assert_eq!(viewport.measure(12, 6), 0);
         while viewport.page_down() {}
         assert_eq!(viewport.measure(15, 6), 9);
+    }
+
+    #[test]
+    fn event_status_is_unambiguous_on_narrow_terminals() {
+        let rows = [
+            (
+                EventStatus::new("Outcome: succeeded", "Succeeded"),
+                "Succeeded",
+            ),
+            (
+                EventStatus::new("Recorded outcome: failed", "Failed"),
+                "Failed",
+            ),
+            (
+                EventStatus::new("Stream ended; outcome unknown", "Unknown"),
+                "Unknown",
+            ),
+        ];
+        for (status, compact) in rows {
+            let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_events(frame, "Events", status, "", &mut ReplyViewport::default());
+                })
+                .unwrap();
+            let row: String = (0..12)
+                .map(|col| terminal.backend().buffer()[(col, 1)].symbol())
+                .collect();
+            assert_eq!(row.trim_end(), compact);
+            assert_eq!(status.label(1), "");
+        }
+        assert_eq!(
+            EventStatus::new("Outcome: succeeded", "Succeeded").label(32),
+            "Outcome: succeeded"
+        );
     }
 
     #[test]
