@@ -36,10 +36,10 @@ impl LiveEvents {
     }
 
     pub(super) fn update(&mut self) -> io::Result<bool> {
+        let previous = self.visible_revision();
         let Some(reader) = self.reader.as_mut() else {
             return Ok(false);
         };
-        let mut changed = false;
         // Bound each drain so input and shutdown still get a chance to run.
         for _ in 0..8 {
             match reader
@@ -49,16 +49,23 @@ impl LiveEvents {
                 Poll::Pending => break,
                 Poll::Ready(None) => {
                     self.reader = None;
-                    changed = true;
                     break;
                 }
                 Poll::Ready(Some(envelope)) => {
                     self.capture.apply(envelope)?;
-                    changed = true;
                 }
             }
         }
-        Ok(changed)
+        Ok(previous != self.visible_revision())
+    }
+
+    fn visible_revision(&self) -> (&'static str, usize) {
+        // Reply text only grows. Metadata still goes through the same
+        // validation, but it need not repaint when neither field changes.
+        (
+            self.capture.live_status(self.reader.is_none()),
+            self.capture.reply_text().map_or(0, str::len),
+        )
     }
 
     pub(super) fn next_poll(&self) -> Option<Instant> {
@@ -73,5 +80,49 @@ impl LiveEvents {
                 .reply_text()
                 .unwrap_or("No reply text received."),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krypper::streaming::{JsonlSink, StreamEmitter, StreamEvent};
+    use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn invalidates_only_visible_changes_and_unknown_eof() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut sink = StreamEmitter::new(JsonlSink::new(Vec::new()));
+        for position in 0..8 {
+            sink.emit(StreamEvent::ActivityPositionUpdated {
+                task_id: id.clone(),
+                lifecycle_position: position,
+                activity_position: position,
+            })
+            .unwrap();
+        }
+        for text in ["reply", "", "", "", "", "", "", ""] {
+            sink.emit(StreamEvent::TextDelta {
+                item_id: "reply".into(),
+                text: text.into(),
+            })
+            .unwrap();
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&sink.into_inner().into_inner()).unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut view = LiveEvents {
+            reader: Some(JsonlEventReader::new(BufReader::new(file), MAX_FRAME)),
+            capture: EventCapture::default(),
+        };
+
+        assert!(!view.update().unwrap());
+        assert_eq!(view.presentation().1, "Waiting for task activity");
+        assert!(view.update().unwrap());
+        assert_eq!(view.presentation().2, "reply");
+        assert!(view.update().unwrap());
+        assert_eq!(view.presentation().1, "Stream ended; outcome unknown");
+        assert!(!view.update().unwrap());
+        assert!(view.next_poll().is_none());
     }
 }
