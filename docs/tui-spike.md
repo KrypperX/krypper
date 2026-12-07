@@ -129,8 +129,11 @@ The viewer never changes the
 descriptor's flags or starts a producer. Keep terminal input and output
 separate from the pipe; Windows does not provide this mode yet.
 
-The screen shows bounded text and a generic indicator when task activity
-arrives. The live reply follows the latest text. Page Up holds an earlier
+The screen shows bounded text and an indicator when task activity arrives.
+A file-read event can display the fixed label `Activity: file read`, even when
+the same batch also reports a continuation. Other actions use a generic label.
+The panel does not show paths, arguments, or tool-call IDs.
+The live reply follows the latest text. Page Up holds an earlier
 reading position while more text arrives; Page Down at the bottom resumes
 following. A recorded capture still opens at the beginning. The live viewer
 does not show raw tool output or act on events. A terminal

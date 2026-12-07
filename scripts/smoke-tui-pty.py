@@ -486,7 +486,7 @@ def smoke_live_events(binary, cli):
                     screen.feed(wait_for(master, b"read-only"))
                     producer.stdin.write(b"read sample.txt\ncontinue\n")
                     producer.stdin.flush()
-                    screen.wait_for(master, b"Activity received")
+                    screen.wait_for(master, b"Activity: file read")
                     if producer.poll() is not None:
                         raise RuntimeError("activity was not displayed before the real CLI finished")
                     if detach_early:
@@ -520,6 +520,7 @@ def smoke_live_events(binary, cli):
         os.close(slave)
         os.close(master)
     print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
+    print("Unix PTY: typed file-read activity displayed without raw file contents")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
     print("Unix PTY: invalid live event rejected without echo; terminal restored")
 
