@@ -27,7 +27,7 @@ def wait_for(fd, marker, timeout=12):
             break
         seen.extend(data)
         if marker in seen:
-            return
+            return bytes(seen)
         if len(seen) > 65536:
             raise RuntimeError("unexpected amount of terminal output")
     raise RuntimeError(f"missing terminal text {marker!r}; tail={bytes(seen[-240:])!r}")
@@ -224,6 +224,114 @@ def smoke_event_capture(binary):
     print("Unix PTY: read-only event capture and invalid-input terminal preservation verified")
 
 
+def smoke_live_events(binary, cli):
+    master, slave = pty.openpty()
+    original = termios.tcgetattr(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+
+    def viewer(fd):
+        return subprocess.Popen(
+            [str(binary), "--take-terminal", "--follow-events-fd", str(fd)],
+            stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
+            start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+        )
+
+    def reap(proc):
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    capture = producer = None
+    try:
+        fd, writer = os.pipe()
+        try:
+            refused = subprocess.run(
+                [str(binary), "--take-terminal", "--follow-events-fd", str(fd)],
+                stdin=slave, stdout=slave, stderr=subprocess.PIPE, pass_fds=(fd,),
+                start_new_session=True, timeout=5, check=False,
+            )
+            if (
+                refused.returncode == 0 or b"nonblocking read end" not in refused.stderr
+                or termios.tcgetattr(slave) != original or select.select([master], [], [], 0)[0]
+            ):
+                raise RuntimeError("blocking pipe must be refused before terminal takeover")
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            wait_for(master, b"read-only")
+            frame = (
+                json.dumps(dict(version=1, sequence=1, type="text_delta", item_id="reply",
+                                text="LIVE-REPLY")) + "\n"
+            ).encode()
+            os.write(writer, frame[:10])
+            time.sleep(0.1)
+            os.write(writer, frame[10:])
+            wait_for(master, b"LIVE-REPLY")
+            os.write(writer, b'{"version":')
+            time.sleep(0.1)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("partial frame prevented safe Escape")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+
+        fd, writer = os.pipe()
+        os.close(writer)
+        try:
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            wait_for(master, b"unknown")
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("stream EOF without outcome did not stay unknown")
+        finally:
+            reap(capture)
+            os.close(fd)
+
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+            producer = subprocess.Popen(
+                [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                 "--task-history-events", "--max-actions", "3", "--goal", "live event smoke"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                cwd=directory, env={"HOME": directory, "PATH": os.defpath},
+            )
+            fd = producer.stdout.fileno()
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            producer.stdout.close()
+            wait_for(master, b"read-only")
+            producer.stdin.write(b"read sample.txt\ncontinue\n")
+            producer.stdin.flush()
+            during = wait_for(master, b"Activity")
+            if b"SYNTHETIC_ONLY" in during:
+                raise RuntimeError("raw task data was displayed")
+            if producer.poll() is not None:
+                raise RuntimeError("event was not observed while the real CLI was still running")
+            producer.stdin.write(b"complete finished\n")
+            producer.stdin.close()
+            if producer.wait(timeout=5) != 0:
+                raise RuntimeError("real CLI task failed")
+            # Make Ratatui redraw the whole outcome, not only the changed
+            # cells between the activity and outcome labels.
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 34, 0, 0))
+            capture.send_signal(signal.SIGWINCH)
+            wait_for(master, b"succeeded")
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("live view failed to restore terminal")
+    finally:
+        reap(capture)
+        reap(producer)
+        os.close(slave)
+        os.close(master)
+    print("Unix PTY: real CLI activity displayed before its outcome; EOF and partial-frame Escape verified")
+
+
 def stall_output(slave):
     # Model a host that no longer reads the PTY. Fill the queue through a
     # separate descriptor without changing flow control or inherited flags.
@@ -371,11 +479,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--measure-linux", action="store_true", help="read local Linux /proc metrics")
+    parser.add_argument("--cli-binary", type=Path, help="exercise real CLI live event delivery")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     smoke(binary, args.measure_linux)
     smoke_compact(binary)
     smoke_event_capture(binary)
+    if args.cli_binary:
+        smoke_live_events(binary, args.cli_binary.resolve(strict=True))
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)

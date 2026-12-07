@@ -1,8 +1,10 @@
-//! Explicit, offline TUI integration spike; the regular CLI is unchanged.
+//! Opt-in terminal preview and read-only event views; the regular CLI is unchanged.
 
 mod adapter;
 mod capture;
 mod editor;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod live;
 mod terminal_output;
 mod view;
 #[cfg(windows)]
@@ -54,29 +56,90 @@ fn run() -> io::Result<ExitCode> {
         }
         (Some(option), None, None, None) if option == "--take-terminal" => run_interactive(None),
         (Some(take), Some(view), Some(fd), None)
-            if take == "--take-terminal" && view == "--view-events-fd" =>
+            if take == "--take-terminal"
+                && (view == "--view-events-fd" || view == "--follow-events-fd") =>
         {
             let fd = fd.to_str().and_then(|text| text.parse::<i32>().ok());
             let fd = fd.filter(|fd| *fd >= 3).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "expected a capture descriptor >= 3")
+                io::Error::new(io::ErrorKind::InvalidInput, "expected a capture descriptor >= 3 (or a live event descriptor >= 3)")
             })?;
-            run_interactive(Some(fd))
+            if view == "--view-events-fd" {
+                return run_interactive(Some(EventInput::Recorded(fd)));
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                run_interactive(Some(EventInput::Live(fd)))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "live event view is available only on Linux and macOS",
+                ))
+            }
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "use krypper-tui --take-terminal [--view-events-fd FD] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
+            "use krypper-tui --take-terminal [--view-events-fd FD | --follow-events-fd FD] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
         )),
     }
 }
 
-fn run_interactive(capture_fd: Option<i32>) -> io::Result<ExitCode> {
+enum EventInput {
+    Recorded(i32),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Live(i32),
+}
+
+enum EventView {
+    Recorded(EventCapture),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Live(live::LiveEvents),
+}
+
+impl EventView {
+    fn update(&mut self) -> io::Result<bool> {
+        match self {
+            Self::Recorded(_) => Ok(false),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Live(source) => source.update(),
+        }
+    }
+
+    fn next_poll(&self) -> Option<Instant> {
+        match self {
+            Self::Recorded(_) => None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Live(source) => source.next_poll(),
+        }
+    }
+
+    fn presentation(&self) -> (&'static str, &'static str, &str) {
+        match self {
+            Self::Recorded(capture) => (
+                "Captured events (read-only)",
+                capture.outcome_text(),
+                capture.text(),
+            ),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Live(source) => source.presentation(),
+        }
+    }
+}
+
+fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "krypper-tui requires an interactive terminal",
         ));
     }
-    let capture = capture_fd.map(EventCapture::from_fd).transpose()?;
+    let mut events = match event_input {
+        Some(EventInput::Recorded(fd)) => Some(EventView::Recorded(EventCapture::from_fd(fd)?)),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some(EventInput::Live(fd)) => Some(EventView::Live(live::LiveEvents::from_fd(fd)?)),
+        None => None,
+    };
     // The caller explicitly grants exclusive use of an ordinary terminal screen.
     // Terminal handles alone cannot tell us whether a launcher owns its display.
     let shutdown = Shutdown::install()?;
@@ -90,8 +153,8 @@ fn run_interactive(capture_fd: Option<i32>) -> io::Result<ExitCode> {
         || started,
         || {
             let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
-            match &capture {
-                Some(capture) => view_capture(&mut terminal, &shutdown, capture),
+            match &mut events {
+                Some(events) => view_events(&mut terminal, &shutdown, events),
                 None => interact(&mut terminal, &shutdown),
             }
         },
@@ -286,10 +349,10 @@ fn requests_line_break(key: KeyEvent) -> bool {
         )
 }
 
-fn view_capture(
+fn view_events(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
-    capture: &EventCapture,
+    events: &mut EventView,
 ) -> io::Result<ExitCode> {
     let mut viewport = view::ReplyViewport::start_at_top();
     let mut redraw = true;
@@ -297,11 +360,14 @@ fn view_capture(
         if let Some(code) = shutdown.exit_code() {
             return Ok(code);
         }
+        redraw |= events.update()?;
         if redraw {
-            terminal.draw(|frame| view::render_capture(frame, capture, &mut viewport))?;
+            let (heading, status, text) = events.presentation();
+            terminal
+                .draw(|frame| view::render_events(frame, heading, status, text, &mut viewport))?;
             redraw = false;
         }
-        if !shutdown.wait_for_event(None)? || shutdown.requested() {
+        if !shutdown.wait_for_event(events.next_poll())? || shutdown.requested() {
             continue;
         }
         match event::read() {

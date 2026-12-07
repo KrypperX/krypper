@@ -2,7 +2,7 @@
 
 use krypper::streaming::TaskInvocationOutcome;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-use krypper::streaming::{JsonlEventReader, StreamEvent};
+use krypper::streaming::{JsonlEventReader, StreamEnvelope, StreamEvent};
 use std::io;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::num::NonZeroUsize;
@@ -16,9 +16,16 @@ const MAX_EVENTS: u64 = 1024;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 const MAX_TEXT_BYTES: usize = 4096;
 
+#[derive(Default)]
 pub(super) struct EventCapture {
     text: String,
     outcome: Option<TaskInvocationOutcome>,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    task: Option<Uuid>,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    last_text_item: Option<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    saw_activity: bool,
 }
 
 impl EventCapture {
@@ -33,25 +40,13 @@ impl EventCapture {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use std::fs::File;
-            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
             use std::os::unix::fs::FileExt;
 
-            // Duplicate the caller's already-open handle, never an input path.
-            // SAFETY: F_DUPFD_CLOEXEC takes only integer arguments and, on
-            // success, returns a new owned descriptor with close-on-exec set.
-            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
-            if copy < 0 {
-                return Err(invalid("capture descriptor is not open"));
-            }
-            // SAFETY: This descriptor was freshly allocated by fcntl above.
-            let file = File::from(unsafe { OwnedFd::from_raw_fd(copy) });
+            let (file, flags) = duplicate_input(fd)?;
             if !file.metadata()?.is_file() {
                 return Err(invalid("event capture must be a regular file"));
             }
-            // SAFETY: F_GETFL checks an owned FD and uses no pointer arguments.
-            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-            if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY {
+            if flags & libc::O_ACCMODE != libc::O_RDONLY {
                 return Err(invalid("capture descriptor must be read-only"));
             }
 
@@ -78,70 +73,94 @@ impl EventCapture {
         }
         let budget = NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap_or(NonZeroUsize::MIN);
         let mut reader = JsonlEventReader::new(bytes, budget);
-        let mut task = None;
-        let mut last_text_item = None;
-        let mut capture = Self {
-            text: String::new(),
-            outcome: None,
-        };
+        let mut capture = Self::default();
         while let Some(envelope) = reader
             .next_event()
             .map_err(|error| invalid(error.to_string()))?
         {
-            if envelope.sequence > MAX_EVENTS || capture.outcome.is_some() {
-                return Err(invalid(
-                    "too many events or events after the recorded outcome",
-                ));
-            }
-            match envelope.event {
-                StreamEvent::TextDelta { item_id, text } => {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    if last_text_item.as_ref().is_some_and(|id| id != &item_id) {
-                        if capture.text.len() == MAX_TEXT_BYTES {
-                            return Err(invalid("oversized event capture text"));
-                        }
-                        capture.text.push('\n');
-                    }
-                    last_text_item = Some(item_id);
-                    for ch in text.chars() {
-                        let ch = if ch == '\t' { ' ' } else { ch };
-                        if (ch.is_control() && ch != '\n')
-                            || capture.text.len() + ch.len_utf8() > MAX_TEXT_BYTES
-                        {
-                            return Err(invalid("unsafe or oversized event capture text"));
-                        }
-                        capture.text.push(ch);
-                    }
-                }
-                StreamEvent::TaskOutcome {
-                    task_id, outcome, ..
-                } => {
-                    bind_task(&mut task, &task_id)?;
-                    capture.outcome = Some(outcome);
-                }
-                StreamEvent::TurnStarted { task_id, .. }
-                | StreamEvent::TurnCompleted { task_id, .. }
-                | StreamEvent::ProcessOutputDelta { task_id, .. }
-                | StreamEvent::ActivityPositionUpdated { task_id, .. }
-                | StreamEvent::TaskLifecycleChanged { task_id, .. }
-                | StreamEvent::TaskActivityRecorded { task_id, .. } => {
-                    bind_task(&mut task, &task_id)?;
-                }
-                // No raw tool, process, diagnostic or approval data is shown.
-                _ => {}
-            }
+            capture.apply(envelope)?;
         }
         Ok(capture)
     }
 
-    pub(super) fn text(&self) -> &str {
-        if self.text.is_empty() {
-            "No reply text recorded."
-        } else {
-            &self.text
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    pub(super) fn apply(&mut self, envelope: StreamEnvelope) -> io::Result<()> {
+        if envelope.sequence > MAX_EVENTS || self.outcome.is_some() {
+            return Err(invalid("too many events or events after the outcome"));
         }
+        match envelope.event {
+            StreamEvent::TextDelta { item_id, text } => {
+                if text.is_empty() {
+                    return Ok(());
+                }
+                let separator = self
+                    .last_text_item
+                    .as_ref()
+                    .is_some_and(|id| id != &item_id);
+                if self
+                    .text
+                    .len()
+                    .saturating_add(text.len())
+                    .saturating_add(usize::from(separator))
+                    > MAX_TEXT_BYTES
+                    || text
+                        .chars()
+                        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+                {
+                    return Err(invalid("unsafe or oversized event capture text"));
+                }
+                if separator {
+                    self.text.push('\n');
+                }
+                self.last_text_item = Some(item_id);
+                self.text
+                    .extend(text.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
+            }
+            StreamEvent::TaskOutcome {
+                task_id, outcome, ..
+            } => {
+                bind_task(&mut self.task, &task_id)?;
+                self.outcome = Some(outcome);
+            }
+            StreamEvent::TaskActivityRecorded { task_id, .. } => {
+                bind_task(&mut self.task, &task_id)?;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    self.saw_activity = true;
+                }
+            }
+            StreamEvent::TurnStarted { task_id, .. }
+            | StreamEvent::TurnCompleted { task_id, .. }
+            | StreamEvent::ProcessOutputDelta { task_id, .. }
+            | StreamEvent::ActivityPositionUpdated { task_id, .. }
+            | StreamEvent::TaskLifecycleChanged { task_id, .. } => {
+                bind_task(&mut self.task, &task_id)?;
+            }
+            // No raw tool, process, diagnostic or approval data is shown.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn live_status(&self, ended: bool) -> &'static str {
+        match self.outcome {
+            Some(TaskInvocationOutcome::Paused) => "Outcome: paused",
+            Some(TaskInvocationOutcome::Succeeded) => "Outcome: succeeded",
+            Some(TaskInvocationOutcome::Failed) => "Outcome: failed",
+            Some(TaskInvocationOutcome::Cancelled) => "Outcome: cancelled",
+            None if ended => "Stream ended; outcome unknown",
+            None if self.saw_activity => "Activity received",
+            None => "Waiting for task activity",
+        }
+    }
+
+    pub(super) fn text(&self) -> &str {
+        self.reply_text().unwrap_or("No reply text recorded.")
+    }
+
+    pub(super) fn reply_text(&self) -> Option<&str> {
+        (!self.text.is_empty()).then_some(self.text.as_str())
     }
 
     pub(super) fn outcome_text(&self) -> &'static str {
@@ -153,6 +172,27 @@ impl EventCapture {
             None => "No outcome recorded",
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn duplicate_input(fd: i32) -> io::Result<(std::fs::File, i32)> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    // Duplicate the caller's already-open handle, never an input path.
+    // SAFETY: F_DUPFD_CLOEXEC takes only integer arguments and returns a new
+    // owned descriptor on success.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(invalid("capture descriptor is not open"));
+    }
+    // SAFETY: fcntl freshly allocated this descriptor above.
+    let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(copy) });
+    // SAFETY: F_GETFL checks an owned FD and takes no pointer arguments.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(invalid("cannot read descriptor access flags"));
+    }
+    Ok((file, flags))
 }
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]

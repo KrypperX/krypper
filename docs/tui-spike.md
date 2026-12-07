@@ -118,6 +118,33 @@ The capture must be a complete regular file (up to 256 KiB and 1024 events,
 with up to 4 KiB of displayable reply text). Invalid captures are rejected
 before terminal takeover. Windows retains the existing interactive preview.
 
+## Read-only live event pipe
+
+On Linux or macOS, a local host may pass the existing CLI JSONL invocation
+over an inherited pipe to `krypper-tui --take-terminal --follow-events-fd FD`.
+The host must retain control of the producer and its input, set its pipe's
+read end nonblocking before handing it to the viewer, and leave the viewer
+as the only reader without changing the flags. The FD must be at least 3.
+The viewer never changes the
+descriptor's flags or starts a producer. Keep terminal input and output
+separate from the pipe; Windows does not provide this mode yet.
+
+The screen shows bounded text and a generic indicator when task activity
+arrives. It does not show raw tool output or act on events. A terminal
+outcome is shown only if it is received; EOF without one leaves the
+outcome unknown. The viewer handles one invocation, at most 1,024 events
+of 16 KiB each and up to 4 KiB of displayable text. Malformed or oversized
+frames stop the view without showing raw input. Escape exits the viewer
+without sending any task cancellation or command to the producer. It closes
+the view's pipe; the producer may observe a disconnected output consumer.
+
+With both binaries built as above, the native smoke uses a real local CLI
+and proves the view displays activity before that CLI finishes:
+
+```sh
+python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
+```
+
 ## Saved-task boundary
 
 The interactive fixture still does not save or resume tasks. To copy the

@@ -1,4 +1,3 @@
-use crate::capture::EventCapture;
 use crate::editor::{visible_line, visible_line_for_caret};
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
@@ -97,9 +96,11 @@ fn key_hints(running: bool, width: u16) -> &'static str {
         .unwrap_or_default()
 }
 
-pub(super) fn render_capture(
+pub(super) fn render_events(
     frame: &mut Frame<'_>,
-    capture: &EventCapture,
+    title: &str,
+    outcome: &str,
+    text: &str,
     reply: &mut ReplyViewport,
 ) {
     let [heading, status, body, keys] = Layout::vertical([
@@ -110,15 +111,12 @@ pub(super) fn render_capture(
     ])
     .areas(frame.area());
     frame.render_widget(
-        Line::styled(
-            "Captured events (read-only)",
-            Style::default().fg(Color::Cyan),
-        ),
+        Line::styled(title, Style::default().fg(Color::Cyan)),
         heading,
     );
-    frame.render_widget(Line::raw(capture.outcome_text()), status);
+    frame.render_widget(Line::raw(outcome), status);
     if !body.is_empty() {
-        let paragraph = Paragraph::new(capture.text()).wrap(Wrap { trim: false });
+        let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
         let offset = reply.measure(paragraph.line_count(body.width), body.height);
         frame.render_widget(paragraph.scroll((offset, 0)), body);
     } else {

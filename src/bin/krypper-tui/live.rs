@@ -1,0 +1,77 @@
+//! Read-only provider-neutral projection of one caller-owned CLI event pipe.
+
+use crate::capture::{duplicate_input, EventCapture};
+use krypper::streaming::JsonlEventReader;
+use std::fs::File;
+use std::io::{self, BufReader};
+use std::num::NonZeroUsize;
+use std::os::unix::fs::FileTypeExt;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+const MAX_FRAME: NonZeroUsize = NonZeroUsize::new(16 * 1024).unwrap();
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+
+pub(super) struct LiveEvents {
+    reader: Option<JsonlEventReader<BufReader<File>>>,
+    capture: EventCapture,
+}
+
+impl LiveEvents {
+    pub(super) fn from_fd(fd: i32) -> io::Result<Self> {
+        let (file, flags) = duplicate_input(fd)?;
+        if !file.metadata()?.file_type().is_fifo()
+            || flags & libc::O_ACCMODE != libc::O_RDONLY
+            || flags & libc::O_NONBLOCK == 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "live events require a caller-owned nonblocking read end of a pipe",
+            ));
+        }
+        Ok(Self {
+            reader: Some(JsonlEventReader::new(BufReader::new(file), MAX_FRAME)),
+            capture: EventCapture::default(),
+        })
+    }
+
+    pub(super) fn update(&mut self) -> io::Result<bool> {
+        let Some(reader) = self.reader.as_mut() else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        // Bound each drain so input and shutdown still get a chance to run.
+        for _ in 0..8 {
+            match reader
+                .poll_event()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?
+            {
+                Poll::Pending => break,
+                Poll::Ready(None) => {
+                    self.reader = None;
+                    changed = true;
+                    break;
+                }
+                Poll::Ready(Some(envelope)) => {
+                    self.capture.apply(envelope)?;
+                    changed = true;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn next_poll(&self) -> Option<Instant> {
+        self.reader.as_ref().map(|_| Instant::now() + POLL_INTERVAL)
+    }
+
+    pub(super) fn presentation(&self) -> (&'static str, &'static str, &str) {
+        (
+            "Live events (read-only)",
+            self.capture.live_status(self.reader.is_none()),
+            self.capture
+                .reply_text()
+                .unwrap_or("No reply text received."),
+        )
+    }
+}
