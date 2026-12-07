@@ -1,5 +1,6 @@
 //! Bounded local draft editing. It does not own task or session state.
 
+use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::Span;
 
@@ -127,14 +128,19 @@ fn boundaries(text: &str) -> Vec<usize> {
 
 pub(super) fn visible_line(line: &str, cursor: usize, width: u16) -> (&str, u16) {
     let mut start = 0;
-    let mut col = Span::raw(&line[..cursor]).width();
+    let prefix = Span::raw(&line[..cursor]);
+    // Match the renderer cell-by-cell, including halfwidth sound marks.
+    let mut col: usize = prefix
+        .styled_graphemes(Style::default())
+        .map(|cluster| usize::from(cluster.symbol.cell_width()))
+        .sum();
     let width = usize::from(width);
-    for cluster in Span::raw(&line[..cursor]).styled_graphemes(Style::default()) {
+    for cluster in prefix.styled_graphemes(Style::default()) {
         if col <= width {
             break;
         }
         start += cluster.symbol.len();
-        col = col.saturating_sub(Span::raw(cluster.symbol).width());
+        col = col.saturating_sub(usize::from(cluster.symbol.cell_width()));
     }
     (&line[start..], col.min(width) as u16)
 }
@@ -189,6 +195,34 @@ mod tests {
         assert!(!input.insert('\n'));
         assert!(input.backspace());
         assert!(input.insert('x'));
+    }
+
+    #[test]
+    fn caret_matches_renderer_width_for_halfwidth_katakana_cluster() {
+        let mut input = draft("ｶﾞx");
+        assert!(input.left());
+        assert_eq!(input.cursor(), "ｶﾞ".len());
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::text::Line;
+        use ratatui::widgets::Widget;
+        let area = Rect::new(0, 0, 12, 1);
+        let mut buf = Buffer::empty(area);
+        Line::raw(input.text()).render(area, &mut buf);
+        let x_col = buf
+            .content()
+            .iter()
+            .position(|cell| cell.symbol() == "x")
+            .unwrap() as u16;
+        assert_eq!(x_col, "ｶﾞ".cell_width());
+        assert_eq!(
+            visible_line(input.text(), input.cursor(), 12),
+            ("ｶﾞx", x_col)
+        );
+        assert_eq!(
+            visible_line(input.text(), input.cursor(), x_col - 1),
+            ("x", 0)
+        );
     }
 
     #[test]
