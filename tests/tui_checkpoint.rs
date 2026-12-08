@@ -3,6 +3,46 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[test]
+fn tui_help_is_available_without_taking_over_a_terminal() {
+    let workspace = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+            .current_dir(workspace.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = invoke(&["--help"]);
+    assert!(help.status.success(), "{:?}", help.stderr);
+    assert!(help.stderr.is_empty());
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(text.contains("krypper-tui --take-terminal"));
+    assert!(text.contains("does not connect a model"));
+    assert!(!text.contains('\x1b'));
+
+    let offers_read_only_modes = cfg!(any(target_os = "linux", target_os = "macos"));
+    for option in [
+        "--view-events-fd FD",
+        "--follow-events-fd FD",
+        "--inspect-checkpoint FILE",
+    ] {
+        assert_eq!(text.contains(option), offers_read_only_modes, "{option}");
+    }
+    let short = invoke(&["-h"]);
+    assert!(short.status.success());
+    assert!(short.stderr.is_empty());
+    assert_eq!(short.stdout, text.as_bytes());
+
+    let unapproved = invoke(&[]);
+    assert!(!unapproved.status.success());
+    assert!(unapproved.stdout.is_empty());
+    let combined = invoke(&["--help", "--take-terminal"]);
+    assert!(!combined.status.success());
+    assert!(combined.stdout.is_empty());
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+}
+
 fn inspect(workspace: &Path, checkpoint: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
         .current_dir(workspace)

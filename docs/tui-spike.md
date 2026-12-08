@@ -1,5 +1,8 @@
 # Offline TUI integration spike
 
+Use `krypper-tui --help` (or `-h`) to see the modes available on your platform
+without taking over the terminal.
+
 Run the separate, opt-in binary from an interactive terminal:
 
 ```sh
