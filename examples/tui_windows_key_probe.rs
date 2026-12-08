@@ -139,8 +139,10 @@ mod windows {
                 record(VK_MENU, 0xde42, false, 0),
                 // Alt-only numpad composition suppresses the digit.
                 record(VK_NUMPAD1, '1' as u16, true, LEFT_ALT | NUM_LOCK),
-                // Combined text without a modifier history is not enough for AltGr.
+                // Without a modifier history, preserve Ctrl+Alt even for
+                // the same printable character used in the paired AltGr case.
                 record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                record(0x51, '@' as u16, true, LEFT_CTRL | RIGHT_ALT),
                 record(VK_MENU, 0, false, 0),
                 // Windows' paired modifier records for an AltGr press.
                 record(VK_CONTROL, 0, true, LEFT_CTRL),
@@ -179,6 +181,7 @@ mod windows {
                 k('🙂', plain, Press),
                 k('🙂', plain, Press),
                 k('c', ctrl | alt, Press),
+                k('@', ctrl | alt, Press),
                 k('@', plain, Press),
                 k('@', plain, Release),
                 k('ç', plain, Press),
@@ -249,10 +252,11 @@ mod windows {
                 &[
                     second,
                     record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                    record(0x51, '@' as u16, true, LEFT_CTRL | RIGHT_ALT),
                     record(VK_MENU, 0, false, 0),
                     record(VK_F2, 0, true, 0),
                 ],
-                &[k('c', ctrl | alt, Press)],
+                &[k('c', ctrl | alt, Press), k('@', ctrl | alt, Press)],
             )?;
         }
         Ok(())
