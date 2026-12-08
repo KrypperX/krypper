@@ -155,12 +155,17 @@ pub(super) fn render(
         .min(2)
         .min(usize::from(frame.area().height.saturating_sub(12))) as u16;
     let state = snapshot.map(|view| view.state);
-    let status_height = u16::from(state.is_some() || line_count > 1);
+    let height = frame.area().height;
+    // Keep the composer and caret usable on a one-row terminal. Allocate the
+    // real task state (or draft line count) next, then the transcript and hints.
+    let input_height = u16::from(height > 0) + extra_rows;
+    let status_height = u16::from(height >= 2 && (state.is_some() || line_count > 1));
+    let keys_height = u16::from(height >= input_height + status_height + 2);
     let [body, status, input_area, keys] = Layout::vertical([
-        Constraint::Min(1),
+        Constraint::Min(0),
         Constraint::Length(status_height),
-        Constraint::Length(1 + extra_rows),
-        Constraint::Length(1),
+        Constraint::Length(input_height),
+        Constraint::Length(keys_height),
     ])
     .areas(frame.area());
     let color = match state {
@@ -716,6 +721,60 @@ mod tests {
                 before.x < end.x,
                 "{final_grapheme:?}: {before:?} vs {end:?}"
             );
+        }
+    }
+
+    #[test]
+    fn short_preview_keeps_the_composer_and_caret_before_secondary_rows() {
+        let run = Run::start().unwrap();
+        let running = run.snapshot().unwrap();
+        let cases: &[(&str, Option<FrontendTaskSnapshot>, &[&str], u16)] = &[
+            ("draft", None, &["› draft"], 0),
+            ("draft", None, &["Krypper preview", "› draft"], 1),
+            ("first\ndraft", None, &["draft (2 lines)", "› draft"], 1),
+            ("draft", Some(running), &["› draft"], 0),
+            ("draft", Some(running), &["running", "› draft"], 1),
+            (
+                "draft",
+                Some(running),
+                &["You: sample", "running", "› draft"],
+                2,
+            ),
+            (
+                "draft",
+                Some(running),
+                &[
+                    "You: sample",
+                    "running",
+                    "› draft",
+                    "Ctrl+C: cancel | Esc: exit",
+                ],
+                2,
+            ),
+        ];
+        for (input, snapshot, expected, caret_y) in cases {
+            let mut terminal = Terminal::new(TestBackend::new(32, expected.len() as u16)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        input,
+                        input.len(),
+                        if snapshot.is_some() { "sample" } else { "" },
+                        "",
+                        *snapshot,
+                        &mut ReplyViewport::start_at_top(),
+                    )
+                })
+                .unwrap();
+            for (y, expected) in expected.iter().enumerate() {
+                let row: String = (0..32)
+                    .map(|x| terminal.backend().buffer()[(x, y as u16)].symbol())
+                    .collect();
+                assert_eq!(row.trim_end(), *expected, "row {y} for {input:?}");
+            }
+            let caret = terminal.get_cursor_position().unwrap();
+            assert_eq!((caret.x, caret.y), (7, *caret_y));
         }
     }
 
