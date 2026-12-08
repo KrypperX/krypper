@@ -83,7 +83,7 @@ def measure_idle_live_view(binary):
             start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
         )
         # Keep the write end open and empty: EOF would stop the live reader.
-        StatusRow(80).wait_for(master, b"Waiting for task activity")
+        StatusRow(80, rows=(3,)).wait_for(master, b" Waiting for task activity", row=3)
         report_linux_measurement("Live view, open idle pipe", binary, proc.pid, start)
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
@@ -292,7 +292,7 @@ def smoke_event_capture(binary):
     proc = None
     try:
         original = termios.tcgetattr(slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / "events.jsonl"
             def args(fd):
@@ -347,7 +347,18 @@ def smoke_event_capture(binary):
                     args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
                     start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
                 )
-                output = wait_for(master, b"CAPTURED-REPLY")
+                # Collect through the final cursor move in the initial frame.
+                output = wait_for(master, b"\x1b[23;79H")
+                screen = StatusRow(80, rows=(1, 2, 3, 4, 24))
+                screen.feed(output)
+                if (
+                    screen.rows[1].strip() or screen.rows[24].strip()
+                    or screen.rows[2].rstrip() != b" Captured events (read-only)"
+                    or screen.rows[3].rstrip() != b" Recorded outcome: succeeded"
+                    or screen.rows[4].rstrip() != b" CAPTURED-REPLY"
+                ):
+                    raise RuntimeError("wide recorded viewer lost its inset, outcome or reply")
+                print("Unix PTY 80x24: recorded viewer shows inset, outcome and reply")
                 os.write(master, b"\x1b")
                 output += wait_for(master, b"\x1b[?1049l")
                 if (

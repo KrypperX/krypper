@@ -98,6 +98,16 @@ fn key_hints(running: bool, width: u16) -> &'static str {
         .unwrap_or_default()
 }
 
+fn content_area(area: Rect) -> Rect {
+    // Keep the same inset across TUI screens. Small terminals keep every
+    // available cell for the transcript, status or composer.
+    if area.width >= 64 && area.height >= 16 {
+        Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+    } else {
+        area
+    }
+}
+
 pub(super) fn render_events(
     frame: &mut Frame<'_>,
     title: &str,
@@ -105,7 +115,7 @@ pub(super) fn render_events(
     text: &str,
     reply: &mut ReplyViewport,
 ) {
-    let area = frame.area();
+    let area = content_area(frame.area());
     // Reserve the authoritative status first and a transcript row next.
     // The title and shortcuts can disappear on short terminals without
     // changing the meaning of the status or the actual keyboard controls.
@@ -150,14 +160,7 @@ pub(super) fn render(
     snapshot: Option<FrontendTaskSnapshot>,
     reply: &mut ReplyViewport,
 ) {
-    let area = frame.area();
-    // Leave room around the open layout on standard terminals. Compact
-    // terminals keep every row and column available for text and the caret.
-    let area = if area.width >= 64 && area.height >= 16 {
-        Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
-    } else {
-        area
-    };
+    let area = content_area(frame.area());
     let line_count = input.split('\n').count();
     let extra_rows = (line_count - 1)
         .min(2)
@@ -284,6 +287,44 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn spacious_read_only_views_leave_the_same_inset_and_keep_the_outcome() {
+        for (title, status) in [
+            ("Captured events (read-only)", "Recorded outcome: succeeded"),
+            ("Live events (read-only)", "Outcome: succeeded"),
+        ] {
+            let label = EventStatus::new(status, "Succeeded");
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let transcript = "x".repeat(160);
+            terminal
+                .draw(|frame| {
+                    render_events(
+                        frame,
+                        title,
+                        label,
+                        &transcript,
+                        &mut ReplyViewport::start_at_top(),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for y in 0..24 {
+                for x in 0..80 {
+                    if x == 0 || x == 79 || y == 0 || y == 23 {
+                        assert_eq!(buffer[(x, y)].symbol(), " ", "{title} ({x}, {y})");
+                    }
+                }
+            }
+            let row = |y| (1..79).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            assert_eq!(row(1).trim_end(), title);
+            assert_eq!(row(2).trim_end(), status);
+            assert_eq!(row(3).len(), 78);
+            assert!(row(3).bytes().all(|b| b == b'x'));
+            let cursor = terminal.get_cursor_position().unwrap();
+            assert_eq!((cursor.x, cursor.y), (78, 22));
+        }
     }
 
     #[test]
