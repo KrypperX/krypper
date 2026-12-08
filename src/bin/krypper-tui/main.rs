@@ -47,6 +47,10 @@ fn main() -> ExitCode {
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next(), args.next()) {
+        (Some(option), None, None, None) if option == "--help" || option == "-h" => {
+            write_help(io::stdout().lock())?;
+            Ok(ExitCode::SUCCESS)
+        }
         (Some(option), Some(path), None, None) if option == "--inspect-checkpoint" => {
             let saved = krypper::cli::inspect_local_saved_task(Path::new(&path))?;
             let mut output = io::stdout().lock();
@@ -85,6 +89,30 @@ fn run() -> io::Result<ExitCode> {
             "use krypper-tui --take-terminal [--view-events-fd FD | --follow-events-fd FD] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
         )),
     }
+}
+
+fn write_help(mut output: impl Write) -> io::Result<()> {
+    writeln!(
+        output,
+        "Krypper TUI\n\n\
+         Usage:\n  \
+         krypper-tui --help\n  \
+         krypper-tui --take-terminal\n\n\
+         The interactive preview uses scripted replies and does not connect a model.\n\
+         Use --take-terminal only in a standalone terminal you control."
+    )?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    writeln!(
+        output,
+        "\nRead-only modes (Linux and macOS):\n  \
+         krypper-tui --take-terminal --view-events-fd FD\n  \
+         krypper-tui --take-terminal --follow-events-fd FD\n  \
+         krypper-tui --inspect-checkpoint FILE\n\n\
+         Use an inherited read-only descriptor (FD >= 3): a regular file for\n\
+         recorded events or a nonblocking pipe for live events. Checkpoint\n\
+         inspection prints saved identity and state without resuming the task."
+    )?;
+    output.flush()
 }
 
 enum EventInput {
