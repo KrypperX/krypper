@@ -517,7 +517,7 @@ def smoke_live_events(binary, cli):
         try:
             os.set_blocking(fd, False)
             capture = viewer(fd)
-            screen = StatusRow(32, rows=(2, 3, 8))
+            screen = StatusRow(32, rows=(2, 3, 7, 8))
             screen.feed(wait_for(master, b"read-only"))
             reply = dict(
                 version=1, sequence=1, type="text_delta", item_id="fixture",
@@ -555,18 +555,29 @@ def smoke_live_events(binary, cli):
             for sequence, kind, label in (
                 (4, "file_created", b"[File created]"),
                 (5, "text_replaced", b"[Text replaced]"),
-                (6, "process_finished", b"[Process finished]"),
             ):
                 change = dict(activity, sequence=sequence, activity_position=sequence, kind=kind,
                               tool_call_id="SYNTHETIC_ONLY")
                 os.write(writer, (json.dumps(change) + "\n").encode())
                 screen.wait_for(master, label, row=8)
                 screen.wait_for(master, b"Activity received")
-            large = dict(reply, sequence=7, item_id="oversized-reply", text="a" * 4097)
+            # Feed a typed process record through the real terminal path;
+            # the raw bytes must not become a row before the neutral label.
+            output = dict(
+                version=1, sequence=6, type="process_output_delta", item_id="fixture-process",
+                run_id="00000000-0000-4000-8000-000000000003", output_sequence=1,
+                task_id=activity["task_id"], turn_id=activity["turn_id"], stream="stdout",
+                bytes=list(b"SYNTHETIC_ONLY"),
+            )
+            finished = dict(activity, sequence=7, activity_position=6, kind="process_finished")
+            os.write(writer, (json.dumps(output) + "\n" + json.dumps(finished) + "\n").encode())
+            screen.wait_for(master, b"[Process finished]", row=8, cursor=(9, 32))
+            screen.wait_for(master, b"[Text replaced]", row=7)
+            large = dict(reply, sequence=8, item_id="oversized-reply", text="a" * 4097)
             os.write(writer, (json.dumps(large) + "\n").encode())
             screen.wait_for(master, b"[More text omitted]", row=8)
             outcome = dict(
-                version=1, sequence=8, type="task_outcome", outcome="succeeded",
+                version=1, sequence=9, type="task_outcome", outcome="succeeded",
                 task_id=activity["task_id"], turn_id=activity["turn_id"],
             )
             os.write(writer, (json.dumps(outcome) + "\n").encode())
@@ -712,6 +723,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
     print("Unix PTY: live file change events show fixed labels without their metadata")
     print("Unix PTY: process completion shows only a neutral timeline label")
+    print("Unix PTY: synthetic process output stays hidden before completion and outcome")
     print("Unix PTY: live reply limit shown without losing the invocation outcome")
     print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
     print("Unix PTY: real CLI text searches show fixed labels without exposing queries or matches")
