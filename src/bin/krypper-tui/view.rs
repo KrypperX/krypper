@@ -47,21 +47,37 @@ impl ReplyViewport {
         self.reading_row.take().is_some()
     }
 
+    pub(super) fn line_up(&mut self) -> bool {
+        self.scroll_up(1)
+    }
+
+    pub(super) fn line_down(&mut self) -> bool {
+        self.scroll_down(1)
+    }
+
     pub(super) fn page_up(&mut self) -> bool {
+        self.scroll_up(self.height)
+    }
+
+    pub(super) fn page_down(&mut self) -> bool {
+        self.scroll_down(self.height)
+    }
+
+    fn scroll_up(&mut self, rows: u16) -> bool {
         let top = self.top();
         if self.height == 0 || (top == 0 && self.reading_row.is_some()) {
             return false;
         }
         // Enter reading mode even before the first overflow.
-        self.reading_row = Some(top.saturating_sub(self.height));
+        self.reading_row = Some(top.saturating_sub(rows));
         true
     }
 
-    pub(super) fn page_down(&mut self) -> bool {
+    fn scroll_down(&mut self, rows: u16) -> bool {
         if self.height == 0 || self.reading_row.is_none() {
             return false;
         }
-        let next = self.top().saturating_add(self.height);
+        let next = self.top().saturating_add(rows);
         self.reading_row = (next < self.last_top).then_some(next);
         true
     }
@@ -159,7 +175,8 @@ pub(super) fn render_events(
 
 fn event_key_hints(width: u16) -> &'static str {
     [
-        "Home/End: jump | PgUp/PgDn: read | Esc: exit",
+        "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc: exit",
+        "Up/Down PgUp/PgDn Home/End Esc",
         "Home/End | PgUp/PgDn | Esc",
         "PgUp/PgDn | Esc",
         "Esc",
@@ -743,14 +760,16 @@ mod tests {
 
     #[test]
     fn event_key_hints_fit_whole_labels_as_width_shrinks() {
-        let wide = "Home/End: jump | PgUp/PgDn: read | Esc: exit";
-        let compact = "Home/End | PgUp/PgDn | Esc";
+        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc: exit";
+        let compact = "Up/Down PgUp/PgDn Home/End Esc";
+        let no_rows = "Home/End | PgUp/PgDn | Esc";
         let paging = "PgUp/PgDn | Esc";
         for (width, expected) in [
             (80, wide),
             (32, compact),
             (compact.len() as u16, compact),
-            (compact.len() as u16 - 1, paging),
+            (compact.len() as u16 - 1, no_rows),
+            (no_rows.len() as u16 - 1, paging),
             (paging.len() as u16 - 1, "Esc"),
             (3, "Esc"),
             (2, ""),
@@ -772,6 +791,25 @@ mod tests {
                 .collect();
             assert_eq!(row.trim_end(), expected, "width {width}");
         }
+    }
+
+    #[test]
+    fn event_viewport_rows_pin_and_resume_the_live_tail() {
+        let mut viewport = ReplyViewport::default();
+        assert_eq!(viewport.measure(8, 3), 5);
+        assert!(!viewport.line_down());
+        assert!(viewport.line_up());
+        assert_eq!(viewport.measure(9, 3), 4, "new rows must not move a reader");
+        assert!(viewport.line_down());
+        assert_eq!(viewport.top(), 5);
+        assert!(viewport.line_down());
+        assert_eq!(viewport.top(), 6);
+        assert_eq!(viewport.measure(11, 3), 8, "follow again at the tail");
+
+        assert!(viewport.jump_to_start());
+        assert!(!viewport.line_up());
+        assert!(viewport.line_down());
+        assert_eq!(viewport.top(), 1);
     }
 
     #[test]
@@ -817,13 +855,13 @@ mod tests {
             &[
                 "Outcome: failed",
                 "Reply text",
-                "Home/End | PgUp/PgDn | Esc",
+                "Up/Down PgUp/PgDn Home/End Esc",
             ],
             &[
                 "Live events",
                 "Outcome: failed",
                 "Reply text",
-                "Home/End | PgUp/PgDn | Esc",
+                "Up/Down PgUp/PgDn Home/End Esc",
             ],
         ];
         for (i, expected) in cases.iter().enumerate() {
