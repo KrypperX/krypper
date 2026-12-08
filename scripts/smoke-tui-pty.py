@@ -131,6 +131,11 @@ def smoke(binary, measure):
         opening = wait_for(master, b"preview")
         if b"\x1b[?2004h" not in opening:
             raise RuntimeError("interactive preview did not enable bracketed paste")
+        top = StatusRow(80, rows=(1, 2))
+        top.feed(opening)
+        if top.rows[1].strip() or top.rows[2].rstrip() != b" Krypper preview":
+            raise RuntimeError("wide preview did not leave its top and left margin")
+        print("Unix PTY 80x24: wide preview starts inside the top and left edge")
         if measure:
             report_linux_measurement("Offline fixture", binary, proc.pid, start)
         os.write(master, b"draft\x1b[D\x1b[DZ")
@@ -168,9 +173,9 @@ def smoke(binary, measure):
         # Real PTY input: a newline in bracketed paste edits the draft;
         # it does not submit an invocation or get treated as a key.
         os.write(master, b"\x1b[200~first\r\nsecond\x1b[201~")
-        screen = StatusRow(80, rows=(21, 22, 23))
-        screen.wait_for(master, b"succeeded | draft (2 lines)", row=21, cursor=(23, 9))
-        if b"first" not in screen.rows[22] or b"second" not in screen.rows[23]:
+        screen = StatusRow(80, rows=(20, 21, 22))
+        screen.wait_for(master, b" succeeded | draft (2 lines)", row=20, cursor=(22, 10))
+        if b"first" not in screen.rows[21] or b"second" not in screen.rows[22]:
             raise RuntimeError("bracketed paste did not preserve both draft lines")
         os.write(master, b"\x1b")
         closing = wait_for(master, b"\x1b[?1049l")
