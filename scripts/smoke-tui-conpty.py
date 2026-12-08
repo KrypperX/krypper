@@ -178,14 +178,16 @@ def exercise_compact(c):
     c.output.expect(b"succeeded")
     # In the compact composer, Ctrl+O starts a second draft line without
     # submitting. Moving up must reveal the first line again before Enter.
-    c.write(b"compact first")
-    c.output.expect(b"compact first")
+    # ConPTY may emit a cursor move instead of a literal space. Match
+    # contiguous draft tokens and the same status suffix as the wide fixture.
+    c.write(b"firstdraft")
+    c.output.expect(b"firstdraft")
     c.write(b"\x0f")
-    c.output.expect(b"draft (2 lines)")
-    c.write(b"compact second")
-    c.output.expect(b"compact second")
+    c.output.expect(b"lines)")
+    c.write(b"seconddraft")
+    c.output.expect(b"seconddraft")
     c.write(b"\x1b[A")
-    c.output.expect(b"compact first")
+    c.output.expect(b"firstdraft")
     c.write(b"\r")
     c.output.expect(b"running")
     c.write(b"\x03")
