@@ -251,21 +251,24 @@ def exercise_compact_resize(c):
     c.output.expect(b"preview")
     c.write(b"JQ")
     c.output.expect(b"JQ", allow_cursor_visibility=True)
-    c.write(b"\x1b[D")
+    # Wait for a visible insertion at the start before issuing the resize.
+    # The input and resize travel separately; queuing Left alone is not enough.
+    c.write(b"\x1b[HA")
+    c.output.expect(b"AJQ", allow_cursor_visibility=True)
 
     c.resize(32, 5)
     c.write(b"X")
     c.output.expect(b"X", allow_cursor_visibility=True)
     # Shift the whole draft so unchanged cells cannot satisfy the assertion.
-    # Inserting X before Q proves that the pre-resize caret survived too.
-    c.write(b"\x1b[H!")
-    c.output.expect(b"!JXQ", allow_cursor_visibility=True)
+    # Inserting X after A proves that the pre-resize caret survived too.
+    c.write(b"\x1b[HB")
+    c.output.expect(b"BAXJQ", allow_cursor_visibility=True)
 
     c.resize(32, 9)
     c.write(b"K")
     c.output.expect(b"K", allow_cursor_visibility=True)
-    c.write(b"\x1b[H#")
-    c.output.expect(b"#!KJXQ", allow_cursor_visibility=True)
+    c.write(b"\x1b[HC")
+    c.output.expect(b"CBKAXJQ", allow_cursor_visibility=True)
     # Neither edit uses Enter; the exact markers have to come from the draft.
     exit_with_escape(c)
 

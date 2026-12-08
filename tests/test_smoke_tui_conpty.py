@@ -112,26 +112,28 @@ class ConptySmokeHarness(TestCase):
                 call.output.expect(b"preview"),
                 call.write(b"JQ"),
                 call.output.expect(b"JQ", allow_cursor_visibility=True),
-                call.write(b"\x1b[D"),
+                call.write(b"\x1b[HA"),
+                call.output.expect(b"AJQ", allow_cursor_visibility=True),
                 call.resize(32, 5),
                 call.write(b"X"),
                 call.output.expect(b"X", allow_cursor_visibility=True),
-                call.write(b"\x1b[H!"),
-                call.output.expect(b"!JXQ", allow_cursor_visibility=True),
+                call.write(b"\x1b[HB"),
+                call.output.expect(b"BAXJQ", allow_cursor_visibility=True),
                 call.resize(32, 9),
                 call.write(b"K"),
                 call.output.expect(b"K", allow_cursor_visibility=True),
-                call.write(b"\x1b[H#"),
-                call.output.expect(b"#!KJXQ", allow_cursor_visibility=True),
+                call.write(b"\x1b[HC"),
+                call.output.expect(b"CBKAXJQ", allow_cursor_visibility=True),
                 call.write(b"\x1b"),
                 call.wait(5000),
             ],
         )
 
-    def test_compact_resize_rejects_caret_reset_at_either_transition(self):
-        for painted, expected in (
-            (b"preview JQ X !JQX", r"!JXQ"),
-            (b"preview JQ X !JXQ K #!JXQK", r"#!KJXQ"),
+    def test_compact_resize_rejects_wrong_caret_before_or_after_resizing(self):
+        for painted, expected, resize_count in (
+            (b"preview JQ JQA", "AJQ", 0),
+            (b"preview JQ AJQ X BAJQX", "BAXJQ", 1),
+            (b"preview JQ AJQ X BAXJQ K CBAXJQK", "CBKAXJQ", 2),
         ):
             with self.subTest(painted=painted):
                 output = SMOKE.Output()
@@ -140,6 +142,7 @@ class ConptySmokeHarness(TestCase):
                 console = Mock(output=output)
                 with self.assertRaisesRegex(AssertionError, expected):
                     SMOKE.exercise_compact_resize(console)
+                self.assertEqual(console.resize.call_count, resize_count)
                 console.wait.assert_not_called()
 
     def test_console_child_replaces_inherited_ci_streams_with_console_devices(self):
