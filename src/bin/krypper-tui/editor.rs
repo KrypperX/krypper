@@ -297,6 +297,18 @@ mod tests {
     }
 
     #[test]
+    fn mixed_arabic_and_hebrew_marks_remain_whole_when_editing_logically() {
+        let mut input = draft("LنُשָR");
+        assert!(input.left());
+        assert!(input.backspace());
+        assert_eq!(input.text(), "LنُR");
+        assert_eq!(input.cursor(), "Lنُ".len());
+        assert!(input.backspace());
+        assert_eq!(input.text(), "LR");
+        assert_eq!(input.cursor(), 1);
+    }
+
+    #[test]
     fn paste_inserts_multiline_unicode_at_the_caret_without_submitting() {
         let mut editor = Editor::default();
         assert!(editor.paste("ab"));
