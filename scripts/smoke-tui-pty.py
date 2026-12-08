@@ -439,34 +439,48 @@ def smoke_live_events(binary, cli):
             os.close(fd)
             os.close(writer)
 
-        fd, writer = os.pipe()
-        try:
-            os.set_blocking(fd, False)
-            capture = viewer(fd, stderr=subprocess.PIPE)
-            wait_for(master, b"read-only")
-            os.write(writer, frame)
-            wait_for(master, b"LIVE-REPLY")
-            sentinel = b"test_only_unsupported_record"
-            os.write(writer, b'{"version":1,"sequence":2,"type":"' + sentinel + b'"}\n')
-            terminal = wait_for(master, b"\x1b[?1049l")
-            _, diagnostic = capture.communicate(timeout=5)
-            # The child has exited; also check any bytes it wrote after restoration.
-            while select.select([master], [], [], 0)[0]:
-                terminal += os.read(master, 4096)
-                if len(terminal) > 65536:
-                    raise RuntimeError("unexpected output after live view failure")
-            if (
-                capture.returncode != 1
-                or b"invalid event record" not in diagnostic
-                or sentinel in terminal
-                or sentinel in diagnostic
-                or termios.tcgetattr(slave) != original
-            ):
-                raise RuntimeError("invalid live event did not fail safely after terminal takeover")
-        finally:
-            reap(capture)
-            os.close(fd)
-            os.close(writer)
+        for omit_text in (False, True):
+            fd, writer = os.pipe()
+            try:
+                os.set_blocking(fd, False)
+                capture = viewer(fd, stderr=subprocess.PIPE)
+                screen = StatusRow(32)
+                screen.feed(wait_for(master, b"read-only"))
+                if omit_text:
+                    large = dict(version=1, sequence=1, type="text_delta", item_id="reply",
+                                 text="a" * 4097)
+                    os.write(writer, (json.dumps(large) + "\n").encode())
+                    screen.wait_for(master, b"[More text omitted]", row=3)
+                    sentinel = b"test_only_omitted_control"
+                    invalid = dict(large, sequence=2, text=sentinel.decode() + "\a")
+                    record = (json.dumps(invalid) + "\n").encode()
+                    expected_error = b"unsafe or oversized event capture text"
+                else:
+                    os.write(writer, frame)
+                    wait_for(master, b"LIVE-REPLY")
+                    sentinel = b"test_only_unsupported_record"
+                    record = b'{"version":1,"sequence":2,"type":"' + sentinel + b'"}\n'
+                    expected_error = b"invalid event record"
+                os.write(writer, record)
+                terminal = wait_for(master, b"\x1b[?1049l")
+                _, diagnostic = capture.communicate(timeout=5)
+                # Check any bytes the child wrote after terminal restoration, too.
+                while select.select([master], [], [], 0)[0]:
+                    terminal += os.read(master, 4096)
+                    if len(terminal) > 65536:
+                        raise RuntimeError("unexpected output after live view failure")
+                if (
+                    capture.returncode != 1
+                    or expected_error not in diagnostic
+                    or sentinel in terminal
+                    or sentinel in diagnostic
+                    or termios.tcgetattr(slave) != original
+                ):
+                    raise RuntimeError("invalid live event did not fail safely after terminal takeover")
+            finally:
+                reap(capture)
+                os.close(fd)
+                os.close(writer)
 
         fd, writer = os.pipe()
         try:
@@ -662,6 +676,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
     print("Unix PTY: invalid live event rejected without echo; terminal restored")
+    print("Unix PTY: omitted reply text still rejects terminal controls and restores the terminal")
 
 
 def stall_output(slave):
