@@ -176,7 +176,17 @@ def exercise_compact(c):
     c.write(b"compact success\r")
     c.output.expect(b"running")
     c.output.expect(b"succeeded")
-    c.write(b"compact cancel\r")
+    # In the compact composer, Ctrl+O starts a second draft line without
+    # submitting. Moving up must reveal the first line again before Enter.
+    c.write(b"compact first")
+    c.output.expect(b"compact first")
+    c.write(b"\x0f")
+    c.output.expect(b"draft (2 lines)")
+    c.write(b"compact second")
+    c.output.expect(b"compact second")
+    c.write(b"\x1b[A")
+    c.output.expect(b"compact first")
+    c.write(b"\r")
     c.output.expect(b"running")
     c.write(b"\x03")
     c.output.expect(b"cancelled")
@@ -356,6 +366,7 @@ def main():
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
     run(binary, exercise_compact, cols=32, rows=9, no_echo=True)
     print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
+    print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
 
 
