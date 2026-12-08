@@ -293,7 +293,9 @@ python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe
 The Windows fixture checks startup, streaming, Ctrl+C cancellation, resize,
 a second successful turn and exit after Escape. A fresh 32-column, 9-row
 pseudoconsole checks that idle, running, success and cancellation remain visible
-at compact width before exiting. Both Windows fixtures compare the original and
+at compact width before exiting. A separate compact session shrinks from nine
+rows to five and back, inserting text at the existing caret after each resize
+without submitting the draft. The Windows fixtures compare the original and
 returned console input modes, including an echo-disabled mode. This does not
 verify display restoration inside an existing interactive Windows console.
 Layout, interaction and

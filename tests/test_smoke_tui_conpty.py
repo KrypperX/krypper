@@ -102,6 +102,46 @@ class ConptySmokeHarness(TestCase):
         output.chunks.put_nowait(b"\x1b[?25l\x1b[8;3Hfirst\x1b[1Craft \x08\x1b[?25h")
         output.expect(b"first", allow_cursor_visibility=True)
 
+    def test_compact_resize_checks_caret_and_draft_after_both_transitions(self):
+        console = Mock()
+        console.wait.return_value = 0
+        SMOKE.exercise_compact_resize(console)
+        self.assertEqual(
+            console.mock_calls,
+            [
+                call.output.expect(b"preview"),
+                call.write(b"JQ"),
+                call.output.expect(b"JQ", allow_cursor_visibility=True),
+                call.write(b"\x1b[D"),
+                call.resize(32, 5),
+                call.write(b"X"),
+                call.output.expect(b"X", allow_cursor_visibility=True),
+                call.write(b"\x1b[H!"),
+                call.output.expect(b"!JXQ", allow_cursor_visibility=True),
+                call.resize(32, 9),
+                call.write(b"K"),
+                call.output.expect(b"K", allow_cursor_visibility=True),
+                call.write(b"\x1b[H#"),
+                call.output.expect(b"#!KJXQ", allow_cursor_visibility=True),
+                call.write(b"\x1b"),
+                call.wait(5000),
+            ],
+        )
+
+    def test_compact_resize_rejects_caret_reset_at_either_transition(self):
+        for painted, expected in (
+            (b"preview JQ X !JQX", r"!JXQ"),
+            (b"preview JQ X !JXQ K #!JXQK", r"#!KJXQ"),
+        ):
+            with self.subTest(painted=painted):
+                output = SMOKE.Output()
+                output.chunks.put_nowait(painted)
+                output.chunks.put_nowait(None)
+                console = Mock(output=output)
+                with self.assertRaisesRegex(AssertionError, expected):
+                    SMOKE.exercise_compact_resize(console)
+                console.wait.assert_not_called()
+
     def test_console_child_replaces_inherited_ci_streams_with_console_devices(self):
         flags = SMOKE.os.O_RDWR | getattr(SMOKE.os, "O_BINARY", 0)
         with (

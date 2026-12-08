@@ -247,6 +247,29 @@ def exercise_compact_thai(c):
     exit_with_escape(c)
 
 
+def exercise_compact_resize(c):
+    c.output.expect(b"preview")
+    c.write(b"JQ")
+    c.output.expect(b"JQ", allow_cursor_visibility=True)
+    c.write(b"\x1b[D")
+
+    c.resize(32, 5)
+    c.write(b"X")
+    c.output.expect(b"X", allow_cursor_visibility=True)
+    # Shift the whole draft so unchanged cells cannot satisfy the assertion.
+    # Inserting X before Q proves that the pre-resize caret survived too.
+    c.write(b"\x1b[H!")
+    c.output.expect(b"!JXQ", allow_cursor_visibility=True)
+
+    c.resize(32, 9)
+    c.write(b"K")
+    c.output.expect(b"K", allow_cursor_visibility=True)
+    c.write(b"\x1b[H#")
+    c.output.expect(b"#!KJXQ", allow_cursor_visibility=True)
+    # Neither edit uses Enter; the exact markers have to come from the draft.
+    exit_with_escape(c)
+
+
 def exit_with_escape(c):
     c.write(b"\x1b")
     if c.wait(5000) != 0:
@@ -490,6 +513,8 @@ def main():
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
     run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True, thai_control=True)
     print("Windows ConPTY 32x9: Thai draft grapheme deletion preserves both neighbors before submission")
+    run(binary, exercise_compact_resize, cols=32, rows=9, no_echo=True)
+    print("Windows ConPTY 32x9: draft and caret preserved after shrinking to five rows and back")
 
 
 if __name__ == "__main__":
