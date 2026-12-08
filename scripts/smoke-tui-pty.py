@@ -117,7 +117,9 @@ def smoke(binary, measure):
 
         start = time.monotonic()
         proc = launch(binary, slave)
-        wait_for(master, b"preview")
+        opening = wait_for(master, b"preview")
+        if b"\x1b[?2004h" not in opening:
+            raise RuntimeError("interactive preview did not enable bracketed paste")
         if measure:
             report_linux_measurement("Offline fixture", binary, proc.pid, start)
         os.write(master, b"draft\x1b[D\x1b[DZ")
@@ -139,10 +141,20 @@ def smoke(binary, measure):
         wait_for(master, b"cancelled")
         os.write(master, b"another fixture\r")
         wait_for(master, b"succeeded")
+        # Real PTY input: a newline in bracketed paste edits the draft;
+        # it does not submit an invocation or get treated as a key.
+        os.write(master, b"\x1b[200~first\r\nsecond\x1b[201~")
+        screen = StatusRow(80, rows=(21, 22, 23))
+        screen.wait_for(master, b"succeeded | draft (2 lines)", row=21, cursor=(23, 9))
+        if b"first" not in screen.rows[22] or b"second" not in screen.rows[23]:
+            raise RuntimeError("bracketed paste did not preserve both draft lines")
         os.write(master, b"\x1b")
-        wait_for(master, b"\x1b[?1049l")
+        closing = wait_for(master, b"\x1b[?1049l")
+        if b"\x1b[?2004l" not in closing:
+            raise RuntimeError("interactive preview did not disable bracketed paste")
         if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
             raise RuntimeError("TUI did not exit cleanly and restore the original terminal mode")
+        print("Unix PTY: interactive bracketed paste edits the draft and is disabled at exit")
     except OSError as err:
         if err.errno == errno.EIO:
             raise RuntimeError("PTY closed before the expected fixture state") from err
