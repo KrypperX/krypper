@@ -776,15 +776,27 @@ def smoke_live_events(binary, cli):
             screen.wait_for(master, b"Reply 05", row=3)
             screen.wait_for(master, b"New reply", row=8)
             print("Unix PTY: Home jumps to the start and End follows new live events")
-            for sequence, kind, label in (
-                (4, "file_created", b"[File created]"),
-                (5, "text_replaced", b"[Text replaced]"),
-            ):
-                change = dict(activity, sequence=sequence, activity_position=sequence, kind=kind,
-                              tool_call_id="SYNTHETIC_ONLY")
-                os.write(writer, (json.dumps(change) + "\n").encode())
-                screen.wait_for(master, label, row=8)
-                screen.wait_for(master, b"Activity received")
+            os.write(master, b"\x1b[A")
+            screen.wait_for(master, b"Reply 04", row=3)
+            screen.wait_for(master, b"[File read]", row=8)
+            created = dict(activity, sequence=4, activity_position=4, kind="file_created",
+                           tool_call_id="SYNTHETIC_ONLY")
+            os.write(writer, (json.dumps(created) + "\n").encode())
+            screen.wait_for(master, b"Activity received", cursor=(9, 32))
+            if screen.rows[3].rstrip() != b"Reply 04" or screen.rows[8].rstrip() != b"[File read]":
+                raise RuntimeError("new activity moved the live timeline after Up")
+            os.write(master, b"\x1b[B")
+            screen.wait_for(master, b"Reply 05", row=3)
+            screen.wait_for(master, b"New reply", row=8)
+            os.write(master, b"\x1b[B")
+            screen.wait_for(master, b"Reply 06", row=3)
+            screen.wait_for(master, b"[File created]", row=8)
+            replaced = dict(created, sequence=5, activity_position=5, kind="text_replaced")
+            os.write(writer, (json.dumps(replaced) + "\n").encode())
+            screen.wait_for(master, b"Reply 07", row=3)
+            screen.wait_for(master, b"[Text replaced]", row=8)
+            screen.wait_for(master, b"Activity received")
+            print("Unix PTY: Up pins the live timeline and Down resumes following at the tail")
             # Feed a typed process record through the real terminal path;
             # the raw bytes must not become a row before the neutral label.
             output = dict(
