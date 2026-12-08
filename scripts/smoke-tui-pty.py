@@ -162,7 +162,7 @@ def smoke_compact(binary):
         before = termios.tcgetattr(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
         proc = launch(binary, slave)
-        screen = StatusRow(32, rows=range(1, 8))
+        screen = StatusRow(32, rows=range(1, 9))
         # On a 9-row terminal the composer is on row 8 before typing,
         # during a run and after the transcript grows above it.
         screen.wait_for(master, b"Krypper preview", row=1, cursor=(8, 3))
@@ -179,6 +179,18 @@ def smoke_compact(binary):
             raise RuntimeError("oldest transcript rows still show at the tail after overflow")
         os.write(master, b"\x1b[5~")
         screen.wait_for(master, b"You: OLDEST alpha alpha alpha", row=1, cursor=(8, 3))
+        # At this height a multiline draft follows the active line without
+        # moving the composer or the pinned conversation above it.
+        os.write(master, b"first\x0fsecond")
+        screen.wait_for(master, b"succeeded | draft (2 lines)", row=7, cursor=(8, 9))
+        if b"second" not in screen.rows[8] or b"first" in screen.rows[8]:
+            raise RuntimeError("the active second line is not visible in the compact composer")
+        os.write(master, b"\x1b[A")
+        screen.wait_for(master, b"succeeded | draft (2 lines)", row=7, cursor=(8, 8))
+        if b"first" not in screen.rows[8] or b"second" in screen.rows[8]:
+            raise RuntimeError("moving up did not reveal the first compact draft line")
+        if screen.rows[1].rstrip() != b"You: OLDEST alpha alpha alpha":
+            raise RuntimeError("editing the compact draft moved the pinned transcript")
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
         if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
@@ -191,6 +203,7 @@ def smoke_compact(binary):
         os.close(master)
     print("Unix PTY 32x9: ready, running, cancelled, succeeded, Escape and terminal mode verified")
     print("Unix PTY 32x9: preview composer stays on row 8 while the transcript scrolls above")
+    print("Unix PTY 32x9: editing a multiline draft keeps the composer and pinned transcript in place")
 
 
 def smoke_event_capture(binary):
