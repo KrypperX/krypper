@@ -214,16 +214,20 @@ def exercise_compact_thai(c):
     c.write("Lก".encode("utf-8"))
     c.output.expect("ก".encode("utf-8"), allow_cursor_visibility=True)
     c.write("้R".encode("utf-8"))
-    c.output.expect("ก้".encode("utf-8"), allow_cursor_visibility=True)
     c.output.expect(b"R", allow_cursor_visibility=True)
 
-    # One Left places the caret between the Thai cluster and R. Remove the
-    # cluster and type X, then insert ! at Home: this shifts every draft cell
-    # and makes ConPTY repaint both neighbors instead of eliding unchanged L.
-    c.write(b"\x1b[D\x7fX")
+    # Force a fresh paint of the composed cell at a different column.
+    # Do not depend on ConPTY re-emitting a cell for an in-place mark.
+    c.write(b"\x1b[HQ")
+    c.output.expect("QLก้R".encode("utf-8"), allow_cursor_visibility=True)
+
+    # Go to the end, then Left to the boundary between the cluster and R.
+    # After deleting the cluster and inserting X, shift the draft again to
+    # repaint L and R; ConPTY can otherwise leave unchanged cells implicit.
+    c.write(b"\x1b[F\x1b[D\x7fX")
     c.output.expect(b"X", allow_cursor_visibility=True)
     c.write(b"\x1b[H!")
-    c.output.expect(b"!LXR", allow_cursor_visibility=True)
+    c.output.expect(b"!QLXR", allow_cursor_visibility=True)
     # No Enter: only the editable draft can satisfy the assertions above.
     exit_with_escape(c)
 
