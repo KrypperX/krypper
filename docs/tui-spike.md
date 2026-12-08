@@ -144,7 +144,9 @@ adds a fixed `[File read]` line in arrival order among live reply text.
 File creation and text replacement add fixed `[File created]` and
 `[Text replaced]` lines without showing a diff. Text and recursive text
 searches add a fixed `[Text search]` line without showing the query, matches,
-or whether any matches were found. Process completion and offline read-only
+or whether any matches were found. Directory creation and listing add fixed
+`[Directory created]` and `[Directory listed]` lines without showing a path or
+entries. Process completion and offline read-only
 execution completion add a fixed `[Process finished]` line, not an exit code,
 a success statement or raw output. Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.

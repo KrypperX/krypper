@@ -724,11 +724,17 @@ def smoke_live_events(binary, cli):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
 
         for detach_early in (False, True):
+            rows = 9 if detach_early else 11
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 32, 0, 0))
             with tempfile.TemporaryDirectory() as directory:
                 Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+                if not detach_early:
+                    listing = Path(directory, "SYNTHETIC_ONLY-existing")
+                    listing.mkdir()
+                    (listing / "SYNTHETIC_ONLY-entry").touch()
                 producer = subprocess.Popen(
                     [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
-                     "--task-history-events", "--max-actions", "4" if detach_early else "8",
+                     "--task-history-events", "--max-actions", "4" if detach_early else "10",
                      "--goal", "live event smoke"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     cwd=directory, env={"HOME": directory, "PATH": os.defpath},
@@ -750,7 +756,7 @@ def smoke_live_events(binary, cli):
                 )
                 relay.start()
                 try:
-                    screen = StatusRow(32, rows=(2, 3, 4, 5, 6, 7))
+                    screen = StatusRow(32, rows=range(2, rows))
                     screen.feed(wait_for(master, b"read-only"))
                     producer.stdin.write(b"read sample.txt\ncontinue\n")
                     producer.stdin.flush()
@@ -772,6 +778,8 @@ def smoke_live_events(binary, cli):
                             b"replace SYNTHETIC_ONLY.txt SYNTHETIC_ONLY-OLD => SYNTHETIC_ONLY-NEW\n"
                             b"search . SYNTHETIC_ONLY-NEW\n"
                             b"search-tree . SYNTHETIC_ONLY-NO-MATCH\n"
+                            b"mkdir SYNTHETIC_ONLY-directory\n"
+                            b"list SYNTHETIC_ONLY-existing\n"
                             b"continue\n"
                         )
                         producer.stdin.flush()
@@ -781,6 +789,8 @@ def smoke_live_events(binary, cli):
                         screen.wait_for(master, b"[Text replaced]", row=5)
                         screen.wait_for(master, b"[Text search]", row=6)
                         screen.wait_for(master, b"[Text search]", row=7)
+                        screen.wait_for(master, b"[Directory created]", row=8)
+                        screen.wait_for(master, b"[Directory listed]", row=9)
                         screen.wait_for(master, b"[File read]", row=3)
                     producer.stdin.write(b"complete finished\n")
                     producer.stdin.close()
@@ -794,6 +804,8 @@ def smoke_live_events(binary, cli):
                         actual = Path(directory, "SYNTHETIC_ONLY.txt").read_text(encoding="utf-8")
                         if actual != "SYNTHETIC_ONLY-NEW":
                             raise RuntimeError("the real CLI did not replace the fixture content")
+                        if not Path(directory, "SYNTHETIC_ONLY-directory").is_dir():
+                            raise RuntimeError("the real CLI did not create the fixture directory")
                         os.write(master, b"\x1b")
                         wait_for(master, b"\x1b[?1049l")
                         if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -817,6 +829,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: live reply limit shown without losing the invocation outcome")
     print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
     print("Unix PTY: real CLI text searches show fixed labels without exposing queries or matches")
+    print("Unix PTY: real CLI directory activity shows fixed labels without exposing paths or entries")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
