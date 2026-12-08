@@ -463,6 +463,7 @@ def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False, thai
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--keyboard-probe", type=Path)
     parser.add_argument("--console-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-echo", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--thai-console-control", action="store_true", help=argparse.SUPPRESS)
@@ -473,6 +474,14 @@ def main():
     if args.console_child:
         raise SystemExit(run_console_child(binary, no_echo=args.no_echo,
                                            thai_control=args.thai_console_control))
+    if args.keyboard_probe is not None:
+        def check_keyboard_probe(c):
+            c.output.expect(b"Windows keyboard records verified")
+            if c.wait(5000) != 0:
+                raise AssertionError("native keyboard probe failed")
+
+        run(args.keyboard_probe.resolve(strict=True), check_keyboard_probe, no_echo=True)
+        print("Windows Win32: Unicode, AltGr, shortcuts, and no duplicate key-up text verified")
     run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
     run(binary, exercise_compact, cols=32, rows=9, no_echo=True)

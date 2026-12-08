@@ -1,0 +1,72 @@
+--- a/src/event/sys/windows/parse.rs
++++ b/src/event/sys/windows/parse.rs
+@@ -53,7 +53,7 @@
+         }
+         WindowsKeyEvent::Surrogate(new_surrogate) => {
+             let ch = handle_surrogate(surrogate_buffer, new_surrogate)?;
+-            let modifiers = KeyModifiers::from(&key_event.control_key_state);
++            let modifiers = text_modifiers(&key_event, ch);
+             let key_event = KeyEvent::new(KeyCode::Char(ch), modifiers);
+             Some(Event::Key(key_event))
+         }
+@@ -98,6 +98,21 @@
+     }
+ }
+ 
++// AltGr text carries Right Alt and a synthetic Left Ctrl on Windows.
++fn text_modifiers(key: &KeyEventRecord, ch: char) -> KeyModifiers {
++    let state = &key.control_key_state;
++    let modifiers = KeyModifiers::from(state);
++    if !ch.is_control()
++        && state.has_state(RIGHT_ALT_PRESSED)
++        && state.has_state(LEFT_CTRL_PRESSED)
++        && !state.has_state(LEFT_ALT_PRESSED | RIGHT_CTRL_PRESSED)
++    {
++        modifiers - (KeyModifiers::CONTROL | KeyModifiers::ALT)
++    } else {
++        modifiers
++    }
++}
++
+ enum CharCase {
+     LowerCase,
+     UpperCase,
+@@ -220,12 +235,9 @@
+                 // values.
+                 let ch = std::char::from_u32(unicode_scalar_value as u32).unwrap();
+                 let key_code = KeyCode::Char(ch);
+-                let kind = if key_event.key_down {
+-                    KeyEventKind::Press
+-                } else {
+-                    KeyEventKind::Release
+-                };
+-                let key_event = KeyEvent::new_with_kind(key_code, modifiers, kind);
++                // The Alt release is the only record carrying the composed BMP text.
++                // Treat it as text input, without changing ordinary key releases.
++                let key_event = KeyEvent::new_with_kind(key_code, modifiers, KeyEventKind::Press);
+                 return Some(WindowsKeyEvent::KeyEvent(key_event));
+             }
+         }
+@@ -269,7 +281,10 @@
+                     get_char_for_key(key_event).map(KeyCode::Char)
+                 }
+                 surrogate @ 0xD800..=0xDFFF => {
+-                    return Some(WindowsKeyEvent::Surrogate(surrogate));
++                    // Ordinary UTF-16 key-up pairs do not produce another character.
++                    return key_event
++                        .key_down
++                        .then_some(WindowsKeyEvent::Surrogate(surrogate));
+                 }
+                 unicode_scalar_value => {
+                     // Unwrap is safe: We tested for surrogate values above and those are the only
+@@ -288,6 +303,10 @@
+         } else {
+             KeyEventKind::Release
+         };
++        let modifiers = match key_code {
++            KeyCode::Char(ch) if key_event.u_char >= 0x20 => text_modifiers(key_event, ch),
++            _ => modifiers,
++        };
+         let key_event = KeyEvent::new_with_kind(key_code, modifiers, kind);
+         return Some(WindowsKeyEvent::KeyEvent(key_event));
+     }

@@ -1,0 +1,175 @@
+//! Regression for actual Win32 keyboard input records read by Crossterm.
+
+#[cfg(windows)]
+fn main() -> std::io::Result<()> {
+    windows::run()
+}
+
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
+mod windows {
+    use crossterm::{
+        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+        terminal::{disable_raw_mode, enable_raw_mode},
+    };
+    use std::{
+        ffi::c_void,
+        io,
+        time::{Duration, Instant},
+    };
+
+    const VK_MENU: u16 = 0x12;
+    const VK_PACKET: u16 = 0xe7;
+    const LEFT_CTRL: u32 = 0x08;
+    const RIGHT_ALT: u32 = 0x01;
+    const LEFT_ALT: u32 = 0x02;
+    const NUM_LOCK: u32 = 0x20;
+
+    // KEY_EVENT_RECORD is the 16-byte payload of INPUT_RECORD.
+    #[repr(C)]
+    struct Record {
+        tag: u16,
+        padding: u16,
+        down: i32,
+        repeat: u16,
+        vk: u16,
+        scan: u16,
+        character: u16,
+        state: u32,
+    }
+
+    const _: () = assert!(size_of::<Record>() == 20);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn WriteConsoleInputW(
+            handle: *mut c_void,
+            records: *const Record,
+            count: u32,
+            written: *mut u32,
+        ) -> i32;
+    }
+
+    fn record(vk: u16, character: u16, down: bool, state: u32) -> Record {
+        Record {
+            tag: 1,
+            padding: 0,
+            down: i32::from(down),
+            repeat: 1,
+            vk,
+            scan: 0,
+            character,
+            state,
+        }
+    }
+
+    fn check(records: &[Record], expected: &[KeyEvent]) -> io::Result<()> {
+        let mut written = 0;
+        // SAFETY: the records match INPUT_RECORD, all fields are initialized,
+        // and both pointers remain valid for this call.
+        let ok = unsafe {
+            WriteConsoleInputW(
+                GetStdHandle(-10_i32 as u32),
+                records.as_ptr(),
+                records.len() as u32,
+                &mut written,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        assert_eq!(written as usize, records.len());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !event::poll(remaining)? {
+                return Err(io::Error::other(format!(
+                    "missing keyboard sentinel; got {got:?}"
+                )));
+            }
+            if let Event::Key(key) = event::read()? {
+                // Verify the exact list up to an explicit sentinel rather than
+                // treating a short sleep as proof that no duplicate arrived.
+                if key == KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE) {
+                    break;
+                }
+                got.push(key);
+            }
+        }
+        assert_eq!(got, expected);
+        Ok(())
+    }
+
+    fn fixture() -> io::Result<()> {
+        use KeyEventKind::{Press, Release};
+        let plain = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        let alt = KeyModifiers::ALT;
+        let k = |ch, mods, kind| KeyEvent::new_with_kind(KeyCode::Char(ch), mods, kind);
+
+        check(
+            &[
+                record(VK_MENU, 0, false, 0),
+                record(VK_PACKET, 'ก' as u16, true, 0),
+                record(VK_PACKET, 'ก' as u16, false, 0),
+                record(VK_MENU, '้' as u16, false, 0),
+                record(VK_MENU, '~' as u16, false, NUM_LOCK),
+                // U+1F642: ordinary UTF-16 packet versus Alt completion.
+                record(VK_PACKET, 0xd83d, true, 0),
+                record(VK_PACKET, 0xde42, true, 0),
+                record(VK_PACKET, 0xd83d, false, 0),
+                record(VK_PACKET, 0xde42, false, 0),
+                record(VK_MENU, 0xd83d, false, 0),
+                record(VK_MENU, 0xde42, false, 0),
+                // AltGr produces literal punctuation and can produce letters.
+                record(0x51, '@' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                record(0x51, '@' as u16, false, LEFT_CTRL | RIGHT_ALT),
+                record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                // The same letter with actual shortcut modifiers keeps them.
+                record(0x43, 'c' as u16, true, LEFT_CTRL),
+                record(0x43, 'c' as u16, false, LEFT_CTRL),
+                record(0x43, 'c' as u16, true, LEFT_CTRL | LEFT_ALT),
+                record(0x4f, 'o' as u16, true, LEFT_CTRL),
+                record(0x41, 'a' as u16, true, 0),
+                record(0x41, 'a' as u16, false, 0),
+                record(0x71, 0, true, 0),
+            ],
+            &[
+                k('ก', plain, Press),
+                k('ก', plain, Release),
+                k('้', plain, Press),
+                k('~', plain, Press),
+                k('🙂', plain, Press),
+                k('🙂', plain, Press),
+                k('@', plain, Press),
+                k('@', plain, Release),
+                k('c', plain, Press),
+                k('c', ctrl, Press),
+                k('c', ctrl, Release),
+                k('c', ctrl | alt, Press),
+                k('o', ctrl, Press),
+                k('a', plain, Press),
+                k('a', plain, Release),
+            ],
+        )
+    }
+
+    pub fn run() -> io::Result<()> {
+        enable_raw_mode()?;
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = disable_raw_mode();
+            }
+        }
+        let restore = Restore;
+        fixture()?;
+        drop(restore);
+        println!("Windows keyboard records verified");
+        Ok(())
+    }
+}

@@ -26,6 +26,12 @@ The Linux coverage workflow reports line coverage for all Cargo targets on pull 
 - **Scope:** `deny.toml` permits Zlib only for `foldhash` at exactly `0.2.0`. Zlib is not on the global allowlist. Review the published package and policy again before changing this version.
 - **Redistribution:** Do not misrepresent the origin; clearly identify modified source versions and preserve the original notice in source distributions. If a distribution includes the crate's source, keep its upstream `LICENSE` intact.
 
+### Temporary Crossterm 0.29.0 Windows input backport
+
+- **Base and license:** [Crossterm 0.29.0 from crates.io](https://static.crates.io/crates/crossterm/crossterm-0.29.0.crate), upstream revision `36d95b26a26e64b0f8c12edfe11f410a6d56a812`, SHA-256 `d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b`. The original [MIT notice](../vendor/crossterm-0.29.0/LICENSE) is preserved with the vendored source.
+- **Local changes:** Only the [Windows keyboard parser patch](../vendor/patches/crossterm-0.29.0-windows-input.patch) modifies the retained upstream files. Completed Alt text uses the parser-side technique described in [the Crossterm compatibility patch](https://github.com/openai-oss-forks/crossterm/pull/21); see also [upstream issue #1185](https://github.com/crossterm-rs/crossterm/issues/1185). The local patch distinguishes AltGr text from ordinary shortcuts and does not emit another press for ordinary UTF-16 key-up pairs. No Git fork is used as a dependency.
+- **Auditing and removal:** Audit checks the actual graph, verifies vendored bytes against the published package plus the patch, and checks the same locked registry version for advisories and yanks with unchanged rules. When a crates.io release passes the same native Windows and Unix regression tests, remove the path override, regenerate the lock for the published version, and remove the vendored source, patch, and temporary audit checks together.
+
 ## Distribution checklist
 
 - [x] Root Apache-2.0 license text present and package metadata declared.
