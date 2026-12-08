@@ -516,6 +516,20 @@ def smoke_live_events(binary, cli):
                 raise RuntimeError("split UTF-8 bytes stopped the live viewer")
             os.write(writer, frame[split:])
             output += wait_for(master, marker)
+
+            # Also split at complete JSONL record boundaries. Wait for each
+            # prefix to be rendered before sending the rest of the same item.
+            for sequence, (prefix, suffix) in enumerate([("ກ", "້"), ("👩", "\u200d💻")], 1):
+                item_id = f"split-item-{sequence}"
+                for index, text in enumerate((prefix, suffix)):
+                    event = dict(
+                        version=1, sequence=sequence * 2 + index,
+                        type="text_delta", item_id=item_id, text=text,
+                    )
+                    os.write(writer, (json.dumps(event, ensure_ascii=False) + "\n").encode())
+                    expected = prefix if index == 0 else prefix + suffix
+                    output += wait_for(master, expected.encode("utf-8"))
+            print("Unix PTY: live reply assembles graphemes across separate text records")
             os.write(writer, b'{"version":')
             time.sleep(0.1)
             os.write(master, b"\x1b")
