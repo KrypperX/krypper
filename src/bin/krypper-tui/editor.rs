@@ -37,6 +37,37 @@ impl Editor {
         true
     }
 
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    pub(super) fn paste(&mut self, pasted: &str) -> bool {
+        let remaining = INPUT_LIMIT - self.text.len();
+        let mut normalized = String::new();
+        let mut chars = pasted.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let ch = match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    '\n'
+                }
+                '\t' => ' ',
+                '\n' => '\n',
+                ch if ch.is_control() => return false,
+                ch => ch,
+            };
+            if normalized.len() + ch.len_utf8() > remaining {
+                return false;
+            }
+            normalized.push(ch);
+        }
+        if normalized.is_empty() {
+            return false;
+        }
+        self.text.insert_str(self.cursor, &normalized);
+        self.snap_forward(self.cursor + normalized.len());
+        true
+    }
+
     pub(super) fn left(&mut self) -> bool {
         let Some(target) = self.previous_boundary() else {
             return false;
@@ -263,6 +294,38 @@ mod tests {
         assert_eq!(input.cursor(), 0);
         assert!(input.delete());
         assert_eq!(input.text(), "界");
+    }
+
+    #[test]
+    fn paste_inserts_multiline_unicode_at_the_caret_without_submitting() {
+        let mut editor = Editor::default();
+        assert!(editor.paste("ab"));
+        assert!(editor.left());
+        assert!(editor.paste("ก้\r\n界\t!\r"));
+        assert_eq!(editor.text(), "aก้\n界 !\nb");
+        assert_eq!(&editor.text()[editor.cursor()..], "b");
+        assert!(editor.paste("👩‍💻"));
+        assert_eq!(&editor.text()[editor.cursor()..], "b");
+    }
+
+    #[test]
+    fn paste_rejects_oversized_or_control_input_without_changing_the_draft() {
+        let mut editor = Editor::default();
+        assert!(editor.paste(&"a".repeat(INPUT_LIMIT - '界'.len_utf8())));
+        assert!(editor.paste("界"));
+        assert_eq!(editor.text().len(), INPUT_LIMIT);
+        assert!(editor.left());
+        let previous = editor.text().to_owned();
+        let cursor = editor.cursor();
+        assert!(!editor.paste("z"));
+        assert_eq!(editor.text(), previous);
+        assert_eq!(editor.cursor(), cursor);
+        assert_eq!(editor.take(), previous);
+        assert!(editor.paste("draft"));
+        assert!(!editor.paste("word\u{7}"));
+        assert!(!editor.paste(""));
+        assert_eq!(editor.text(), "draft");
+        assert_eq!(editor.cursor(), 5);
     }
 
     #[test]

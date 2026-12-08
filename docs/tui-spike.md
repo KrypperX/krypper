@@ -19,6 +19,11 @@ the current draft line, and Backspace/Delete remove adjacent clusters.
 Up/Down move between draft lines, keeping the preferred display column when
 a shorter line temporarily clamps the caret. The
 composer retains the existing 256-byte limit.
+On Linux and macOS, pasting in a terminal that supports bracketed paste inserts
+text into the idle preview draft without running it. Line endings become
+newlines, tabs become spaces, and a paste that would exceed the draft limit or
+contains other control characters is ignored as a whole. The preview does not
+read the system clipboard; Windows and the read-only viewers are unchanged.
 The fixture displays scripted text as
 incremental events. The reply pane follows incoming text; Page Up reads
 earlier wrapped lines and Page Down at the bottom resumes following. The pane
