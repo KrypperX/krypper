@@ -208,6 +208,40 @@ using `krypper task --resume <checkpoint-file> --max-actions N`. The CLI starts
 a new turn without replaying earlier workspace actions. This checkpoint mode
 is unavailable on Windows; the interactive offline fixture is separate.
 
+## Return to the CLI without the TUI
+
+The TUI is a separate opt-in binary, not a replacement for `krypper`. To
+return to the regular CLI, exit the TUI with Escape and use the existing
+`krypper` binary. For a source checkout, verify the renderer-free path without
+building the TUI:
+
+```sh
+cargo build --locked --no-default-features --bin krypper
+cargo run --locked --no-default-features --bin krypper -- --help
+```
+
+No adapter removal, checkout rollback, or configuration reset is needed.
+Keep existing CLI configuration, credentials, workspace files, and checkpoint
+files in place. A draft in the scripted preview is not a saved session and
+will not transfer to the CLI. For a real saved task, resume only via the
+[CLI checkpoint guide](CLI_REFERENCE.md#pause-and-resume-a-task) when you
+intend to continue it; neither exiting the viewer nor reading a checkpoint
+resumes it. If a live viewer was attached, detach it without interrupting the
+producer's output; the host must already be draining the CLI as described in
+[Read-only live event pipe](#read-only-live-event-pipe).
+
+A renderer-free consumer can use the
+[headless task-view example](../examples/headless_task_view.rs) after its
+dependencies are cached:
+
+```sh
+cargo run --locked --offline --no-default-features --example headless_task_view
+```
+
+This example exercises the shared read-only contract, not the TUI or a live
+provider. Re-enable the optional TUI by building with `--features tui` again;
+the regular CLI command, configuration and checkpoint format do not change.
+
 ## Verification
 
 The default CLI does not pull in Ratatui or Crossterm. The existing Verify
