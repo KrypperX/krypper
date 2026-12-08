@@ -550,7 +550,7 @@ def smoke_live_events(binary, cli):
                 Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
                 producer = subprocess.Popen(
                     [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
-                     "--task-history-events", "--max-actions", "4" if detach_early else "6",
+                     "--task-history-events", "--max-actions", "4" if detach_early else "8",
                      "--goal", "live event smoke"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     cwd=directory, env={"HOME": directory, "PATH": os.defpath},
@@ -572,7 +572,7 @@ def smoke_live_events(binary, cli):
                 )
                 relay.start()
                 try:
-                    screen = StatusRow(32, rows=(2, 3, 4, 5))
+                    screen = StatusRow(32, rows=(2, 3, 4, 5, 6, 7))
                     screen.feed(wait_for(master, b"read-only"))
                     producer.stdin.write(b"read sample.txt\ncontinue\n")
                     producer.stdin.flush()
@@ -592,6 +592,8 @@ def smoke_live_events(binary, cli):
                         producer.stdin.write(
                             b"create SYNTHETIC_ONLY.txt SYNTHETIC_ONLY-OLD\n"
                             b"replace SYNTHETIC_ONLY.txt SYNTHETIC_ONLY-OLD => SYNTHETIC_ONLY-NEW\n"
+                            b"search . SYNTHETIC_ONLY-NEW\n"
+                            b"search-tree . SYNTHETIC_ONLY-NO-MATCH\n"
                             b"continue\n"
                         )
                         producer.stdin.flush()
@@ -599,6 +601,8 @@ def smoke_live_events(binary, cli):
                         # closes, not after each individual workspace action.
                         screen.wait_for(master, b"[File created]", row=4)
                         screen.wait_for(master, b"[Text replaced]", row=5)
+                        screen.wait_for(master, b"[Text search]", row=6)
+                        screen.wait_for(master, b"[Text search]", row=7)
                         screen.wait_for(master, b"[File read]", row=3)
                     producer.stdin.write(b"complete finished\n")
                     producer.stdin.close()
@@ -631,6 +635,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
     print("Unix PTY: live file change events show fixed labels without their metadata")
     print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
+    print("Unix PTY: real CLI text searches show fixed labels without exposing queries or matches")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
