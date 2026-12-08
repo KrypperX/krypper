@@ -828,6 +828,35 @@ def smoke_live_events(binary, cli):
                     reap(capture)
                     reap(producer)
                     relay.join(timeout=5)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "SYNTHETIC_ONLY-existing.txt")
+            path.write_text("original", encoding="utf-8")
+            fd, writer = os.pipe()
+            try:
+                os.set_blocking(fd, False)
+                capture = viewer(fd)
+                screen = StatusRow(32, rows=(2, 3))
+                screen.feed(wait_for(master, b"read-only"))
+                result = subprocess.run(
+                    [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                     "--task-history-events", "--max-actions", "2", "--goal", "expected local failure"],
+                    input=b"replace SYNTHETIC_ONLY-existing.txt SYNTHETIC_ONLY-NO-MATCH => notwritten\n",
+                    stdout=writer, stderr=subprocess.DEVNULL, cwd=directory,
+                    env={"HOME": directory, "PATH": os.defpath}, timeout=5, check=False,
+                )
+                if result.returncode != 1 or path.read_text(encoding="utf-8") != "original":
+                    raise RuntimeError("the real CLI did not reproduce the expected safe action failure")
+                screen.wait_for(master, b"[Action failed]", row=3)
+                screen.wait_for(master, b"Outcome: failed")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("the failed action view did not restore the terminal")
+            finally:
+                reap(capture)
+                os.close(fd)
+                os.close(writer)
     finally:
         reap(capture)
         reap(producer)
@@ -844,6 +873,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
     print("Unix PTY: real CLI text searches show fixed labels without exposing queries or matches")
     print("Unix PTY: real CLI directory activity shows fixed labels without exposing paths or entries")
+    print("Unix PTY: real CLI failed action appears separately from the invocation outcome")
     print("Unix PTY: live task transition displayed without inferring an outcome")
     print("Unix PTY: split UTF-8 grapheme restored and displayed in the live reply")
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
