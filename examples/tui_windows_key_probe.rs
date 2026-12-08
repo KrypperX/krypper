@@ -71,7 +71,7 @@ mod windows {
         }
     }
 
-    fn check(records: &[Record], expected: &[KeyEvent]) -> io::Result<()> {
+    fn queue(records: &[Record]) -> io::Result<()> {
         let mut written = 0;
         // SAFETY: the records match INPUT_RECORD, all fields are initialized,
         // and both pointers remain valid for this call.
@@ -87,6 +87,13 @@ mod windows {
             return Err(io::Error::last_os_error());
         }
         assert_eq!(written as usize, records.len());
+        Ok(())
+    }
+
+    fn check(records: &[Record], expected: &[KeyEvent]) -> io::Result<()> {
+        if !records.is_empty() {
+            queue(records)?;
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut got = Vec::new();
         loop {
@@ -185,9 +192,22 @@ mod windows {
             ],
         )?;
 
-        // Read the first modifier and a sentinel before delaying the second.
-        // The parser measures dequeue time, so delaying two writes alone
-        // would not establish separation if both were processed together.
+        // Queue the full pair, then force WindowsEventSource's first
+        // zero-timeout poll to stop after the invisible left Ctrl record.
+        // The old dequeue-time comparison loses AltGr across this sleep.
+        queue(&[
+            record(VK_CONTROL, 0, true, LEFT_CTRL),
+            record(VK_MENU, 0, true, LEFT_CTRL | RIGHT_ALT | ENHANCED),
+            record(0x51, '@' as u16, true, LEFT_CTRL | RIGHT_ALT),
+            record(VK_MENU, 0, false, 0),
+            record(VK_F2, 0, true, 0),
+        ])?;
+        assert!(!event::poll(Duration::ZERO)?);
+        std::thread::sleep(Duration::from_millis(100));
+        check(&[], &[k('@', plain, Press)])?;
+
+        // A modifier observed alone, followed by the other in a later
+        // batch, remains a deliberate chord regardless of elapsed time.
         for (first, second, held) in [
             (
                 record(VK_CONTROL, 0, true, LEFT_CTRL),
@@ -201,7 +221,6 @@ mod windows {
             ),
         ] {
             check(&[first, record(VK_F2, 0, true, held)], &[])?;
-            std::thread::sleep(Duration::from_millis(100));
             check(
                 &[
                     second,

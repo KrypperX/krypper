@@ -1,8 +1,6 @@
 --- a/src/event/sys/windows/parse.rs
 +++ b/src/event/sys/windows/parse.rs
-@@ -1,14 +1,16 @@
-+use std::time::{Duration, Instant};
-+
+@@ -1,14 +1,14 @@
  use crossterm_winapi::{ControlKeyState, EventFlags, KeyEventRecord, ScreenBuffer};
  use winapi::um::{
      wincon::{
@@ -21,55 +19,69 @@
      },
  };
  
-@@ -39,21 +41,60 @@
+@@ -39,21 +39,74 @@
      Surrogate(u16),
  }
  
 +#[derive(Default)]
 +pub(crate) struct KeyboardState {
 +    surrogate: Option<u16>,
-+    left_ctrl_since: Option<Instant>,
-+    right_alt_since: Option<Instant>,
++    left_ctrl: bool,
++    right_alt: bool,
++    pending_pair: bool,
++    altgr: bool,
 +}
 +
 +impl KeyboardState {
-+    // Win32 records contain modifier bits, not a synthetic flag or timestamp.
-+    // Observe each modifier's actual key-down record and preserve modifiers
-+    // when that history is incomplete. Closely paired presses are heuristic
-+    // evidence for AltGr; independently held keys retain Ctrl and Alt.
-+    fn observe(&mut self, key: &KeyEventRecord) {
++    pub(crate) fn may_begin_altgr(&self, key: &KeyEventRecord) -> bool {
 +        let state = &key.control_key_state;
 +        let vk = i32::from(key.virtual_key_code);
-+        let enhanced = state.has_state(ENHANCED_KEY);
-+        if !state.has_state(LEFT_CTRL_PRESSED) {
-+            self.left_ctrl_since = None;
-+        } else if key.key_down && (vk == VK_LCONTROL || (vk == VK_CONTROL && !enhanced)) {
-+            self.left_ctrl_since.get_or_insert_with(Instant::now);
-+        }
-+        if !state.has_state(RIGHT_ALT_PRESSED) {
-+            self.right_alt_since = None;
-+        } else if key.key_down && (vk == VK_RMENU || (vk == VK_MENU && enhanced)) {
-+            self.right_alt_since.get_or_insert_with(Instant::now);
-+        }
++        !self.left_ctrl
++            && !self.right_alt
++            && key.key_down
++            && key.u_char == 0
++            && state.has_state(LEFT_CTRL_PRESSED)
++            && !state.has_state(RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED)
++            && (vk == VK_LCONTROL || (vk == VK_CONTROL && !state.has_state(ENHANCED_KEY)))
 +    }
 +
-+    fn altgr(&self) -> bool {
-+        matches!(
-+            (self.left_ctrl_since, self.right_alt_since),
-+            (Some(ctrl), Some(alt))
-+                if ctrl.max(alt).duration_since(ctrl.min(alt)) <= Duration::from_millis(50)
-+        )
++    pub(crate) fn interrupt_pair(&mut self) {
++        self.pending_pair = false;
 +    }
++
++    fn observe(&mut self, key: &KeyEventRecord, queued_right_alt: bool) {
++        let state = &key.control_key_state;
++        self.left_ctrl = state.has_state(LEFT_CTRL_PRESSED);
++        self.right_alt = state.has_state(RIGHT_ALT_PRESSED);
++        if !self.left_ctrl || !self.right_alt {
++            self.altgr = false;
++        } else if self.pending_pair && is_altgr_right_alt(key) {
++            self.altgr = true;
++        }
++        self.pending_pair = queued_right_alt;
++    }
++}
++
++pub(crate) fn is_altgr_right_alt(key: &KeyEventRecord) -> bool {
++    let state = &key.control_key_state;
++    let vk = i32::from(key.virtual_key_code);
++    key.key_down
++        && key.u_char == 0
++        && state.has_state(LEFT_CTRL_PRESSED)
++        && state.has_state(RIGHT_ALT_PRESSED)
++        && !state.has_state(RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED)
++        && (vk == VK_RMENU || (vk == VK_MENU && state.has_state(ENHANCED_KEY)))
 +}
 +
  pub(crate) fn handle_key_event(
      key_event: KeyEventRecord,
 -    surrogate_buffer: &mut Option<u16>,
 +    keyboard: &mut KeyboardState,
++    queued_right_alt: bool,
  ) -> Option<Event> {
 -    let windows_key_event = parse_key_event_record(&key_event)?;
-+    keyboard.observe(&key_event);
-+    let altgr = keyboard.altgr();
++    keyboard.observe(&key_event, queued_right_alt);
++    let altgr = keyboard.altgr;
 +    let windows_key_event = parse_key_event_record(&key_event, altgr)?;
      match windows_key_event {
          WindowsKeyEvent::KeyEvent(key_event) => {
@@ -87,7 +99,7 @@
              let key_event = KeyEvent::new(KeyCode::Char(ch), modifiers);
              Some(Event::Key(key_event))
          }
-@@ -98,6 +139,22 @@
+@@ -98,6 +151,22 @@
      }
  }
  
@@ -110,7 +122,7 @@
  enum CharCase {
      LowerCase,
      UpperCase,
-@@ -201,7 +258,7 @@
+@@ -201,7 +270,7 @@
      Some(ch)
  }
  
@@ -119,7 +131,7 @@
      let modifiers = KeyModifiers::from(&key_event.control_key_state);
      let virtual_key_code = key_event.virtual_key_code as i32;
  
-@@ -220,12 +277,9 @@
+@@ -220,12 +289,9 @@
                  // values.
                  let ch = std::char::from_u32(unicode_scalar_value as u32).unwrap();
                  let key_code = KeyCode::Char(ch);
@@ -135,7 +147,7 @@
                  return Some(WindowsKeyEvent::KeyEvent(key_event));
              }
          }
-@@ -234,7 +288,7 @@
+@@ -234,7 +300,7 @@
      // Don't generate events for numpad key presses when they're producing Alt codes.
      let is_numpad_numeric_key = (VK_NUMPAD0..=VK_NUMPAD9).contains(&virtual_key_code);
      let is_only_alt_modifier = modifiers.contains(KeyModifiers::ALT)
@@ -144,7 +156,7 @@
      if is_only_alt_modifier && is_numpad_numeric_key {
          return None;
      }
-@@ -269,7 +323,10 @@
+@@ -269,7 +335,10 @@
                      get_char_for_key(key_event).map(KeyCode::Char)
                  }
                  surrogate @ 0xD800..=0xDFFF => {
@@ -156,7 +168,7 @@
                  }
                  unicode_scalar_value => {
                      // Unwrap is safe: We tested for surrogate values above and those are the only
-@@ -288,6 +345,10 @@
+@@ -288,6 +357,10 @@
          } else {
              KeyEventKind::Release
          };
@@ -169,25 +181,44 @@
      }
 --- a/src/event/source/windows.rs
 +++ b/src/event/source/windows.rs
-@@ -11,7 +11,7 @@
+@@ -1,6 +1,7 @@
+ use std::time::Duration;
+ 
+ use crossterm_winapi::{Console, Handle, InputRecord};
++use winapi::um::wincon::{PeekConsoleInputW, INPUT_RECORD, KEY_EVENT};
+ 
+ use crate::event::{
+     sys::windows::{parse::MouseButtonsPressed, poll::WinApiPoll},
+@@ -11,33 +12,51 @@
  use crate::event::sys::Waker;
  use crate::event::{
      source::EventSource,
 -    sys::windows::parse::{handle_key_event, handle_mouse_event},
-+    sys::windows::parse::{handle_key_event, handle_mouse_event, KeyboardState},
++    sys::windows::parse::{handle_key_event, handle_mouse_event, is_altgr_right_alt, KeyboardState},
      timeout::PollTimeout,
      InternalEvent,
  };
-@@ -19,7 +19,7 @@
+ 
  pub(crate) struct WindowsEventSource {
      console: Console,
++    input_handle: Handle,
      poll: WinApiPoll,
 -    surrogate_buffer: Option<u16>,
 +    keyboard: KeyboardState,
      mouse_buttons_pressed: MouseButtonsPressed,
  }
  
-@@ -34,7 +34,7 @@
+ impl WindowsEventSource {
+     pub(crate) fn new() -> std::io::Result<WindowsEventSource> {
+-        let console = Console::from(Handle::current_in_handle()?);
++        let input_handle = Handle::current_in_handle()?;
++        let console = Console::from(input_handle.clone());
+         Ok(WindowsEventSource {
+             console,
++            input_handle,
+ 
+             #[cfg(not(feature = "event-stream"))]
+             poll: WinApiPoll::new(),
              #[cfg(feature = "event-stream")]
              poll: WinApiPoll::new()?,
  
@@ -196,12 +227,47 @@
              mouse_buttons_pressed: MouseButtonsPressed::default(),
          })
      }
-@@ -50,7 +50,7 @@
++
++    fn right_alt_is_next(&self) -> bool {
++        // Peek at one native record only when a fresh left Ctrl press could
++        // be AltGr. This uses the same handle, consumes nothing, and does
++        // not rely on the time between subsequent poll calls.
++        let mut record = INPUT_RECORD::default();
++        let mut count = 0;
++        // SAFETY: the input handle remains owned here; both outputs are
++        // initialized and valid for the lifetime of this one-record call.
++        let ok = unsafe { PeekConsoleInputW(*self.input_handle, &mut record, 1, &mut count) };
++        if ok == 0 || count != 1 || record.EventType != KEY_EVENT {
++            return false;
++        }
++        matches!(InputRecord::from(record), InputRecord::KeyEvent(key) if is_altgr_right_alt(&key))
++    }
+ }
+ 
+ impl EventSource for WindowsEventSource {
+@@ -48,9 +67,15 @@
+             if let Some(event_ready) = self.poll.poll(poll_timeout.leftover())? {
+                 let number = self.console.number_of_console_input_events()?;
                  if event_ready && number != 0 {
-                     let event = match self.console.read_single_input_event()? {
+-                    let event = match self.console.read_single_input_event()? {
++                    let record = self.console.read_single_input_event()?;
++                    if !matches!(record, InputRecord::KeyEvent(_)) {
++                        self.keyboard.interrupt_pair();
++                    }
++                    let event = match record {
                          InputRecord::KeyEvent(record) => {
 -                            handle_key_event(record, &mut self.surrogate_buffer)
-+                            handle_key_event(record, &mut self.keyboard)
++                            let queued_right_alt =
++                                self.keyboard.may_begin_altgr(&record) && self.right_alt_is_next();
++                            handle_key_event(record, &mut self.keyboard, queued_right_alt)
                          }
                          InputRecord::MouseEvent(record) => {
                              let mouse_event =
+@@ -74,6 +99,7 @@
+                             let event = if record.set_focus {
+                                 Event::FocusGained
+                             } else {
++                                self.keyboard = KeyboardState::default();
+                                 Event::FocusLost
+                             };
+                             Some(event)

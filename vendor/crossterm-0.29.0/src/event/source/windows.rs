@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crossterm_winapi::{Console, Handle, InputRecord};
+use winapi::um::wincon::{PeekConsoleInputW, INPUT_RECORD, KEY_EVENT};
 
 use crate::event::{
     sys::windows::{parse::MouseButtonsPressed, poll::WinApiPoll},
@@ -11,13 +12,14 @@ use crate::event::{
 use crate::event::sys::Waker;
 use crate::event::{
     source::EventSource,
-    sys::windows::parse::{handle_key_event, handle_mouse_event, KeyboardState},
+    sys::windows::parse::{handle_key_event, handle_mouse_event, is_altgr_right_alt, KeyboardState},
     timeout::PollTimeout,
     InternalEvent,
 };
 
 pub(crate) struct WindowsEventSource {
     console: Console,
+    input_handle: Handle,
     poll: WinApiPoll,
     keyboard: KeyboardState,
     mouse_buttons_pressed: MouseButtonsPressed,
@@ -25,9 +27,11 @@ pub(crate) struct WindowsEventSource {
 
 impl WindowsEventSource {
     pub(crate) fn new() -> std::io::Result<WindowsEventSource> {
-        let console = Console::from(Handle::current_in_handle()?);
+        let input_handle = Handle::current_in_handle()?;
+        let console = Console::from(input_handle.clone());
         Ok(WindowsEventSource {
             console,
+            input_handle,
 
             #[cfg(not(feature = "event-stream"))]
             poll: WinApiPoll::new(),
@@ -37,6 +41,21 @@ impl WindowsEventSource {
             keyboard: KeyboardState::default(),
             mouse_buttons_pressed: MouseButtonsPressed::default(),
         })
+    }
+
+    fn right_alt_is_next(&self) -> bool {
+        // Peek at one native record only when a fresh left Ctrl press could
+        // be AltGr. This uses the same handle, consumes nothing, and does
+        // not rely on the time between subsequent poll calls.
+        let mut record = INPUT_RECORD::default();
+        let mut count = 0;
+        // SAFETY: the input handle remains owned here; both outputs are
+        // initialized and valid for the lifetime of this one-record call.
+        let ok = unsafe { PeekConsoleInputW(*self.input_handle, &mut record, 1, &mut count) };
+        if ok == 0 || count != 1 || record.EventType != KEY_EVENT {
+            return false;
+        }
+        matches!(InputRecord::from(record), InputRecord::KeyEvent(key) if is_altgr_right_alt(&key))
     }
 }
 
@@ -48,9 +67,15 @@ impl EventSource for WindowsEventSource {
             if let Some(event_ready) = self.poll.poll(poll_timeout.leftover())? {
                 let number = self.console.number_of_console_input_events()?;
                 if event_ready && number != 0 {
-                    let event = match self.console.read_single_input_event()? {
+                    let record = self.console.read_single_input_event()?;
+                    if !matches!(record, InputRecord::KeyEvent(_)) {
+                        self.keyboard.interrupt_pair();
+                    }
+                    let event = match record {
                         InputRecord::KeyEvent(record) => {
-                            handle_key_event(record, &mut self.keyboard)
+                            let queued_right_alt =
+                                self.keyboard.may_begin_altgr(&record) && self.right_alt_is_next();
+                            handle_key_event(record, &mut self.keyboard, queued_right_alt)
                         }
                         InputRecord::MouseEvent(record) => {
                             let mouse_event =
@@ -74,6 +99,7 @@ impl EventSource for WindowsEventSource {
                             let event = if record.set_focus {
                                 Event::FocusGained
                             } else {
+                                self.keyboard = KeyboardState::default();
                                 Event::FocusLost
                             };
                             Some(event)

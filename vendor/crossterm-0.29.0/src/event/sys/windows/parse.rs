@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use crossterm_winapi::{ControlKeyState, EventFlags, KeyEventRecord, ScreenBuffer};
 use winapi::um::{
     wincon::{
@@ -44,46 +42,60 @@ enum WindowsKeyEvent {
 #[derive(Default)]
 pub(crate) struct KeyboardState {
     surrogate: Option<u16>,
-    left_ctrl_since: Option<Instant>,
-    right_alt_since: Option<Instant>,
+    left_ctrl: bool,
+    right_alt: bool,
+    pending_pair: bool,
+    altgr: bool,
 }
 
 impl KeyboardState {
-    // Win32 records contain modifier bits, not a synthetic flag or timestamp.
-    // Observe each modifier's actual key-down record and preserve modifiers
-    // when that history is incomplete. Closely paired presses are heuristic
-    // evidence for AltGr; independently held keys retain Ctrl and Alt.
-    fn observe(&mut self, key: &KeyEventRecord) {
+    pub(crate) fn may_begin_altgr(&self, key: &KeyEventRecord) -> bool {
         let state = &key.control_key_state;
         let vk = i32::from(key.virtual_key_code);
-        let enhanced = state.has_state(ENHANCED_KEY);
-        if !state.has_state(LEFT_CTRL_PRESSED) {
-            self.left_ctrl_since = None;
-        } else if key.key_down && (vk == VK_LCONTROL || (vk == VK_CONTROL && !enhanced)) {
-            self.left_ctrl_since.get_or_insert_with(Instant::now);
-        }
-        if !state.has_state(RIGHT_ALT_PRESSED) {
-            self.right_alt_since = None;
-        } else if key.key_down && (vk == VK_RMENU || (vk == VK_MENU && enhanced)) {
-            self.right_alt_since.get_or_insert_with(Instant::now);
-        }
+        !self.left_ctrl
+            && !self.right_alt
+            && key.key_down
+            && key.u_char == 0
+            && state.has_state(LEFT_CTRL_PRESSED)
+            && !state.has_state(RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED)
+            && (vk == VK_LCONTROL || (vk == VK_CONTROL && !state.has_state(ENHANCED_KEY)))
     }
 
-    fn altgr(&self) -> bool {
-        matches!(
-            (self.left_ctrl_since, self.right_alt_since),
-            (Some(ctrl), Some(alt))
-                if ctrl.max(alt).duration_since(ctrl.min(alt)) <= Duration::from_millis(50)
-        )
+    pub(crate) fn interrupt_pair(&mut self) {
+        self.pending_pair = false;
     }
+
+    fn observe(&mut self, key: &KeyEventRecord, queued_right_alt: bool) {
+        let state = &key.control_key_state;
+        self.left_ctrl = state.has_state(LEFT_CTRL_PRESSED);
+        self.right_alt = state.has_state(RIGHT_ALT_PRESSED);
+        if !self.left_ctrl || !self.right_alt {
+            self.altgr = false;
+        } else if self.pending_pair && is_altgr_right_alt(key) {
+            self.altgr = true;
+        }
+        self.pending_pair = queued_right_alt;
+    }
+}
+
+pub(crate) fn is_altgr_right_alt(key: &KeyEventRecord) -> bool {
+    let state = &key.control_key_state;
+    let vk = i32::from(key.virtual_key_code);
+    key.key_down
+        && key.u_char == 0
+        && state.has_state(LEFT_CTRL_PRESSED)
+        && state.has_state(RIGHT_ALT_PRESSED)
+        && !state.has_state(RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED)
+        && (vk == VK_RMENU || (vk == VK_MENU && state.has_state(ENHANCED_KEY)))
 }
 
 pub(crate) fn handle_key_event(
     key_event: KeyEventRecord,
     keyboard: &mut KeyboardState,
+    queued_right_alt: bool,
 ) -> Option<Event> {
-    keyboard.observe(&key_event);
-    let altgr = keyboard.altgr();
+    keyboard.observe(&key_event, queued_right_alt);
+    let altgr = keyboard.altgr;
     let windows_key_event = parse_key_event_record(&key_event, altgr)?;
     match windows_key_event {
         WindowsKeyEvent::KeyEvent(key_event) => {
