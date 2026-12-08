@@ -440,6 +440,12 @@ fn view_events(
             Ok(Event::Resize(..)) => redraw = true,
             Ok(Event::Key(key)) if key.modifiers.is_empty() => match key.code {
                 KeyCode::Esc if key.kind == KeyEventKind::Press => return Ok(ExitCode::SUCCESS),
+                KeyCode::Up if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                    redraw = viewport.line_up();
+                }
+                KeyCode::Down if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                    redraw = viewport.line_down();
+                }
                 KeyCode::PageUp
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {

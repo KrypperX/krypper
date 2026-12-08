@@ -127,8 +127,9 @@ that might already be readable by others.
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
 outcome independently, if one exists.
-Page Up / Page Down scroll one page; Home / End jump to the first or last
-available rows. Escape returns to the shell. The viewer does not start,
+Up / Down scroll one displayed row. Page Up / Page Down scroll one page;
+Home / End jump to the first or last available rows. Escape returns to the
+shell. The viewer does not start,
 cancel, approve, replay or resume anything, or show tool/process payloads.
 The capture must be a complete regular file (up to 256 KiB and 1024 events,
 with up to 4 KiB of displayable reply text). Invalid captures are rejected
@@ -164,9 +165,9 @@ and other actions retain the generic status-only label. The panel does not show 
 On very short terminals the read-only view hides the title and then the
 shortcut row to preserve the outcome and as much reply space as possible.
 Escape still works even if its hint is hidden.
-The live timeline follows the latest content. Page Up holds an earlier
-reading position while more text arrives; Page Down at the bottom resumes
-following. Home jumps to the first available row and holds it. End jumps to
+The live timeline follows the latest content. Up or Page Up holds an earlier
+reading position while more text arrives; Down or Page Down at the bottom
+resumes following. Home jumps to the first available row and holds it. End jumps to
 the latest rows and resumes following. A recorded capture still opens at the
 beginning. The live viewer
 does not show raw tool output or act on events. A running task transition can
