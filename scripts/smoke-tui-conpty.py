@@ -208,6 +208,26 @@ def exercise_compact(c):
     exit_with_escape(c)
 
 
+def exercise_compact_thai(c):
+    c.output.expect(b"preview")
+    # Wait for the base to be painted before delivering the tone-mark key.
+    c.write("Lก".encode("utf-8"))
+    c.output.expect("ก".encode("utf-8"), allow_cursor_visibility=True)
+    c.write("้R".encode("utf-8"))
+    c.output.expect("ก้".encode("utf-8"), allow_cursor_visibility=True)
+    c.output.expect(b"R", allow_cursor_visibility=True)
+
+    # One Left places the caret between the Thai cluster and R. Remove the
+    # cluster and type X, then insert ! at Home: this shifts every draft cell
+    # and makes ConPTY repaint both neighbors instead of eliding unchanged L.
+    c.write(b"\x1b[D\x7fX")
+    c.output.expect(b"X", allow_cursor_visibility=True)
+    c.write(b"\x1b[H!")
+    c.output.expect(b"!LXR", allow_cursor_visibility=True)
+    # No Enter: only the editable draft can satisfy the assertions above.
+    exit_with_escape(c)
+
+
 def exit_with_escape(c):
     c.write(b"\x1b")
     if c.wait(5000) != 0:
@@ -383,6 +403,8 @@ def main():
     print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
     print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
+    run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True)
+    print("Windows ConPTY 32x9: Thai draft grapheme deletion preserves both neighbors before submission")
 
 
 if __name__ == "__main__":
