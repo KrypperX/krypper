@@ -555,17 +555,18 @@ def smoke_live_events(binary, cli):
             for sequence, kind, label in (
                 (4, "file_created", b"[File created]"),
                 (5, "text_replaced", b"[Text replaced]"),
+                (6, "process_finished", b"[Process finished]"),
             ):
                 change = dict(activity, sequence=sequence, activity_position=sequence, kind=kind,
                               tool_call_id="SYNTHETIC_ONLY")
                 os.write(writer, (json.dumps(change) + "\n").encode())
                 screen.wait_for(master, label, row=8)
                 screen.wait_for(master, b"Activity received")
-            large = dict(reply, sequence=6, item_id="oversized-reply", text="a" * 4097)
+            large = dict(reply, sequence=7, item_id="oversized-reply", text="a" * 4097)
             os.write(writer, (json.dumps(large) + "\n").encode())
             screen.wait_for(master, b"[More text omitted]", row=8)
             outcome = dict(
-                version=1, sequence=7, type="task_outcome", outcome="succeeded",
+                version=1, sequence=8, type="task_outcome", outcome="succeeded",
                 task_id=activity["task_id"], turn_id=activity["turn_id"],
             )
             os.write(writer, (json.dumps(outcome) + "\n").encode())
@@ -696,6 +697,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: real CLI file read appears in the live timeline body")
     print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
     print("Unix PTY: live file change events show fixed labels without their metadata")
+    print("Unix PTY: process completion shows only a neutral timeline label")
     print("Unix PTY: live reply limit shown without losing the invocation outcome")
     print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
     print("Unix PTY: real CLI text searches show fixed labels without exposing queries or matches")

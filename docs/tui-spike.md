@@ -136,7 +136,9 @@ adds a fixed `[File read]` line in arrival order among live reply text.
 File creation and text replacement add fixed `[File created]` and
 `[Text replaced]` lines without showing a diff. Text and recursive text
 searches add a fixed `[Text search]` line without showing the query, matches,
-or whether any matches were found. Continuation markers do not add lines,
+or whether any matches were found. Process completion and offline read-only
+execution completion add a fixed `[Process finished]` line, not an exit code,
+a success statement or raw output. Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
 On very short terminals the read-only view hides the title and then the
 shortcut row to preserve the outcome and as much reply space as possible.

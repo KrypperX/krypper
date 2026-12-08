@@ -190,6 +190,8 @@ impl EventCapture {
                     }
                     TaskActivityKind::FileCreated => Some("[File created]\n"),
                     TaskActivityKind::TextReplaced => Some("[Text replaced]\n"),
+                    TaskActivityKind::ProcessFinished
+                    | TaskActivityKind::OfflineReadOnlyExecFinished => Some("[Process finished]\n"),
                     TaskActivityKind::TextSearched | TaskActivityKind::TreeTextSearched => {
                         Some("[Text search]\n")
                     }
@@ -530,6 +532,54 @@ mod tests {
         assert_eq!(
             live.live_status(true).label(32),
             "Stream ended; outcome unknown"
+        );
+    }
+
+    #[test]
+    fn live_process_completion_reports_neither_status_code_nor_task_success() {
+        let task = Uuid::new_v4().to_string();
+        let turn = Uuid::new_v4().to_string();
+        let emit_activity = |activity_position, kind| StreamEvent::TaskActivityRecorded {
+            task_id: task.clone(),
+            turn_id: turn.clone(),
+            activity_position,
+            kind,
+            tool_call_id: Some("synthetic-process-id".into()),
+        };
+        let events = encode([
+            emit_activity(1, TaskActivityKind::ProcessFinished),
+            StreamEvent::ProcessOutputDelta {
+                item_id: "synthetic-output".into(),
+                task_id: task.clone(),
+                turn_id: turn.clone(),
+                run_id: Uuid::new_v4().to_string(),
+                output_sequence: 1,
+                stream: krypper::streaming::ProcessOutputStream::Stdout,
+                bytes: b"hidden fixture output".to_vec(),
+            },
+            emit_activity(2, TaskActivityKind::Continued),
+            emit_activity(3, TaskActivityKind::OfflineReadOnlyExecFinished),
+        ]);
+        let mut reader = JsonlEventReader::new(
+            events.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        while let Some(event) = reader.next_event().unwrap() {
+            live.apply(event).unwrap();
+        }
+        assert_eq!(
+            live.display_text(),
+            Some("[Process finished]\n[Process finished]\n")
+        );
+        assert_eq!(live.live_status(false).label(32), "Activity received");
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        assert_eq!(
+            EventCapture::decode(&events).unwrap().text(),
+            "No reply text recorded."
         );
     }
 
