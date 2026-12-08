@@ -886,6 +886,36 @@ def smoke_live_events(binary, cli):
                 reap(capture)
                 os.close(fd)
                 os.close(writer)
+
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "SYNTHETIC_ONLY-budget.txt").write_text("fixture", encoding="utf-8")
+            fd, writer = os.pipe()
+            try:
+                os.set_blocking(fd, False)
+                capture = viewer(fd)
+                screen = StatusRow(32, rows=(2, 3, 4))
+                screen.feed(wait_for(master, b"read-only"))
+                result = subprocess.run(
+                    [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                     "--task-history-events", "--max-actions", "1", "--goal", "budget smoke"],
+                    input=b"read SYNTHETIC_ONLY-budget.txt\n",
+                    stdout=writer, stderr=subprocess.DEVNULL, cwd=directory,
+                    env={"HOME": directory, "PATH": os.defpath}, timeout=5, check=False,
+                )
+                if result.returncode != 1:
+                    raise RuntimeError("CLI did not stop after its single allowed action")
+                screen.wait_for(master, b"[File read]", row=3)
+                screen.wait_for(master, b"[Action budget exhausted]", row=4)
+                screen.wait_for(master, b"Outcome: failed")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("the budget-limited view did not restore the terminal")
+                print("Unix PTY: real CLI action budget is shown separately from its failed outcome")
+            finally:
+                reap(capture)
+                os.close(fd)
+                os.close(writer)
     finally:
         reap(capture)
         reap(producer)
