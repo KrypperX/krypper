@@ -586,7 +586,7 @@ def smoke_live_events(binary, cli):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 2, 32, 0, 0))
             os.set_blocking(fd, False)
             capture = viewer(fd)
-            screen = StatusRow(32, rows=(1, 2))
+            screen = StatusRow(32, rows=(1, 2, 3, 4))
             screen.wait_for(master, b"Waiting for task activity", row=1)
             reply = dict(version=1, sequence=1, type="text_delta", item_id="reply",
                          text="Two-row reply")
@@ -596,6 +596,20 @@ def smoke_live_events(binary, cli):
                 turn_id="00000000-0000-4000-8000-000000000002",
             )
             os.write(writer, (json.dumps(reply) + "\n" + json.dumps(result) + "\n").encode())
+            screen.wait_for(master, b"Outcome: failed", row=1, cursor=(2, 32))
+            screen.wait_for(master, b"Two-row reply", row=2)
+
+            # A detached fixture has no foreground process group to receive
+            # the PTY's size-change notification. Deliver that signal to it.
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 4, 32, 0, 0))
+            capture.send_signal(signal.SIGWINCH)
+            screen.wait_for(master, b"Live events (read-only)", row=1, cursor=(4, 32))
+            screen.wait_for(master, b"Outcome: failed", row=2)
+            screen.wait_for(master, b"Two-row reply", row=3)
+            screen.wait_for(master, b"PgUp/PgDn: read | Esc: exit", row=4)
+
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 2, 32, 0, 0))
+            capture.send_signal(signal.SIGWINCH)
             screen.wait_for(master, b"Outcome: failed", row=1, cursor=(2, 32))
             screen.wait_for(master, b"Two-row reply", row=2)
             os.write(master, b"\x1b")
@@ -707,6 +721,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: invalid live event rejected without echo; terminal restored")
     print("Unix PTY: omitted reply text still rejects terminal controls and restores the terminal")
     print("Unix PTY: two-row live view keeps the outcome and reply visible")
+    print("Unix PTY: resizing the live view preserves the observed outcome and reply")
 
 
 def stall_output(slave):
