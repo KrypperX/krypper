@@ -22,6 +22,7 @@ WAIT_TIMEOUT = 258
 ENABLE_PROCESSED_INPUT = 0x1
 ENABLE_LINE_INPUT = 0x2
 ENABLE_ECHO_INPUT = 0x4
+THAI_OUTPUT_CONTROL = "host-probe:ก้:done"
 
 
 class Coord(C.Structure):
@@ -72,6 +73,7 @@ def configure_kernel():
                            ptr, W.LPCWSTR, C.POINTER(StartupInfoEx), C.POINTER(ProcessInfo)),
         "ReadFile": (flag, handle, ptr, dword, pd, ptr),
         "WriteFile": (flag, handle, ptr, dword, pd, ptr),
+        "WriteConsoleW": (flag, handle, W.LPCWSTR, dword, pd, ptr),
         "WaitForSingleObject": (dword, handle, dword),
         "GetExitCodeProcess": (flag, handle, pd),
         "TerminateProcess": (flag, handle, W.UINT),
@@ -250,7 +252,7 @@ def input_mode(kernel, handle):
     return value.value
 
 
-def run_console_child(binary, *, no_echo=False):
+def run_console_child(binary, *, no_echo=False, thai_control=False):
     # A process can be attached to ConPTY while inheriting the CI runner's
     # redirected standard streams. Open the attached console devices explicitly
     # for the TUI; keep its production is_terminal() checks intact.
@@ -268,6 +270,15 @@ def run_console_child(binary, *, no_echo=False):
             expected = (original | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) & ~ENABLE_ECHO_INPUT
             require(kernel.SetConsoleMode(handle, expected))
         try:
+            if thai_control:
+                # Compare with the Win32 console API directly, without input
+                # processing or the TUI renderer in the path.
+                marker = THAI_OUTPUT_CONTROL + "\r\n"
+                written = W.DWORD()
+                require(kernel.WriteConsoleW(console_handle(console_out), marker, len(marker),
+                                             C.byref(written), None))
+                if written.value != len(marker):
+                    raise AssertionError("short Win32 host control write")
             if input_mode(kernel, handle) != expected:
                 raise AssertionError("ConPTY input mode differs from the requested baseline")
             result = subprocess.run(
@@ -289,7 +300,7 @@ def run_console_child(binary, *, no_echo=False):
                 require(kernel.SetConsoleMode(handle, original))
 
 
-def attach_process(k, binary, hpc, resources, *, no_echo):
+def attach_process(k, binary, hpc, resources, *, no_echo, thai_control):
     size = C.c_size_t()
     k.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
     if not size.value:
@@ -307,6 +318,8 @@ def attach_process(k, binary, hpc, resources, *, no_echo):
     launcher = [sys.executable, str(Path(__file__).resolve()), "--console-child", str(binary)]
     if no_echo:
         launcher.append("--no-echo")
+    if thai_control:
+        launcher.append("--thai-console-control")
     command = C.create_unicode_buffer(subprocess.list2cmdline(launcher))
     require(k.CreateProcessW(sys.executable, command, None, None, False,
                              EXTENDED_STARTUPINFO_PRESENT, None, None,
@@ -343,7 +356,7 @@ def drain_pipe(k, handle, output, draining):
             output.chunks.put_nowait(OSError("ConPTY output queue overflow at EOF"))
 
 
-def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False):
+def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False, thai_control=False):
     kernel = configure_kernel()
     output = Output()
     draining = Event()
@@ -370,8 +383,13 @@ def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False):
             for copy in (con_in, con_out):
                 kernel.CloseHandle(copy)
                 copy.value = None
-            process = attach_process(kernel, binary, hpc, resources, no_echo=no_echo)
+            process = attach_process(kernel, binary, hpc, resources, no_echo=no_echo,
+                                     thai_control=thai_control)
             console = Console(kernel, input_write, hpc, process, output)
+            if thai_control:
+                print(f"Windows ConPTY control: {sys.getwindowsversion()}", flush=True)
+                output.expect(THAI_OUTPUT_CONTROL.encode("utf-8"), allow_cursor_visibility=True)
+                print("Windows ConPTY control: direct Win32 Thai mark rendered", flush=True)
             exercise_case(console)
         finally:
             # Keep consuming output through pseudoconsole teardown to avoid a full
@@ -395,19 +413,21 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--console-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-echo", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--thai-console-control", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this test requires a native Windows runner")
     binary = args.binary.resolve(strict=True)
     if args.console_child:
-        raise SystemExit(run_console_child(binary, no_echo=args.no_echo))
+        raise SystemExit(run_console_child(binary, no_echo=args.no_echo,
+                                           thai_control=args.thai_console_control))
     run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
     run(binary, exercise_compact, cols=32, rows=9, no_echo=True)
     print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
     print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
-    run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True)
+    run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True, thai_control=True)
     print("Windows ConPTY 32x9: Thai draft grapheme deletion preserves both neighbors before submission")
 
 
