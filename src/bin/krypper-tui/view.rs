@@ -88,12 +88,14 @@ fn key_hints(running: bool, width: u16) -> &'static str {
     // before optional navigation; otherwise expose submission and exit.
     let choices: &[&str] = if running {
         &[
+            "Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
             "Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply",
             "Ctrl+C: cancel | Esc: exit",
             "^C | Esc",
         ]
     } else {
         &[
+            "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
             "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply",
             "Enter: run | Esc: exit",
             "Enter | Esc",
@@ -1022,6 +1024,7 @@ mod tests {
         assert_eq!(row(32, Some(cancelled)), "Enter: run | Esc: exit");
         assert_eq!(row(8, Some(running)), "^C | Esc");
         assert_eq!(row(8, None), "Esc");
+        assert!(row(78, None).contains("Ctrl+Home/End"));
         let idle = row(100, None);
         assert!(idle.contains("Ctrl+O: newline") && idle.contains("PgUp/PgDn: reply"));
         let active = row(100, Some(running));

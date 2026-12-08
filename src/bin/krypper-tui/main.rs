@@ -541,6 +541,12 @@ fn interact(
                     }
                     KeyCode::PageUp if key.modifiers.is_empty() => redraw |= reply.page_up(),
                     KeyCode::PageDown if key.modifiers.is_empty() => redraw |= reply.page_down(),
+                    KeyCode::Home if key.modifiers == KeyModifiers::CONTROL => {
+                        redraw |= reply.jump_to_start();
+                    }
+                    KeyCode::End if key.modifiers == KeyModifiers::CONTROL => {
+                        redraw |= reply.follow_tail();
+                    }
                     _ if requests_line_break(key) => {
                         if next_step.is_none() {
                             redraw |= input.insert('\n');
