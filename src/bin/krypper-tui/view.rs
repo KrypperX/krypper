@@ -150,12 +150,20 @@ pub(super) fn render(
     snapshot: Option<FrontendTaskSnapshot>,
     reply: &mut ReplyViewport,
 ) {
+    let area = frame.area();
+    // Leave room around the open layout on standard terminals. Compact
+    // terminals keep every row and column available for text and the caret.
+    let area = if area.width >= 64 && area.height >= 16 {
+        Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+    } else {
+        area
+    };
     let line_count = input.split('\n').count();
     let extra_rows = (line_count - 1)
         .min(2)
-        .min(usize::from(frame.area().height.saturating_sub(12))) as u16;
+        .min(usize::from(area.height.saturating_sub(12))) as u16;
     let state = snapshot.map(|view| view.state);
-    let height = frame.area().height;
+    let height = area.height;
     // Keep the composer and caret usable on a one-row terminal. Allocate the
     // real task state (or draft line count) next, then the transcript and hints.
     let input_height = u16::from(height > 0) + extra_rows;
@@ -167,7 +175,7 @@ pub(super) fn render(
         Constraint::Length(input_height),
         Constraint::Length(keys_height),
     ])
-    .areas(frame.area());
+    .areas(area);
     let color = match state {
         Some(TaskState::Running) => Color::Yellow,
         Some(TaskState::Succeeded) => Color::Green,
@@ -203,7 +211,7 @@ pub(super) fn render(
     }
 
     // Keep the active draft line and its grapheme-aligned caret in view.
-    let mut caret = (frame.area().x, frame.area().y);
+    let mut caret = (area.x, area.y);
     if !input_area.is_empty() {
         let prefix = &input[..input_cursor];
         let active = prefix.bytes().filter(|&ch| ch == b'\n').count();
@@ -276,6 +284,40 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn spacious_preview_leaves_one_cell_on_all_four_edges() {
+        for (width, height) in [(64, 16), (80, 24)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let reply = "x".repeat(usize::from(width) * 2);
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        "draft",
+                        5,
+                        "sample",
+                        &reply,
+                        None,
+                        &mut ReplyViewport::start_at_top(),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for y in 0..height {
+                for x in 0..width {
+                    if x == 0 || x == width - 1 || y == 0 || y == height - 1 {
+                        assert_eq!(buffer[(x, y)].symbol(), " ", "{width}x{height} ({x}, {y})");
+                    }
+                }
+            }
+            assert_eq!(buffer[(1, 1)].symbol(), "Y");
+            assert!((2..height - 3).any(|y| buffer[(width - 2, y)].symbol() == "x"));
+            assert_eq!(buffer[(1, height - 3)].symbol(), "›");
+            let caret = terminal.get_cursor_position().unwrap();
+            assert_eq!((caret.x, caret.y), (8, height - 3));
+        }
     }
 
     #[test]
