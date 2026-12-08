@@ -242,6 +242,14 @@ def smoke_compact(binary):
         screen.wait_for(master, b"You: compact cancel", row=1, cursor=(8, 8))
         if b"first" not in screen.rows[8] or b"second" in screen.rows[8]:
             raise RuntimeError("jumping the transcript changed the active draft")
+        # The other draft line is not painted at 32x9. Visit it explicitly
+        # so an edit that dropped its text cannot pass the shortcut test.
+        os.write(master, b"\x1b[B")
+        screen.wait_for(master, b"succeeded | draft (2 lines)", row=7, cursor=(8, 9))
+        if b"second" not in screen.rows[8] or b"first" in screen.rows[8]:
+            raise RuntimeError("jumping the transcript changed the hidden draft line")
+        if screen.rows[1].rstrip() != b"You: compact cancel":
+            raise RuntimeError("revealing the hidden draft line moved the transcript")
         print("Unix PTY: Ctrl+Home and Ctrl+End navigate preview history without editing")
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
