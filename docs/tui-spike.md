@@ -1,4 +1,4 @@
-# Offline TUI integration spike
+# Krypper TUI preview and read-only viewers
 
 Use `krypper-tui --help` (or `-h`) to see the modes available on your platform
 without taking over the terminal.
@@ -27,18 +27,25 @@ text into the idle preview draft without running it. Line endings become
 newlines, tabs become spaces, and a paste that would exceed the draft limit or
 contains other control characters is ignored as a whole. The preview does not
 read the system clipboard; Windows and the read-only viewers are unchanged.
-The fixture displays scripted text as
-incremental events. The reply pane follows incoming text; Page Up reads
-earlier wrapped lines and Page Down at the bottom resumes following. The pane
-shows only the current fixture reply, not saved or prior session history.
-Ctrl+C cancels the task, and Escape exits. The message
-stays in the unboxed conversation. A short preview heading appears before
-the first submission; scripted replies are not a product offline mode.
-The composer stays at the bottom with a task-state line immediately above it
-when a task exists. On compact terminals, key hints prioritize cancellation
-and exit while running, and submission and exit when ready. Key behavior is
-unchanged. No provider, model,
-credentials, workspace action, or service is used. The normal `krypper` binary does not enable the TUI feature.
+The preview streams scripted replies. New content follows at the bottom
+unless you scroll back. **Page Up / Page Down** move one page; reaching the
+latest page with Page Down resumes following. **Ctrl+Home / Ctrl+End** jump
+to the first available or newest row without moving the draft caret. Plain
+Home and End still edit the current draft line. The preview keeps the current
+exchange and up to seven previous exchanges in memory. It marks when older
+exchanges have been omitted. Neither drafts nor preview history are saved.
+
+Ctrl+C cancels the current preview task; Escape exits. Short conversations
+start at the top, and older rows scroll above the composer as the screen
+fills. The composer stays near the bottom with a task-state line above it
+when a task exists. At 64 columns by 16 rows or larger, the preview and both
+read-only viewers leave one cell around each edge. Smaller terminals use the
+full area and may hide secondary key hints.
+
+A short heading appears before the first submission. Scripted replies are
+not a product offline mode: the preview does not use a provider, model,
+credentials, workspace tools, or a service. The normal `krypper` binary
+does not enable the TUI feature.
 
 The Krypper TUI layout is inspired by the OpenAI Codex CLI TUI: an open
 transcript, a composer at the bottom, and live status near the composer.
@@ -120,7 +127,8 @@ that might already be readable by others.
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
 outcome independently, if one exists.
-Page Up / Page Down scroll; Escape returns to the shell. It does not start,
+Page Up / Page Down scroll one page; Home / End jump to the first or last
+available rows. Escape returns to the shell. The viewer does not start,
 cancel, approve, replay or resume anything, or show tool/process payloads.
 The capture must be a complete regular file (up to 256 KiB and 1024 events,
 with up to 4 KiB of displayable reply text). Invalid captures are rejected
@@ -150,19 +158,22 @@ entries. Process completion and offline read-only
 execution completion add a fixed `[Process finished]` line, not an exit code,
 a success statement or raw output. A failed action adds a fixed `[Action failed]`
 line without revealing its diagnostic or implying the final task outcome.
-Continuation markers do not add lines,
+The fixed `[Action budget exhausted]` line likewise describes activity, not
+the final outcome. Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
 On very short terminals the read-only view hides the title and then the
 shortcut row to preserve the outcome and as much reply space as possible.
 Escape still works even if its hint is hidden.
 The live timeline follows the latest content. Page Up holds an earlier
 reading position while more text arrives; Page Down at the bottom resumes
-following. A recorded capture still opens at the beginning. The live viewer
+following. Home jumps to the first available row and holds it. End jumps to
+the latest rows and resumes following. A recorded capture still opens at the
+beginning. The live viewer
 does not show raw tool output or act on events. A running task transition can
 show `Task running` before any activity, while a terminal transition by itself
-shows `Awaiting task outcome`. The outcome is shown only if it is received; EOF
-without one leaves the
-outcome unknown. The viewer handles one invocation, at most 1,024 events
+shows `Awaiting task outcome`. The outcome is shown only if it is received.
+For example, `Outcome: paused` reports that the CLI saved a pause; it
+does not resume the task. EOF without an outcome leaves it unknown. The viewer handles one invocation, at most 1,024 events
 of 16 KiB each and up to 4 KiB of reply text plus one fixed activity label
 per eligible event. If a reply fragment would exceed that limit, the live
 viewer keeps the whole prefix already displayed, omits that fragment and any
@@ -180,7 +191,9 @@ change the CLI's existing behavior when its output is disconnected.
 
 With both binaries built as above, the native smoke uses a real local CLI
 and proves both that the view displays activity before the CLI finishes and
-that the host can keep draining through a successful outcome after the view closes:
+that the host can keep draining through a successful outcome after the view
+closes. It also checks that the viewer shows a real saved pause without
+modifying the checkpoint:
 
 ```sh
 python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
