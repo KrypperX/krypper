@@ -129,7 +129,8 @@ arrival order, breaks between distinct text items, and reports the recorded
 outcome independently, if one exists.
 Up / Down scroll one displayed row. Page Up / Page Down scroll one page;
 Home / End jump to the first or last available rows. Escape returns to the
-shell. The viewer does not start,
+shell; Ctrl+C exits the viewer with status 130 without touching the capture.
+The viewer does not start,
 cancel, approve, replay or resume anything, or show tool/process payloads.
 The capture must be a complete regular file (up to 256 KiB and 1024 events,
 with up to 4 KiB of displayable reply text). Invalid captures are rejected
@@ -164,7 +165,9 @@ the final outcome. Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
 On very short terminals the read-only view hides the title and then the
 shortcut row to preserve the outcome and as much reply space as possible.
-Escape still works even if its hint is hidden.
+Escape still works even if its hint is hidden. Ctrl+C exits the live viewer
+with status 130; it does not cancel the host-owned CLI task. The host still
+needs to drain the event stream as shown above.
 The live timeline follows the latest content. Up or Page Up holds an earlier
 reading position while more text arrives; Down or Page Down at the bottom
 resumes following. Home jumps to the first available row and holds it. End jumps to
