@@ -403,7 +403,7 @@ def smoke_event_capture(binary):
                     args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
                     start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
                 )
-                screen = StatusRow(32, rows=(2, 3, 8, 9))
+                screen = StatusRow(32, rows=(2, 3, 4, 8, 9))
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
                 screen.wait_for(master, b"Home/End | PgUp/PgDn | Esc", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
@@ -415,6 +415,23 @@ def smoke_event_capture(binary):
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
                 screen.wait_for(master, b"CAPTURE-ROW-06", row=8)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
+
+                # Start reading a middle page before resizing. The detached
+                # viewer needs an explicit SIGWINCH, as in the live resize test.
+                os.write(master, b"\x1b[6~")
+                screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
+                screen.wait_for(master, b"CAPTURE-ROW-12", row=8)
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 4, 32, 0, 0))
+                proc.send_signal(signal.SIGWINCH)
+                screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(4, 32))
+                screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
+                screen.wait_for(master, b"Home/End | PgUp/PgDn | Esc", row=4)
+
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+                proc.send_signal(signal.SIGWINCH)
+                screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(9, 32))
+                screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
+                screen.wait_for(master, b"CAPTURE-ROW-12", row=8)
                 os.write(master, b"\x1b")
                 wait_for(master, b"\x1b[?1049l")
                 if (
@@ -425,6 +442,7 @@ def smoke_event_capture(binary):
                 ):
                     raise RuntimeError("paging the recorded viewer changed its input or terminal")
                 print("Unix PTY 32x9: recorded viewer starts at the top and End/Home review both ends")
+                print("Unix PTY: recorded viewer keeps its middle page and outcome through height resize")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
