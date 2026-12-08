@@ -49,6 +49,18 @@ class ProcessInfo(C.Structure):
                 ("pid", W.DWORD), ("tid", W.DWORD)]
 
 
+class KeyRecord(C.Structure):
+    # KEY_EVENT_RECORD uses fixed 32-bit BOOL and DWORD on Win32 and Win64.
+    _fields_ = [("down", C.c_int32), ("repeat", C.c_uint16), ("vk", C.c_uint16),
+                ("scan", C.c_uint16), ("char", C.c_uint16), ("state", C.c_uint32)]
+
+
+class InputRecord(C.Structure):
+    # The 16-byte INPUT_RECORD union is read as KEY_EVENT_RECORD only for
+    # the KEY_EVENT tag; the other member types are not inspected.
+    _fields_ = [("kind", C.c_uint16), ("key", KeyRecord)]
+
+
 def configure_kernel():
     kernel = C.WinDLL("kernel32", use_last_error=True)
     handle = W.HANDLE
@@ -73,6 +85,7 @@ def configure_kernel():
                            ptr, W.LPCWSTR, C.POINTER(StartupInfoEx), C.POINTER(ProcessInfo)),
         "ReadFile": (flag, handle, ptr, dword, pd, ptr),
         "WriteFile": (flag, handle, ptr, dword, pd, ptr),
+        "ReadConsoleInputW": (flag, handle, C.POINTER(InputRecord), dword, pd),
         "WriteConsoleW": (flag, handle, W.LPCWSTR, dword, pd, ptr),
         "WaitForSingleObject": (dword, handle, dword),
         "GetExitCodeProcess": (flag, handle, pd),
@@ -120,7 +133,7 @@ class Output:
                 end = match.end() if match else None
             if end is not None:
                 self.remaining = data[end:]
-                return
+                return data[:end]
             try:
                 chunk = self.chunks.get(timeout=max(0, deadline - monotonic()))
             except Empty:
@@ -252,6 +265,41 @@ def input_mode(kernel, handle):
     return value.value
 
 
+def write_console(k, output, text):
+    written = W.DWORD()
+    require(k.WriteConsoleW(output, text, len(text), C.byref(written), None))
+    if written.value != len(text):
+        raise AssertionError("short Win32 host control write")
+
+
+def capture_thai_input(k, source, output, original):
+    # Match the console flags used during TUI input without invoking it.
+    raw = original & ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT)
+    require(k.SetConsoleMode(source, raw))
+    try:
+        write_console(k, output, "input-probe-ready\r\n")
+        for label, scalar, sentinel in (("base", 0x0E01, "A"), ("mark", 0x0E49, "R")):
+            for _ in range(64):
+                record = InputRecord()
+                read = W.DWORD()
+                require(k.ReadConsoleInputW(source, C.byref(record), 1, C.byref(read)))
+                if read.value != 1:
+                    raise AssertionError("short Win32 input control read")
+                if record.kind != 1:
+                    continue
+                key = record.key
+                if key.char == scalar:
+                    # Only fixed synthetic fixture characters reach logs.
+                    write_console(k, output, f"{label}:{key.vk:04x}:{key.down}:{key.state:08x}\r\n")
+                if key.char == ord(sentinel) and key.down:
+                    break
+            else:
+                raise AssertionError("Win32 input control did not see its sentinel")
+            write_console(k, output, f"{label}-probe-done\r\n")
+    finally:
+        require(k.SetConsoleMode(source, original))
+
+
 def run_console_child(binary, *, no_echo=False, thai_control=False):
     # A process can be attached to ConPTY while inheriting the CI runner's
     # redirected standard streams. Open the attached console devices explicitly
@@ -273,12 +321,9 @@ def run_console_child(binary, *, no_echo=False, thai_control=False):
             if thai_control:
                 # Compare with the Win32 console API directly, without input
                 # processing or the TUI renderer in the path.
-                marker = THAI_OUTPUT_CONTROL + "\r\n"
-                written = W.DWORD()
-                require(kernel.WriteConsoleW(console_handle(console_out), marker, len(marker),
-                                             C.byref(written), None))
-                if written.value != len(marker):
-                    raise AssertionError("short Win32 host control write")
+                output_handle = console_handle(console_out)
+                write_console(kernel, output_handle, THAI_OUTPUT_CONTROL + "\r\n")
+                capture_thai_input(kernel, handle, output_handle, expected)
             if input_mode(kernel, handle) != expected:
                 raise AssertionError("ConPTY input mode differs from the requested baseline")
             result = subprocess.run(
@@ -390,6 +435,13 @@ def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False, thai
                 print(f"Windows ConPTY control: {sys.getwindowsversion()}", flush=True)
                 output.expect(THAI_OUTPUT_CONTROL.encode("utf-8"), allow_cursor_visibility=True)
                 print("Windows ConPTY control: direct Win32 Thai mark rendered", flush=True)
+                output.expect(b"input-probe-ready")
+                for keys, done in (("กA", b"base-probe-done"), ("้R", b"mark-probe-done")):
+                    console.write(keys.encode("utf-8"))
+                    observed = output.expect(done)
+                    records = re.findall(rb"(?:base|mark):[0-9a-f]{4}:[01]:[0-9a-f]{8}", observed)
+                    print(f"Windows ConPTY input control VK/down/state: {done!r} {records!r}",
+                          flush=True)
             exercise_case(console)
         finally:
             # Keep consuming output through pseudoconsole teardown to avoid a full
