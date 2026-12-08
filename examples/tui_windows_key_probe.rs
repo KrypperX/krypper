@@ -17,12 +17,16 @@ mod windows {
         time::{Duration, Instant},
     };
 
+    const VK_CONTROL: u16 = 0x11;
     const VK_MENU: u16 = 0x12;
+    const VK_F2: u16 = 0x71;
+    const VK_NUMPAD1: u16 = 0x61;
     const VK_PACKET: u16 = 0xe7;
     const LEFT_CTRL: u32 = 0x08;
     const RIGHT_ALT: u32 = 0x01;
     const LEFT_ALT: u32 = 0x02;
     const NUM_LOCK: u32 = 0x20;
+    const ENHANCED: u32 = 0x0100;
     const STD_INPUT_HANDLE: u32 = -10_i32 as u32;
     const COOKED_INPUT: u32 = 0x1 | 0x2 | 0x4; // processed, line, echo
 
@@ -95,7 +99,7 @@ mod windows {
             if let Event::Key(key) = event::read()? {
                 // Verify the exact list up to an explicit sentinel rather than
                 // treating a short sleep as proof that no duplicate arrived.
-                if key == KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE) {
+                if key.code == KeyCode::F(2) && key.kind == KeyEventKind::Press {
                     break;
                 }
                 got.push(key);
@@ -126,10 +130,30 @@ mod windows {
                 record(VK_PACKET, 0xde42, false, 0),
                 record(VK_MENU, 0xd83d, false, 0),
                 record(VK_MENU, 0xde42, false, 0),
-                // AltGr produces literal punctuation and can produce letters.
+                // Alt-only numpad composition suppresses the digit.
+                record(VK_NUMPAD1, '1' as u16, true, LEFT_ALT | NUM_LOCK),
+                // Combined text without a modifier history is not enough for AltGr.
+                record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                record(VK_MENU, 0, false, 0),
+                // Windows' paired modifier records for an AltGr press.
+                record(VK_CONTROL, 0, true, LEFT_CTRL),
+                record(VK_MENU, 0, true, LEFT_CTRL | RIGHT_ALT | ENHANCED),
                 record(0x51, '@' as u16, true, LEFT_CTRL | RIGHT_ALT),
                 record(0x51, '@' as u16, false, LEFT_CTRL | RIGHT_ALT),
                 record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                record(
+                    VK_NUMPAD1,
+                    '1' as u16,
+                    true,
+                    LEFT_CTRL | RIGHT_ALT | NUM_LOCK,
+                ),
+                record(
+                    VK_NUMPAD1,
+                    '1' as u16,
+                    false,
+                    LEFT_CTRL | RIGHT_ALT | NUM_LOCK,
+                ),
+                record(VK_MENU, 0, false, 0),
                 // The same letter with actual shortcut modifiers keeps them.
                 record(0x43, 'c' as u16, true, LEFT_CTRL),
                 record(0x43, 'c' as u16, false, LEFT_CTRL),
@@ -137,7 +161,7 @@ mod windows {
                 record(0x4f, 'o' as u16, true, LEFT_CTRL),
                 record(0x41, 'a' as u16, true, 0),
                 record(0x41, 'a' as u16, false, 0),
-                record(0x71, 0, true, 0),
+                record(VK_F2, 0, true, 0),
             ],
             &[
                 k('ก', plain, Press),
@@ -146,9 +170,12 @@ mod windows {
                 k('~', plain, Press),
                 k('🙂', plain, Press),
                 k('🙂', plain, Press),
+                k('c', ctrl | alt, Press),
                 k('@', plain, Press),
                 k('@', plain, Release),
                 k('c', plain, Press),
+                k('1', plain, Press),
+                k('1', plain, Release),
                 k('c', ctrl, Press),
                 k('c', ctrl, Release),
                 k('c', ctrl | alt, Press),
@@ -156,7 +183,36 @@ mod windows {
                 k('a', plain, Press),
                 k('a', plain, Release),
             ],
-        )
+        )?;
+
+        // Read the first modifier and a sentinel before delaying the second.
+        // The parser measures dequeue time, so delaying two writes alone
+        // would not establish separation if both were processed together.
+        for (first, second, held) in [
+            (
+                record(VK_CONTROL, 0, true, LEFT_CTRL),
+                record(VK_MENU, 0, true, LEFT_CTRL | RIGHT_ALT | ENHANCED),
+                LEFT_CTRL,
+            ),
+            (
+                record(VK_MENU, 0, true, RIGHT_ALT | ENHANCED),
+                record(VK_CONTROL, 0, true, LEFT_CTRL | RIGHT_ALT),
+                RIGHT_ALT,
+            ),
+        ] {
+            check(&[first, record(VK_F2, 0, true, held)], &[])?;
+            std::thread::sleep(Duration::from_millis(100));
+            check(
+                &[
+                    second,
+                    record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                    record(VK_MENU, 0, false, 0),
+                    record(VK_F2, 0, true, 0),
+                ],
+                &[k('c', ctrl | alt, Press)],
+            )?;
+        }
+        Ok(())
     }
 
     struct RestoreInput {

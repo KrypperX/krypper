@@ -13,7 +13,10 @@ from urllib.request import urlopen
 PACKAGE = "crossterm-0.29.0"
 SOURCE = f"https://static.crates.io/crates/crossterm/{PACKAGE}.crate"
 CHECKSUM = "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b"
-PARSER = "src/event/sys/windows/parse.rs"
+WINDOWS_INPUT = (
+    "src/event/sys/windows/parse.rs",
+    "src/event/source/windows.rs",
+)
 ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE_LIMIT = 256 * 1024
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -32,19 +35,22 @@ def verify_vendor(archive):
 
     patch = ROOT / "vendor" / "patches" / f"{PACKAGE}-windows-input.patch"
     with tempfile.TemporaryDirectory() as scratch:
-        original = expected[PARSER]
-        parser = Path(scratch) / PARSER
-        parser.parent.mkdir(parents=True)
-        parser.write_bytes(original.replace(b"\r\n", b"\n"))
+        for relative in WINDOWS_INPUT:
+            parser_file = Path(scratch) / relative
+            parser_file.parent.mkdir(parents=True, exist_ok=True)
+            parser_file.write_bytes(expected[relative].replace(b"\r\n", b"\n"))
         subprocess.run(
-            ["git", "apply", "--whitespace=error", f"--include={PARSER}", str(patch)],
+            ["git", "apply", "--whitespace=error",
+             *(f"--include={relative}" for relative in WINDOWS_INPUT), str(patch)],
             cwd=scratch,
             check=True,
         )
-        patched = parser.read_bytes()
-        expected[PARSER] = patched.replace(b"\n", b"\r\n") if b"\r\n" in original else patched
-        if expected[PARSER] == original:
-            raise SystemExit("Windows parser backport did not apply")
+        for relative in WINDOWS_INPUT:
+            original = expected[relative]
+            patched = (Path(scratch) / relative).read_bytes()
+            expected[relative] = patched.replace(b"\n", b"\r\n") if b"\r\n" in original else patched
+            if expected[relative] == original:
+                raise SystemExit(f"Windows input backport did not modify {relative}")
 
     vendor = ROOT / "vendor" / PACKAGE
     files = {

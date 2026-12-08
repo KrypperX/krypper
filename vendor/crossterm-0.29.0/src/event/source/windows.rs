@@ -11,7 +11,7 @@ use crate::event::{
 use crate::event::sys::Waker;
 use crate::event::{
     source::EventSource,
-    sys::windows::parse::{handle_key_event, handle_mouse_event},
+    sys::windows::parse::{handle_key_event, handle_mouse_event, KeyboardState},
     timeout::PollTimeout,
     InternalEvent,
 };
@@ -19,7 +19,7 @@ use crate::event::{
 pub(crate) struct WindowsEventSource {
     console: Console,
     poll: WinApiPoll,
-    surrogate_buffer: Option<u16>,
+    keyboard: KeyboardState,
     mouse_buttons_pressed: MouseButtonsPressed,
 }
 
@@ -34,7 +34,7 @@ impl WindowsEventSource {
             #[cfg(feature = "event-stream")]
             poll: WinApiPoll::new()?,
 
-            surrogate_buffer: None,
+            keyboard: KeyboardState::default(),
             mouse_buttons_pressed: MouseButtonsPressed::default(),
         })
     }
@@ -50,7 +50,7 @@ impl EventSource for WindowsEventSource {
                 if event_ready && number != 0 {
                     let event = match self.console.read_single_input_event()? {
                         InputRecord::KeyEvent(record) => {
-                            handle_key_event(record, &mut self.surrogate_buffer)
+                            handle_key_event(record, &mut self.keyboard)
                         }
                         InputRecord::MouseEvent(record) => {
                             let mouse_event =
