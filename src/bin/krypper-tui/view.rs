@@ -149,21 +149,25 @@ pub(super) fn render_events(
     } else {
         reply.measure(0, 0);
     }
-    let hint = [
-        "Home/End: jump | PgUp/PgDn: read | Esc: exit",
-        "PgUp/PgDn: read | Esc: exit",
-        "Esc",
-        "",
-    ]
-    .into_iter()
-    .find(|hint| hint.len() <= usize::from(keys.width))
-    .unwrap_or_default();
-    frame.render_widget(Line::raw(hint), keys);
+    frame.render_widget(Line::raw(event_key_hints(keys.width)), keys);
     // Keep a visible, valid cursor; no alternate hidden-cursor cleanup state.
     frame.set_cursor_position((
         area.right().saturating_sub(1),
         area.bottom().saturating_sub(1),
     ));
+}
+
+fn event_key_hints(width: u16) -> &'static str {
+    [
+        "Home/End: jump | PgUp/PgDn: read | Esc: exit",
+        "Home/End | PgUp/PgDn | Esc",
+        "PgUp/PgDn | Esc",
+        "Esc",
+        "",
+    ]
+    .into_iter()
+    .find(|hint| hint.len() <= usize::from(width))
+    .unwrap_or_default()
 }
 
 // The current turn is separate. Retain at most seven preceding preview
@@ -738,6 +742,39 @@ mod tests {
     }
 
     #[test]
+    fn event_key_hints_fit_whole_labels_as_width_shrinks() {
+        let wide = "Home/End: jump | PgUp/PgDn: read | Esc: exit";
+        let compact = "Home/End | PgUp/PgDn | Esc";
+        let paging = "PgUp/PgDn | Esc";
+        for (width, expected) in [
+            (80, wide),
+            (32, compact),
+            (compact.len() as u16, compact),
+            (compact.len() as u16 - 1, paging),
+            (paging.len() as u16 - 1, "Esc"),
+            (3, "Esc"),
+            (2, ""),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_events(
+                        frame,
+                        "Events",
+                        EventStatus::new("Outcome: failed", "Failed"),
+                        "Reply text",
+                        &mut ReplyViewport::default(),
+                    );
+                })
+                .unwrap();
+            let row: String = (0..width)
+                .map(|col| terminal.backend().buffer()[(col, 3)].symbol())
+                .collect();
+            assert_eq!(row.trim_end(), expected, "width {width}");
+        }
+    }
+
+    #[test]
     fn event_status_is_unambiguous_on_narrow_terminals() {
         let rows = [
             (
@@ -780,13 +817,13 @@ mod tests {
             &[
                 "Outcome: failed",
                 "Reply text",
-                "PgUp/PgDn: read | Esc: exit",
+                "Home/End | PgUp/PgDn | Esc",
             ],
             &[
                 "Live events",
                 "Outcome: failed",
                 "Reply text",
-                "PgUp/PgDn: read | Esc: exit",
+                "Home/End | PgUp/PgDn | Esc",
             ],
         ];
         for (i, expected) in cases.iter().enumerate() {

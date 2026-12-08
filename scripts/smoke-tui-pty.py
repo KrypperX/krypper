@@ -403,8 +403,9 @@ def smoke_event_capture(binary):
                     args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
                     start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
                 )
-                screen = StatusRow(32, rows=(2, 3, 8))
+                screen = StatusRow(32, rows=(2, 3, 8, 9))
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
+                screen.wait_for(master, b"Home/End | PgUp/PgDn | Esc", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[F")
                 screen.wait_for(master, b"CAPTURE-ROW-11", row=3)
@@ -815,7 +816,7 @@ def smoke_live_events(binary, cli):
             screen.wait_for(master, b"Live events (read-only)", row=1, cursor=(4, 32))
             screen.wait_for(master, b"Outcome: failed", row=2)
             screen.wait_for(master, b"Two-row reply", row=3)
-            screen.wait_for(master, b"PgUp/PgDn: read | Esc: exit", row=4)
+            screen.wait_for(master, b"Home/End | PgUp/PgDn | Esc", row=4)
 
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 2, 32, 0, 0))
             capture.send_signal(signal.SIGWINCH)
