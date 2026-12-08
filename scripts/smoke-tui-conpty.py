@@ -198,7 +198,9 @@ def exercise_compact(c):
     c.write(b"seconddraft")
     c.output.expect(b"seconddraft", allow_cursor_visibility=True)
     c.write(b"\x1b[A")
-    c.output.expect(b"firstdraft", allow_cursor_visibility=True)
+    # The fresh prefix uniquely identifies line one. ConPTY writes changed
+    # cells only, so the suffix may already be present and not sent again.
+    c.output.expect(b"first", allow_cursor_visibility=True)
     c.write(b"\r")
     c.output.expect(b"running")
     c.write(b"\x03")

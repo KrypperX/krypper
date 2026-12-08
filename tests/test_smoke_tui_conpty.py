@@ -81,7 +81,7 @@ class ConptySmokeHarness(TestCase):
                 call.write(b"seconddraft"),
                 call.output.expect(b"seconddraft", allow_cursor_visibility=True),
                 call.write(b"\x1b[A"),
-                call.output.expect(b"firstdraft", allow_cursor_visibility=True),
+                call.output.expect(b"first", allow_cursor_visibility=True),
                 call.write(b"\r"),
                 call.output.expect(b"running"),
                 call.write(b"\x03"),
@@ -90,6 +90,17 @@ class ConptySmokeHarness(TestCase):
                 call.wait(5000),
             ],
         )
+
+    def test_compact_revisit_matches_unique_prefix_in_observed_cell_patch(self):
+        output = SMOKE.Output()
+        output.chunks.put_nowait(b"firstdraftlines)seconddraft")
+        output.expect(b"firstdraft", allow_cursor_visibility=True)
+        output.expect(b"lines)", allow_cursor_visibility=True)
+        output.expect(b"seconddraft", allow_cursor_visibility=True)
+        with self.assertRaisesRegex(AssertionError, "did not show"):
+            output.expect(b"first", timeout=0, allow_cursor_visibility=True)
+        output.chunks.put_nowait(b"\x1b[?25l\x1b[8;3Hfirst\x1b[1Craft \x08\x1b[?25h")
+        output.expect(b"first", allow_cursor_visibility=True)
 
     def test_console_child_replaces_inherited_ci_streams_with_console_devices(self):
         flags = SMOKE.os.O_RDWR | getattr(SMOKE.os, "O_BINARY", 0)
