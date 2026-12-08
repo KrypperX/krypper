@@ -147,7 +147,8 @@ mod windows {
                 record(VK_MENU, 0, true, LEFT_CTRL | RIGHT_ALT | ENHANCED),
                 record(0x51, '@' as u16, true, LEFT_CTRL | RIGHT_ALT),
                 record(0x51, '@' as u16, false, LEFT_CTRL | RIGHT_ALT),
-                record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+                // Same virtual key, but real AltGr text is still plain.
+                record(0x43, 'ç' as u16, true, LEFT_CTRL | RIGHT_ALT),
                 record(
                     VK_NUMPAD1,
                     '1' as u16,
@@ -180,7 +181,7 @@ mod windows {
                 k('c', ctrl | alt, Press),
                 k('@', plain, Press),
                 k('@', plain, Release),
-                k('c', plain, Press),
+                k('ç', plain, Press),
                 k('1', plain, Press),
                 k('1', plain, Release),
                 k('c', ctrl, Press),
@@ -205,6 +206,29 @@ mod windows {
         assert!(!event::poll(Duration::ZERO)?);
         std::thread::sleep(Duration::from_millis(100));
         check(&[], &[k('@', plain, Press)])?;
+
+        // An adjacent deliberate pair is byte-for-byte indistinguishable
+        // from the AltGr prefix. Preserve the printable cancellation chord,
+        // including across a poll boundary, without dropping other AltGr text.
+        queue(&[
+            record(VK_CONTROL, 0, true, LEFT_CTRL),
+            record(VK_MENU, 0, true, LEFT_CTRL | RIGHT_ALT | ENHANCED),
+            record(0x43, 'c' as u16, true, LEFT_CTRL | RIGHT_ALT),
+            record(0x43, 'c' as u16, false, LEFT_CTRL | RIGHT_ALT),
+            record(0x43, 'ç' as u16, true, LEFT_CTRL | RIGHT_ALT),
+            record(VK_MENU, 0, false, 0),
+            record(VK_F2, 0, true, 0),
+        ])?;
+        assert!(!event::poll(Duration::ZERO)?);
+        std::thread::sleep(Duration::from_millis(100));
+        check(
+            &[],
+            &[
+                k('c', ctrl | alt, Press),
+                k('c', ctrl | alt, Release),
+                k('ç', plain, Press),
+            ],
+        )?;
 
         // A modifier observed alone, followed by the other in a later
         // batch, remains a deliberate chord regardless of elapsed time.

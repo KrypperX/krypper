@@ -155,6 +155,12 @@ impl From<&ControlKeyState> for KeyModifiers {
 fn text_modifiers(key: &KeyEventRecord, ch: char, altgr: bool) -> KeyModifiers {
     let state = &key.control_key_state;
     let modifiers = KeyModifiers::from(state);
+    // Win32 can give deliberate Ctrl+Right Alt and AltGr identical records.
+    // Keep the original modifiers for the literal cancellation chord rather
+    // than silently interpreting it as text. Other AltGr output stays text.
+    if ch == 'c' {
+        return modifiers;
+    }
     if altgr
         && !ch.is_control()
         && state.has_state(RIGHT_ALT_PRESSED)
