@@ -197,6 +197,7 @@ impl EventCapture {
                     TaskActivityKind::TextSearched | TaskActivityKind::TreeTextSearched => {
                         Some("[Text search]\n")
                     }
+                    TaskActivityKind::ActionFailed => Some("[Action failed]\n"),
                     _ => None,
                 };
                 if let Some(label) = label.filter(|_| self.is_live) {
@@ -465,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn live_file_changes_add_metadata_only_labels_without_inferring_an_outcome() {
+    fn live_file_changes_and_failed_actions_do_not_infer_an_outcome() {
         let mut live = EventCapture::live();
         let task = Uuid::new_v4();
         let activity = |sequence, kind| StreamEnvelope {
@@ -492,7 +493,7 @@ mod tests {
         }
         assert_eq!(
             live.display_text(),
-            Some("[File created]\n[Text replaced]\n")
+            Some("[File created]\n[Action failed]\n[Text replaced]\n")
         );
         assert_eq!(live.live_status(false).label(32), "Activity received");
         assert_eq!(
@@ -565,7 +566,10 @@ mod tests {
             })
             .unwrap();
         }
-        assert_eq!(live.display_text(), Some("[Text search]\n[Text search]\n"));
+        assert_eq!(
+            live.display_text(),
+            Some("[Text search]\n[Text search]\n[Action failed]\n")
+        );
         assert_eq!(live.live_status(false).label(32), "Activity received");
         assert_eq!(
             live.live_status(true).label(32),

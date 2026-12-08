@@ -148,7 +148,9 @@ or whether any matches were found. Directory creation and listing add fixed
 `[Directory created]` and `[Directory listed]` lines without showing a path or
 entries. Process completion and offline read-only
 execution completion add a fixed `[Process finished]` line, not an exit code,
-a success statement or raw output. Continuation markers do not add lines,
+a success statement or raw output. A failed action adds a fixed `[Action failed]`
+line without revealing its diagnostic or implying the final task outcome.
+Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
 On very short terminals the read-only view hides the title and then the
 shortcut row to preserve the outcome and as much reply space as possible.
