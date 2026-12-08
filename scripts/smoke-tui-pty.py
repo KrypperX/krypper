@@ -152,6 +152,19 @@ def smoke(binary, measure):
         wait_for(master, b"cancelled")
         os.write(master, b"another fixture\r")
         wait_for(master, b"succeeded")
+        # Type a Thai base and tone mark as separate key input. One Left
+        # and Backspace must remove the whole cluster without touching L/R.
+        os.write(master, "Lก".encode("utf-8"))
+        wait_for(master, "ก".encode("utf-8"))
+        os.write(master, "้R".encode("utf-8"))
+        wait_for(master, "ก้".encode("utf-8"))
+        # Insert a prefix to shift all three draft cells and force a repaint.
+        # Wait before sending Enter so the transcript cannot satisfy the test.
+        os.write(master, b"\x1b[D\x7fX\x1b[H!")
+        wait_for(master, b"!LXR")
+        os.write(master, b"\r")
+        wait_for(master, b"succeeded")
+        print("Unix PTY: Thai draft grapheme edit keeps adjacent characters")
         # Real PTY input: a newline in bracketed paste edits the draft;
         # it does not submit an invocation or get treated as a key.
         os.write(master, b"\x1b[200~first\r\nsecond\x1b[201~")
