@@ -6,6 +6,7 @@ import ctypes as C
 from ctypes import wintypes as W
 from contextlib import ExitStack
 import os
+import re
 from pathlib import Path
 from queue import Empty, Full, Queue
 import subprocess
@@ -99,13 +100,24 @@ class Output:
         self.chunks = Queue(maxsize=32)
         self.remaining = b""
 
-    def expect(self, marker, timeout=TIMEOUT):
+    def expect(self, marker, timeout=TIMEOUT, *, allow_cursor_visibility=False):
         deadline = monotonic() + timeout
         data = self.remaining
+        # Native ConPTY can toggle cursor visibility between adjacent text bytes.
+        # Ignore only those toggles, never movements that change the cells.
+        pattern = (
+            re.compile(rb"(?:\x1b\[\?25[hl])*".join(re.escape(bytes([byte])) for byte in marker))
+            if allow_cursor_visibility else None
+        )
         while True:
-            index = data.find(marker)
-            if index >= 0:
-                self.remaining = data[index + len(marker):]
+            if pattern is None:
+                index = data.find(marker)
+                end = index + len(marker) if index >= 0 else None
+            else:
+                match = pattern.search(data)
+                end = match.end() if match else None
+            if end is not None:
+                self.remaining = data[end:]
                 return
             try:
                 chunk = self.chunks.get(timeout=max(0, deadline - monotonic()))
@@ -178,16 +190,15 @@ def exercise_compact(c):
     c.output.expect(b"succeeded")
     # In the compact composer, Ctrl+O starts a second draft line without
     # submitting. Moving up must reveal the first line again before Enter.
-    # ConPTY may emit a cursor move instead of a literal space. Match
-    # contiguous draft tokens and the same status suffix as the wide fixture.
+    # Use single tokens so a rendered space need not be a literal byte.
     c.write(b"firstdraft")
-    c.output.expect(b"firstdraft")
+    c.output.expect(b"firstdraft", allow_cursor_visibility=True)
     c.write(b"\x0f")
-    c.output.expect(b"lines)")
+    c.output.expect(b"lines)", allow_cursor_visibility=True)
     c.write(b"seconddraft")
-    c.output.expect(b"seconddraft")
+    c.output.expect(b"seconddraft", allow_cursor_visibility=True)
     c.write(b"\x1b[A")
-    c.output.expect(b"firstdraft")
+    c.output.expect(b"firstdraft", allow_cursor_visibility=True)
     c.write(b"\r")
     c.output.expect(b"running")
     c.write(b"\x03")
