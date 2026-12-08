@@ -147,8 +147,12 @@ shows `Awaiting task outcome`. The outcome is shown only if it is received; EOF
 without one leaves the
 outcome unknown. The viewer handles one invocation, at most 1,024 events
 of 16 KiB each and up to 4 KiB of reply text plus one fixed activity label
-per eligible event. Malformed or oversized
-frames stop the view without showing raw input. Escape exits the viewer
+per eligible event. If a reply fragment would exceed that limit, the live
+viewer keeps the whole prefix already displayed, omits that fragment and any
+later text, and inserts one `[More text omitted]` line. Validated
+activity and outcome events still appear. Recorded captures still reject
+over-limit replies; malformed or oversized frames stop the view without
+showing raw input. Escape exits the viewer
 without sending a task command. If the task should continue after the viewer
 closes, do not give the viewer the producer's only output reader: a broken
 pipe can interrupt CLI output delivery and prevent a subsequent turn. Keep

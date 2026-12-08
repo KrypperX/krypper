@@ -547,6 +547,16 @@ def smoke_live_events(binary, cli):
                 os.write(writer, (json.dumps(change) + "\n").encode())
                 screen.wait_for(master, label, row=8)
                 screen.wait_for(master, b"Activity received")
+            large = dict(reply, sequence=6, item_id="oversized-reply", text="a" * 4097)
+            os.write(writer, (json.dumps(large) + "\n").encode())
+            screen.wait_for(master, b"[More text omitted]", row=8)
+            outcome = dict(
+                version=1, sequence=7, type="task_outcome", outcome="succeeded",
+                task_id=activity["task_id"], turn_id=activity["turn_id"],
+            )
+            os.write(writer, (json.dumps(outcome) + "\n").encode())
+            screen.wait_for(master, b"Outcome: succeeded")
+            screen.wait_for(master, b"[More text omitted]", row=8)
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -645,6 +655,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: real CLI file read appears in the live timeline body")
     print("Unix PTY: live timeline stays pinned through activity and follows again at the tail")
     print("Unix PTY: live file change events show fixed labels without their metadata")
+    print("Unix PTY: live reply limit shown without losing the invocation outcome")
     print("Unix PTY: real CLI created and replaced a fixture file without exposing metadata")
     print("Unix PTY: real CLI text searches show fixed labels without exposing queries or matches")
     print("Unix PTY: live task transition displayed without inferring an outcome")

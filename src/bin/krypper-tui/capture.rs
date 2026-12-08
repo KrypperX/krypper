@@ -49,9 +49,11 @@ pub(super) struct EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     task: Option<Uuid>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-    show_live_activity: bool,
+    is_live: bool,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     reply_bytes: usize,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    reply_truncated: bool,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     after_activity: bool,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -66,7 +68,7 @@ impl EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(super) fn live() -> Self {
         Self {
-            show_live_activity: true,
+            is_live: true,
             ..Self::default()
         }
     }
@@ -143,12 +145,25 @@ impl EventCapture {
                     .reply_bytes
                     .saturating_add(text.len())
                     .saturating_add(usize::from(separator));
-                if reply_bytes > MAX_TEXT_BYTES
-                    || text
-                        .chars()
-                        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+                // Validate even text that will not be displayed.
+                if text
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
                 {
                     return Err(invalid("unsafe or oversized event capture text"));
+                }
+                if self.reply_truncated {
+                    return Ok(());
+                }
+                if reply_bytes > MAX_TEXT_BYTES {
+                    if !self.is_live {
+                        return Err(invalid("unsafe or oversized event capture text"));
+                    }
+                    // Keep the whole rendered prefix and don't split a new
+                    // fragment. Still accept bounded activity and outcomes.
+                    self.append_label("[More text omitted]\n");
+                    self.reply_truncated = true;
+                    return Ok(());
                 }
                 self.reply_bytes = reply_bytes;
                 if separator && !self.after_activity {
@@ -180,14 +195,10 @@ impl EventCapture {
                     }
                     _ => None,
                 };
-                if let Some(label) = label.filter(|_| self.show_live_activity) {
+                if let Some(label) = label.filter(|_| self.is_live) {
                     // At most one fixed label per bounded input event.
                     // Labels do not consume the reply-text allowance.
-                    if !self.text.is_empty() && !self.text.ends_with('\n') {
-                        self.text.push('\n');
-                    }
-                    self.text.push_str(label);
-                    self.after_activity = true;
+                    self.append_label(label);
                 }
                 let generic = EventStatus::new("Activity received", "Activity");
                 self.last_activity = Some(match kind {
@@ -220,6 +231,15 @@ impl EventCapture {
             _ => {}
         }
         Ok(())
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    fn append_label(&mut self, label: &str) {
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        self.text.push_str(label);
+        self.after_activity = true;
     }
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -534,7 +554,57 @@ mod tests {
         live.apply(reader.next_event().unwrap().unwrap()).unwrap();
         live.apply(reader.next_event().unwrap().unwrap()).unwrap();
         assert_eq!(live.display_text().unwrap().len(), MAX_TEXT_BYTES + 12);
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert!(live
+            .display_text()
+            .unwrap()
+            .ends_with("\n[More text omitted]\n"));
+    }
+
+    #[test]
+    fn live_only_omits_excess_text_and_preserves_authoritative_outcome() {
+        let task = Uuid::new_v4();
+        let portion = "a".repeat(MAX_TEXT_BYTES - 1);
+        let events = encode([
+            delta(&portion),
+            delta("é"),
+            delta("hidden"),
+            StreamEvent::TaskActivityRecorded {
+                task_id: task.to_string(),
+                turn_id: Uuid::new_v4().to_string(),
+                activity_position: 1,
+                kind: TaskActivityKind::FileRead,
+                tool_call_id: None,
+            },
+            outcome(task),
+        ]);
+        assert!(EventCapture::decode(&events).is_err());
+        let mut reader = JsonlEventReader::new(
+            events.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        while let Some(event) = reader.next_event().unwrap() {
+            live.apply(event).unwrap();
+        }
+        assert_eq!(
+            live.display_text().unwrap(),
+            format!("{portion}\n[More text omitted]\n[File read]\n")
+        );
+        assert_eq!(live.live_status(false).label(32), "Outcome: succeeded");
+    }
+
+    #[test]
+    fn omitted_live_text_still_rejects_terminal_controls() {
+        let events = encode([delta(&"a".repeat(MAX_TEXT_BYTES + 1)), delta("\x1b")]);
+        let mut reader = JsonlEventReader::new(
+            events.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
         assert!(live.apply(reader.next_event().unwrap().unwrap()).is_err());
+        assert_eq!(live.display_text(), Some("[More text omitted]\n"));
     }
 
     #[test]
