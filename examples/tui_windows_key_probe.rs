@@ -10,10 +10,7 @@ fn main() {}
 
 #[cfg(windows)]
 mod windows {
-    use crossterm::{
-        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-        terminal::{disable_raw_mode, enable_raw_mode},
-    };
+    use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use std::{
         ffi::c_void,
         io,
@@ -26,6 +23,8 @@ mod windows {
     const RIGHT_ALT: u32 = 0x01;
     const LEFT_ALT: u32 = 0x02;
     const NUM_LOCK: u32 = 0x20;
+    const STD_INPUT_HANDLE: u32 = -10_i32 as u32;
+    const COOKED_INPUT: u32 = 0x1 | 0x2 | 0x4; // processed, line, echo
 
     // KEY_EVENT_RECORD is the 16-byte payload of INPUT_RECORD.
     #[repr(C)]
@@ -45,6 +44,8 @@ mod windows {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
         fn WriteConsoleInputW(
             handle: *mut c_void,
             records: *const Record,
@@ -72,7 +73,7 @@ mod windows {
         // and both pointers remain valid for this call.
         let ok = unsafe {
             WriteConsoleInputW(
-                GetStdHandle(-10_i32 as u32),
+                GetStdHandle(STD_INPUT_HANDLE),
                 records.as_ptr(),
                 records.len() as u32,
                 &mut written,
@@ -158,17 +159,41 @@ mod windows {
         )
     }
 
-    pub fn run() -> io::Result<()> {
-        enable_raw_mode()?;
-        struct Restore;
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                let _ = disable_raw_mode();
+    struct RestoreInput {
+        handle: *mut c_void,
+        original: u32,
+    }
+
+    impl RestoreInput {
+        fn set(&self, mode: u32) -> io::Result<()> {
+            // SAFETY: the process's console handle remains live for the probe.
+            if unsafe { SetConsoleMode(self.handle, mode) } == 0 {
+                return Err(io::Error::last_os_error());
             }
+            Ok(())
         }
-        let restore = Restore;
+    }
+
+    impl Drop for RestoreInput {
+        fn drop(&mut self) {
+            let _ = self.set(self.original);
+        }
+    }
+
+    pub fn run() -> io::Result<()> {
+        let mut original = 0;
+        // SAFETY: only the parent-provided CONIN$ handle and a valid output
+        // pointer are used; GetConsoleMode fails for a non-console handle.
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if unsafe { GetConsoleMode(handle, &mut original) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mode = RestoreInput { handle, original };
+        mode.set(original & !COOKED_INPUT)?;
         fixture()?;
-        drop(restore);
+        // Restoring exact flags matters: disable_raw_mode() alone can turn
+        // echo back on even when it was originally off in the parent console.
+        mode.set(original)?;
         println!("Windows keyboard records verified");
         Ok(())
     }
