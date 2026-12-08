@@ -6,6 +6,7 @@ import ctypes as C
 from ctypes import wintypes as W
 from contextlib import ExitStack
 import os
+import re
 from pathlib import Path
 from queue import Empty, Full, Queue
 import subprocess
@@ -99,13 +100,24 @@ class Output:
         self.chunks = Queue(maxsize=32)
         self.remaining = b""
 
-    def expect(self, marker, timeout=TIMEOUT):
+    def expect(self, marker, timeout=TIMEOUT, *, allow_cursor_visibility=False):
         deadline = monotonic() + timeout
         data = self.remaining
+        # Native ConPTY can toggle cursor visibility between adjacent text bytes.
+        # Ignore only those toggles, never movements that change the cells.
+        pattern = (
+            re.compile(rb"(?:\x1b\[\?25[hl])*".join(re.escape(bytes([byte])) for byte in marker))
+            if allow_cursor_visibility else None
+        )
         while True:
-            index = data.find(marker)
-            if index >= 0:
-                self.remaining = data[index + len(marker):]
+            if pattern is None:
+                index = data.find(marker)
+                end = index + len(marker) if index >= 0 else None
+            else:
+                match = pattern.search(data)
+                end = match.end() if match else None
+            if end is not None:
+                self.remaining = data[end:]
                 return
             try:
                 chunk = self.chunks.get(timeout=max(0, deadline - monotonic()))
@@ -176,7 +188,20 @@ def exercise_compact(c):
     c.write(b"compact success\r")
     c.output.expect(b"running")
     c.output.expect(b"succeeded")
-    c.write(b"compact cancel\r")
+    # In the compact composer, Ctrl+O starts a second draft line without
+    # submitting. Moving up must reveal the first line again before Enter.
+    # Use single tokens so a rendered space need not be a literal byte.
+    c.write(b"firstdraft")
+    c.output.expect(b"firstdraft", allow_cursor_visibility=True)
+    c.write(b"\x0f")
+    c.output.expect(b"lines)", allow_cursor_visibility=True)
+    c.write(b"seconddraft")
+    c.output.expect(b"seconddraft", allow_cursor_visibility=True)
+    c.write(b"\x1b[A")
+    # The fresh prefix uniquely identifies line one. ConPTY writes changed
+    # cells only, so the suffix may already be present and not sent again.
+    c.output.expect(b"first", allow_cursor_visibility=True)
+    c.write(b"\r")
     c.output.expect(b"running")
     c.write(b"\x03")
     c.output.expect(b"cancelled")
@@ -356,6 +381,7 @@ def main():
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
     run(binary, exercise_compact, cols=32, rows=9, no_echo=True)
     print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
+    print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
 
 

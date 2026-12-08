@@ -49,6 +49,20 @@ class ConptySmokeHarness(TestCase):
             ],
         )
 
+    def test_draft_accepts_only_visibility_toggles_between_adjacent_bytes(self):
+        output = SMOKE.Output()
+        output.chunks.put_nowait(b"\x1b[8;3Hfirs\x1b[?")
+        output.chunks.put_nowait(b"25htdraft\x1b[?25l")
+        output.expect(b"firstdraft", allow_cursor_visibility=True)
+        self.assertEqual(output.remaining, b"\x1b[?25l")
+        with self.assertRaisesRegex(AssertionError, "did not show"):
+            output.expect(b"firstdraft", timeout=0, allow_cursor_visibility=True)
+
+        output.chunks.put_nowait(b"firs\x1b[1Ctdraft")
+        output.chunks.put_nowait(None)
+        with self.assertRaisesRegex(AssertionError, "closed before"):
+            output.expect(b"firstdraft", allow_cursor_visibility=True)
+
     def test_compact_session_requires_fresh_running_and_terminal_states(self):
         console = Mock()
         console.wait.return_value = 0
@@ -60,7 +74,15 @@ class ConptySmokeHarness(TestCase):
                 call.write(b"compact success\r"),
                 call.output.expect(b"running"),
                 call.output.expect(b"succeeded"),
-                call.write(b"compact cancel\r"),
+                call.write(b"firstdraft"),
+                call.output.expect(b"firstdraft", allow_cursor_visibility=True),
+                call.write(b"\x0f"),
+                call.output.expect(b"lines)", allow_cursor_visibility=True),
+                call.write(b"seconddraft"),
+                call.output.expect(b"seconddraft", allow_cursor_visibility=True),
+                call.write(b"\x1b[A"),
+                call.output.expect(b"first", allow_cursor_visibility=True),
+                call.write(b"\r"),
                 call.output.expect(b"running"),
                 call.write(b"\x03"),
                 call.output.expect(b"cancelled"),
@@ -68,6 +90,17 @@ class ConptySmokeHarness(TestCase):
                 call.wait(5000),
             ],
         )
+
+    def test_compact_revisit_matches_unique_prefix_in_observed_cell_patch(self):
+        output = SMOKE.Output()
+        output.chunks.put_nowait(b"firstdraftlines)seconddraft")
+        output.expect(b"firstdraft", allow_cursor_visibility=True)
+        output.expect(b"lines)", allow_cursor_visibility=True)
+        output.expect(b"seconddraft", allow_cursor_visibility=True)
+        with self.assertRaisesRegex(AssertionError, "did not show"):
+            output.expect(b"first", timeout=0, allow_cursor_visibility=True)
+        output.chunks.put_nowait(b"\x1b[?25l\x1b[8;3Hfirst\x1b[1Craft \x08\x1b[?25h")
+        output.expect(b"first", allow_cursor_visibility=True)
 
     def test_console_child_replaces_inherited_ci_streams_with_console_devices(self):
         flags = SMOKE.os.O_RDWR | getattr(SMOKE.os, "O_BINARY", 0)
