@@ -175,6 +175,9 @@ impl EventCapture {
                     }
                     TaskActivityKind::FileCreated => Some("[File created]\n"),
                     TaskActivityKind::TextReplaced => Some("[Text replaced]\n"),
+                    TaskActivityKind::TextSearched | TaskActivityKind::TreeTextSearched => {
+                        Some("[Text search]\n")
+                    }
                     _ => None,
                 };
                 if let Some(label) = label.filter(|_| self.show_live_activity) {
@@ -467,6 +470,42 @@ mod tests {
             live.display_text(),
             Some("[File created]\n[Text replaced]\n")
         );
+        assert_eq!(live.live_status(false).label(32), "Activity received");
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+    }
+
+    #[test]
+    fn live_text_search_draws_only_one_fixed_label_per_typed_event() {
+        let mut live = EventCapture::live();
+        let task = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        for (i, kind) in [
+            TaskActivityKind::TextSearched,
+            TaskActivityKind::Continued,
+            TaskActivityKind::TreeTextSearched,
+            TaskActivityKind::ActionFailed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sequence = i as u64 + 1;
+            live.apply(StreamEnvelope {
+                version: 1,
+                sequence,
+                event: StreamEvent::TaskActivityRecorded {
+                    task_id: task.to_string(),
+                    turn_id: turn.to_string(),
+                    activity_position: sequence,
+                    kind,
+                    tool_call_id: Some("hidden-search-tool-id".into()),
+                },
+            })
+            .unwrap();
+        }
+        assert_eq!(live.display_text(), Some("[Text search]\n[Text search]\n"));
         assert_eq!(live.live_status(false).label(32), "Activity received");
         assert_eq!(
             live.live_status(true).label(32),
