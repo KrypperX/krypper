@@ -389,6 +389,41 @@ def smoke_event_capture(binary):
                 ):
                     raise RuntimeError("capture viewer altered its input or did not restore the terminal")
                 assert_viewer_never_toggled_paste(master, slave, output, "recorded")
+
+            # A short recorded capture cannot distinguish initial top from tail.
+            # On a fresh compact screen, cover both ends of a multi-page capture.
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            events[0]["text"] = "\n".join(f"CAPTURE-ROW-{n:02d}" for n in range(1, 17))
+            payload = "".join(json.dumps(event) + "\n" for event in events)
+            capture.write_text(payload, encoding="utf-8")
+            with capture.open("rb") as source:
+                source.seek(1)
+                fd = source.fileno()
+                proc = subprocess.Popen(
+                    args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
+                    start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+                )
+                screen = StatusRow(32, rows=(2, 3, 8))
+                screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
+                screen.wait_for(master, b"Recorded outcome: succeeded")
+                os.write(master, b"\x1b[F")
+                screen.wait_for(master, b"CAPTURE-ROW-11", row=3)
+                screen.wait_for(master, b"CAPTURE-ROW-16", row=8)
+                screen.wait_for(master, b"Recorded outcome: succeeded")
+                os.write(master, b"\x1b[H")
+                screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
+                screen.wait_for(master, b"CAPTURE-ROW-06", row=8)
+                screen.wait_for(master, b"Recorded outcome: succeeded")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if (
+                    proc.wait(timeout=5) != 0
+                    or termios.tcgetattr(slave) != original
+                    or source.tell() != 1
+                    or capture.read_text(encoding="utf-8") != payload
+                ):
+                    raise RuntimeError("paging the recorded viewer changed its input or terminal")
+                print("Unix PTY 32x9: recorded viewer starts at the top and End/Home review both ends")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
