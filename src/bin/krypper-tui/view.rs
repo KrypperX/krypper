@@ -632,7 +632,7 @@ mod tests {
         use ratatui::buffer::CellWidth;
 
         // Assert the renderer's cells, not physical glyph shaping or font coverage.
-        let clusters = ["ก้", "ກ້", "မြ", "界", "日", "👩‍💻"];
+        let clusters = ["ก้", "ກ້", "မြ", "界", "日", "👩‍💻", "نُ", "שָ"];
         let message = clusters.concat().repeat(3);
 
         for width in [7, 12] {

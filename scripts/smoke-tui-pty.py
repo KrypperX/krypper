@@ -568,7 +568,8 @@ def smoke_live_events(binary, cli):
 
             # Also split at complete JSONL record boundaries. Wait for each
             # prefix to be rendered before sending the rest of the same item.
-            for sequence, (prefix, suffix) in enumerate([("ກ", "້"), ("👩", "\u200d💻")], 1):
+            clusters = [("ກ", "້"), ("👩", "\u200d💻"), ("ن", "ُ"), ("ש", "ָ")]
+            for sequence, (prefix, suffix) in enumerate(clusters, 1):
                 item_id = f"split-item-{sequence}"
                 for index, text in enumerate((prefix, suffix)):
                     event = dict(
@@ -579,6 +580,8 @@ def smoke_live_events(binary, cli):
                     expected = prefix if index == 0 else prefix + suffix
                     output += wait_for(master, expected.encode("utf-8"))
             print("Unix PTY: live reply assembles graphemes across separate text records")
+            # PTY bytes verify character preservation, not physical bidi layout.
+            print("Unix PTY: live Arabic and Hebrew combining marks survive split records")
             os.write(writer, b'{"version":')
             time.sleep(0.1)
             os.write(master, b"\x1b")
