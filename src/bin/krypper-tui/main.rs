@@ -472,6 +472,7 @@ fn interact(
     let mut input = Editor::default();
     let mut reply = view::ReplyViewport::default();
     let mut prompt = String::new();
+    let mut history = view::PreviewHistory::default();
     let mut run: Option<Run> = None;
     let mut next_step = None;
     let mut redraw = true;
@@ -499,8 +500,7 @@ fn interact(
                     frame,
                     input.text(),
                     input.cursor(),
-                    &prompt,
-                    transcript.as_deref().unwrap_or(""),
+                    history.conversation(&prompt, transcript.as_deref().unwrap_or("")),
                     snapshot,
                     &mut reply,
                 )
@@ -551,6 +551,9 @@ fn interact(
                             && next_step.is_none()
                             && !input.text().trim().is_empty() =>
                     {
+                        if let Some(previous) = run.as_ref() {
+                            history.record(&prompt, &previous.text(), previous.snapshot()?.state);
+                        }
                         prompt = input.take();
                         reply = view::ReplyViewport::default();
                         run = Some(Run::start()?);

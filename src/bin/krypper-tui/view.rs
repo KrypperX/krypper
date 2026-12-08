@@ -7,6 +7,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
+use std::collections::VecDeque;
 
 /// A local viewport over a bounded fixture reply, not a history store.
 #[derive(Default)]
@@ -163,12 +164,70 @@ pub(super) fn render_events(
     ));
 }
 
+// The current turn is separate. Retain at most seven preceding preview
+// exchanges; their drafts and replies already have fixed byte limits.
+const MAX_PREVIEW_HISTORY: usize = 7;
+
+#[derive(Default)]
+pub(super) struct PreviewHistory {
+    turns: VecDeque<String>,
+    omitted: bool,
+}
+
+impl PreviewHistory {
+    pub(super) fn record(&mut self, prompt: &str, reply: &str, state: TaskState) {
+        let outcome = match state {
+            TaskState::Succeeded => "Succeeded",
+            TaskState::Cancelled => "Cancelled",
+            TaskState::Failed => "Failed",
+            _ => return,
+        };
+        if self.turns.len() == MAX_PREVIEW_HISTORY {
+            self.turns.pop_front();
+            self.omitted = true;
+        }
+        let mut turn = format!("You: {prompt}\n");
+        if !reply.is_empty() {
+            turn.push_str(&format!("Krypper: {reply}\n"));
+        }
+        turn.push_str(&format!("[{outcome}]"));
+        self.turns.push_back(turn);
+    }
+
+    pub(super) fn conversation<'a>(&'a self, prompt: &str, reply: &str) -> Text<'a> {
+        if prompt.is_empty() {
+            return Text::from(vec![
+                Line::styled("Krypper preview", Style::default().fg(Color::Cyan)),
+                Line::raw("Scripted replies. No model connected."),
+            ]);
+        }
+        let mut conversation = Text::default();
+        if self.omitted {
+            conversation
+                .lines
+                .push(Line::raw("[Earlier preview turns omitted]"));
+        }
+        for turn in &self.turns {
+            conversation.lines.extend(Text::from(turn.as_str()).lines);
+            conversation.lines.push(Line::default());
+        }
+        conversation
+            .lines
+            .extend(Text::from(format!("You: {prompt}")).lines);
+        if !reply.is_empty() {
+            conversation
+                .lines
+                .extend(Text::from(format!("Krypper: {reply}")).lines);
+        }
+        conversation
+    }
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     input: &str,
     input_cursor: usize,
-    prompt: &str,
-    transcript: &str,
+    conversation: Text<'_>,
     snapshot: Option<FrontendTaskSnapshot>,
     reply: &mut ReplyViewport,
 ) {
@@ -204,19 +263,6 @@ pub(super) fn render(
         ),
         status,
     );
-    let mut conversation = if prompt.is_empty() {
-        Text::from(vec![
-            Line::styled("Krypper preview", Style::default().fg(Color::Cyan)),
-            Line::raw("Scripted replies. No model connected."),
-        ])
-    } else {
-        Text::from(format!("You: {prompt}"))
-    };
-    if !transcript.is_empty() {
-        conversation
-            .lines
-            .extend(Text::from(format!("Krypper: {transcript}")).lines);
-    }
     if body.is_empty() {
         reply.measure(0, 0);
     } else {
@@ -276,6 +322,62 @@ mod tests {
     use crate::adapter::Run;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    fn render(
+        frame: &mut Frame<'_>,
+        input: &str,
+        cursor: usize,
+        prompt: &str,
+        transcript: &str,
+        snapshot: Option<FrontendTaskSnapshot>,
+        viewport: &mut ReplyViewport,
+    ) {
+        let empty = PreviewHistory::default();
+        super::render(
+            frame,
+            input,
+            cursor,
+            empty.conversation(prompt, transcript),
+            snapshot,
+            viewport,
+        );
+    }
+
+    #[test]
+    fn preview_history_is_bounded_and_keeps_terminal_outcomes_in_order() {
+        let mut history = PreviewHistory::default();
+        history.record("not terminal", "", TaskState::Running);
+        for n in 0..(MAX_PREVIEW_HISTORY + 1) {
+            history.record(
+                &format!("earlier {n}"),
+                if n == 1 { "first retained reply" } else { "" },
+                if n == 1 {
+                    TaskState::Cancelled
+                } else {
+                    TaskState::Succeeded
+                },
+            );
+        }
+        let rendered = history.conversation("current", "latest reply");
+        let lines: Vec<_> = rendered.lines.iter().map(|line| line.to_string()).collect();
+        assert_eq!(history.turns.len(), MAX_PREVIEW_HISTORY);
+        assert_eq!(
+            &lines[..4],
+            [
+                "[Earlier preview turns omitted]",
+                "You: earlier 1",
+                "Krypper: first retained reply",
+                "[Cancelled]",
+            ]
+        );
+        assert!(!lines
+            .iter()
+            .any(|line| line == "You: earlier 0" || line == "You: not terminal"));
+        assert_eq!(
+            &lines[lines.len() - 2..],
+            ["You: current", "Krypper: latest reply"]
+        );
+    }
 
     fn screen(width: u16, height: u16, input: &str, prompt: &str, transcript: &str) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

@@ -218,8 +218,11 @@ def smoke_compact(binary):
         screen.wait_for(master, b"succeeded", row=7, cursor=(8, 3))
         if any(b"OLDEST" in screen.rows[row] for row in range(1, 7)):
             raise RuntimeError("oldest transcript rows still show at the tail after overflow")
-        os.write(master, b"\x1b[5~")
-        screen.wait_for(master, b"You: OLDEST alpha alpha alpha", row=1, cursor=(8, 3))
+        if any(b"compact cancel" in screen.rows[row] for row in range(1, 7)):
+            raise RuntimeError("the previous preview exchange is still visible at the tail")
+        # Two pages reach the earlier exchange, not just the current prompt.
+        os.write(master, b"\x1b[5~\x1b[5~")
+        screen.wait_for(master, b"You: compact cancel", row=1, cursor=(8, 3))
         # At this height a multiline draft follows the active line without
         # moving the composer or the pinned conversation above it.
         os.write(master, b"first\x0fsecond")
@@ -230,7 +233,7 @@ def smoke_compact(binary):
         screen.wait_for(master, b"succeeded | draft (2 lines)", row=7, cursor=(8, 8))
         if b"first" not in screen.rows[8] or b"second" in screen.rows[8]:
             raise RuntimeError("moving up did not reveal the first compact draft line")
-        if screen.rows[1].rstrip() != b"You: OLDEST alpha alpha alpha":
+        if screen.rows[1].rstrip() != b"You: compact cancel":
             raise RuntimeError("editing the compact draft moved the pinned transcript")
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
@@ -242,6 +245,7 @@ def smoke_compact(binary):
             proc.wait(timeout=5)
         os.close(slave)
         os.close(master)
+    print("Unix PTY: Page Up recovers the previous preview exchange")
     print("Unix PTY 32x9: ready, running, cancelled, succeeded, Escape and terminal mode verified")
     print("Unix PTY 32x9: preview composer stays on row 8 while the transcript scrolls above")
     print("Unix PTY 32x9: editing a multiline draft keeps the composer and pinned transcript in place")
