@@ -35,6 +35,17 @@ def wait_for(fd, marker, timeout=12):
     raise RuntimeError(f"missing terminal text {marker!r}; tail={bytes(seen[-240:])!r}")
 
 
+def assert_viewer_never_toggled_paste(master, slave, output, label):
+    # Once the viewer has exited and termios is checked, queue a marker behind
+    # its last write. The parent still holds the slave open, so EOF won't arrive.
+    end = b"<end-of-viewer-pty-output>"
+    if os.write(slave, end) != len(end):
+        raise RuntimeError("could not mark the end of viewer output")
+    output += wait_for(master, end, timeout=5)
+    if b"\x1b[?2004h" in output or b"\x1b[?2004l" in output:
+        raise RuntimeError(f"{label} viewer changed bracketed-paste mode")
+
+
 def linux_usage(pid):
     stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     ticks = int(stat[11]) + int(stat[12])
@@ -278,11 +289,9 @@ def smoke_event_capture(binary):
                     args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
                     start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
                 )
-                opening = wait_for(master, b"CAPTURED-REPLY")
+                output = wait_for(master, b"CAPTURED-REPLY")
                 os.write(master, b"\x1b")
-                closing = wait_for(master, b"\x1b[?1049l")
-                if b"\x1b[?2004h" in opening or b"\x1b[?2004l" in closing:
-                    raise RuntimeError("recorded viewer changed bracketed-paste mode")
+                output += wait_for(master, b"\x1b[?1049l")
                 if (
                     proc.wait(timeout=5) != 0
                     or termios.tcgetattr(slave) != original
@@ -290,6 +299,7 @@ def smoke_event_capture(binary):
                     or capture.read_text(encoding="utf-8") != payload
                 ):
                     raise RuntimeError("capture viewer altered its input or did not restore the terminal")
+                assert_viewer_never_toggled_paste(master, slave, output, "recorded")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
@@ -437,9 +447,7 @@ def smoke_live_events(binary, cli):
                 raise RuntimeError("blocking pipe must be refused before terminal takeover")
             os.set_blocking(fd, False)
             capture = viewer(fd)
-            opening = wait_for(master, b"read-only")
-            if b"\x1b[?2004h" in opening:
-                raise RuntimeError("live viewer enabled bracketed paste")
+            output = wait_for(master, b"read-only")
             # Split inside the first UTF-8 scalar of a Thai grapheme, not just
             # between JSON tokens. The reader must retain the incomplete frame.
             grapheme = "ก้"
@@ -457,15 +465,14 @@ def smoke_live_events(binary, cli):
             if capture.poll() is not None:
                 raise RuntimeError("split UTF-8 bytes stopped the live viewer")
             os.write(writer, frame[split:])
-            wait_for(master, marker)
+            output += wait_for(master, marker)
             os.write(writer, b'{"version":')
             time.sleep(0.1)
             os.write(master, b"\x1b")
-            closing = wait_for(master, b"\x1b[?1049l")
-            if b"\x1b[?2004l" in closing:
-                raise RuntimeError("live viewer disabled bracketed paste")
+            output += wait_for(master, b"\x1b[?1049l")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
                 raise RuntimeError("partial frame prevented safe Escape")
+            assert_viewer_never_toggled_paste(master, slave, output, "live")
             print("Unix PTY: live viewer leaves bracketed-paste mode untouched")
         finally:
             reap(capture)
