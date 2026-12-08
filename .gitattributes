@@ -1,0 +1,9 @@
+# Preserve bytes from the published third-party archive.
+vendor/crossterm-0.29.0/** -text whitespace=cr-at-eol
+
+# Unified diff context includes intentional whitespace.
+vendor/patches/*.patch whitespace=-blank-at-eol,-blank-at-eof
+
+# The two untouched upstream READMEs contain trailing whitespace.
+vendor/crossterm-0.29.0/**/README.md whitespace=cr-at-eol,-blank-at-eol
+vendor/crossterm-0.29.0/** linguist-vendored=true

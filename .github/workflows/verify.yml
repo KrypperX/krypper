@@ -73,7 +73,9 @@ jobs:
         run: |
           cargo build --features tui --bin krypper-tui --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe
+          cargo build --features tui --example tui_windows_key_probe --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe --keyboard-probe target/debug/examples/tui_windows_key_probe.exe
       - name: Test Linux sandbox crate
         if: runner.os == 'Linux'
         run: cargo test -p krypper-sandbox --all-targets --locked

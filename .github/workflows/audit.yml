@@ -3,10 +3,24 @@ name: Audit
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "Cargo.lock", "deny.toml", ".github/workflows/audit.yml"]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - .gitattributes
+      - .github/workflows/audit.yml
+      - scripts/check-crossterm-backport.py
+      - vendor/**
   pull_request:
     branches: [main]
-    paths: ["Cargo.toml", "Cargo.lock", "deny.toml", ".github/workflows/audit.yml"]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - .gitattributes
+      - .github/workflows/audit.yml
+      - scripts/check-crossterm-backport.py
+      - vendor/**
   schedule:
     # Weekly, so new RustSec advisories surface without a code change.
     - cron: "41 3 * * 1"
@@ -32,3 +46,14 @@ jobs:
           arguments: --all-features --locked
           command: check
           command-arguments: all
+
+      # A path dependency has no registry identity for RustSec/yank checks.
+      # After auditing the actual build graph, audit the same locked upstream
+      # version using the same policy in this disposable checkout.
+      - name: Verify the localized backport and restore the registry audit view
+        run: python3 scripts/check-crossterm-backport.py --registry-view
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features --locked
+          command: check
+          command-arguments: advisories

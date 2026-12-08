@@ -22,6 +22,7 @@ WAIT_TIMEOUT = 258
 ENABLE_PROCESSED_INPUT = 0x1
 ENABLE_LINE_INPUT = 0x2
 ENABLE_ECHO_INPUT = 0x4
+THAI_OUTPUT_CONTROL = "host-probe:ก้:done"
 
 
 class Coord(C.Structure):
@@ -48,6 +49,18 @@ class ProcessInfo(C.Structure):
                 ("pid", W.DWORD), ("tid", W.DWORD)]
 
 
+class KeyRecord(C.Structure):
+    # KEY_EVENT_RECORD uses fixed 32-bit BOOL and DWORD on Win32 and Win64.
+    _fields_ = [("down", C.c_int32), ("repeat", C.c_uint16), ("vk", C.c_uint16),
+                ("scan", C.c_uint16), ("char", C.c_uint16), ("state", C.c_uint32)]
+
+
+class InputRecord(C.Structure):
+    # The 16-byte INPUT_RECORD union is read as KEY_EVENT_RECORD only for
+    # the KEY_EVENT tag; the other member types are not inspected.
+    _fields_ = [("kind", C.c_uint16), ("key", KeyRecord)]
+
+
 def configure_kernel():
     kernel = C.WinDLL("kernel32", use_last_error=True)
     handle = W.HANDLE
@@ -72,6 +85,8 @@ def configure_kernel():
                            ptr, W.LPCWSTR, C.POINTER(StartupInfoEx), C.POINTER(ProcessInfo)),
         "ReadFile": (flag, handle, ptr, dword, pd, ptr),
         "WriteFile": (flag, handle, ptr, dword, pd, ptr),
+        "ReadConsoleInputW": (flag, handle, C.POINTER(InputRecord), dword, pd),
+        "WriteConsoleW": (flag, handle, W.LPCWSTR, dword, pd, ptr),
         "WaitForSingleObject": (dword, handle, dword),
         "GetExitCodeProcess": (flag, handle, pd),
         "TerminateProcess": (flag, handle, W.UINT),
@@ -118,7 +133,7 @@ class Output:
                 end = match.end() if match else None
             if end is not None:
                 self.remaining = data[end:]
-                return
+                return data[:end]
             try:
                 chunk = self.chunks.get(timeout=max(0, deadline - monotonic()))
             except Empty:
@@ -208,6 +223,30 @@ def exercise_compact(c):
     exit_with_escape(c)
 
 
+def exercise_compact_thai(c):
+    c.output.expect(b"preview")
+    # Wait for the base to be painted before delivering the tone-mark key.
+    c.write("Lก".encode("utf-8"))
+    c.output.expect("ก".encode("utf-8"), allow_cursor_visibility=True)
+    c.write("้R".encode("utf-8"))
+    c.output.expect(b"R", allow_cursor_visibility=True)
+
+    # Force a fresh paint of the composed cell at a different column.
+    # Do not depend on ConPTY re-emitting a cell for an in-place mark.
+    c.write(b"\x1b[HQ")
+    c.output.expect("QLก้R".encode("utf-8"), allow_cursor_visibility=True)
+
+    # Go to the end, then Left to the boundary between the cluster and R.
+    # After deleting the cluster and inserting X, shift the draft again to
+    # repaint L and R; ConPTY can otherwise leave unchanged cells implicit.
+    c.write(b"\x1b[F\x1b[D\x7fX")
+    c.output.expect(b"X", allow_cursor_visibility=True)
+    c.write(b"\x1b[H!")
+    c.output.expect(b"!QLXR", allow_cursor_visibility=True)
+    # No Enter: only the editable draft can satisfy the assertions above.
+    exit_with_escape(c)
+
+
 def exit_with_escape(c):
     c.write(b"\x1b")
     if c.wait(5000) != 0:
@@ -226,7 +265,42 @@ def input_mode(kernel, handle):
     return value.value
 
 
-def run_console_child(binary, *, no_echo=False):
+def write_console(k, output, text):
+    written = W.DWORD()
+    require(k.WriteConsoleW(output, text, len(text), C.byref(written), None))
+    if written.value != len(text):
+        raise AssertionError("short Win32 host control write")
+
+
+def capture_thai_input(k, source, output, original):
+    # Match the console flags used during TUI input without invoking it.
+    raw = original & ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT)
+    require(k.SetConsoleMode(source, raw))
+    try:
+        write_console(k, output, "input-probe-ready\r\n")
+        for label, scalar, sentinel in (("base", 0x0E01, "A"), ("mark", 0x0E49, "R")):
+            for _ in range(64):
+                record = InputRecord()
+                read = W.DWORD()
+                require(k.ReadConsoleInputW(source, C.byref(record), 1, C.byref(read)))
+                if read.value != 1:
+                    raise AssertionError("short Win32 input control read")
+                if record.kind != 1:
+                    continue
+                key = record.key
+                if key.char == scalar:
+                    # Only fixed synthetic fixture characters reach logs.
+                    write_console(k, output, f"{label}:{key.vk:04x}:{key.down}:{key.state:08x}\r\n")
+                if key.char == ord(sentinel) and key.down:
+                    break
+            else:
+                raise AssertionError("Win32 input control did not see its sentinel")
+            write_console(k, output, f"{label}-probe-done\r\n")
+    finally:
+        require(k.SetConsoleMode(source, original))
+
+
+def run_console_child(binary, *, no_echo=False, thai_control=False):
     # A process can be attached to ConPTY while inheriting the CI runner's
     # redirected standard streams. Open the attached console devices explicitly
     # for the TUI; keep its production is_terminal() checks intact.
@@ -244,6 +318,12 @@ def run_console_child(binary, *, no_echo=False):
             expected = (original | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) & ~ENABLE_ECHO_INPUT
             require(kernel.SetConsoleMode(handle, expected))
         try:
+            if thai_control:
+                # Compare with the Win32 console API directly, without input
+                # processing or the TUI renderer in the path.
+                output_handle = console_handle(console_out)
+                write_console(kernel, output_handle, THAI_OUTPUT_CONTROL + "\r\n")
+                capture_thai_input(kernel, handle, output_handle, expected)
             if input_mode(kernel, handle) != expected:
                 raise AssertionError("ConPTY input mode differs from the requested baseline")
             result = subprocess.run(
@@ -265,7 +345,7 @@ def run_console_child(binary, *, no_echo=False):
                 require(kernel.SetConsoleMode(handle, original))
 
 
-def attach_process(k, binary, hpc, resources, *, no_echo):
+def attach_process(k, binary, hpc, resources, *, no_echo, thai_control):
     size = C.c_size_t()
     k.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
     if not size.value:
@@ -283,6 +363,8 @@ def attach_process(k, binary, hpc, resources, *, no_echo):
     launcher = [sys.executable, str(Path(__file__).resolve()), "--console-child", str(binary)]
     if no_echo:
         launcher.append("--no-echo")
+    if thai_control:
+        launcher.append("--thai-console-control")
     command = C.create_unicode_buffer(subprocess.list2cmdline(launcher))
     require(k.CreateProcessW(sys.executable, command, None, None, False,
                              EXTENDED_STARTUPINFO_PRESENT, None, None,
@@ -319,7 +401,7 @@ def drain_pipe(k, handle, output, draining):
             output.chunks.put_nowait(OSError("ConPTY output queue overflow at EOF"))
 
 
-def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False):
+def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False, thai_control=False):
     kernel = configure_kernel()
     output = Output()
     draining = Event()
@@ -346,8 +428,20 @@ def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False):
             for copy in (con_in, con_out):
                 kernel.CloseHandle(copy)
                 copy.value = None
-            process = attach_process(kernel, binary, hpc, resources, no_echo=no_echo)
+            process = attach_process(kernel, binary, hpc, resources, no_echo=no_echo,
+                                     thai_control=thai_control)
             console = Console(kernel, input_write, hpc, process, output)
+            if thai_control:
+                print(f"Windows ConPTY control: {sys.getwindowsversion()}", flush=True)
+                output.expect(THAI_OUTPUT_CONTROL.encode("utf-8"), allow_cursor_visibility=True)
+                print("Windows ConPTY control: direct Win32 Thai mark rendered", flush=True)
+                output.expect(b"input-probe-ready")
+                for keys, done in (("กA", b"base-probe-done"), ("้R", b"mark-probe-done")):
+                    console.write(keys.encode("utf-8"))
+                    observed = output.expect(done)
+                    records = re.findall(rb"(?:base|mark):[0-9a-f]{4}:[01]:[0-9a-f]{8}", observed)
+                    print(f"Windows ConPTY input control VK/down/state: {done!r} {records!r}",
+                          flush=True)
             exercise_case(console)
         finally:
             # Keep consuming output through pseudoconsole teardown to avoid a full
@@ -369,20 +463,33 @@ def run(binary, exercise_case=exercise, *, cols=80, rows=24, no_echo=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--keyboard-probe", type=Path)
     parser.add_argument("--console-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-echo", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--thai-console-control", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this test requires a native Windows runner")
     binary = args.binary.resolve(strict=True)
     if args.console_child:
-        raise SystemExit(run_console_child(binary, no_echo=args.no_echo))
+        raise SystemExit(run_console_child(binary, no_echo=args.no_echo,
+                                           thai_control=args.thai_console_control))
+    if args.keyboard_probe is not None:
+        def check_keyboard_probe(c):
+            c.output.expect(b"Windows keyboard records verified")
+            if c.wait(5000) != 0:
+                raise AssertionError("native keyboard probe failed")
+
+        run(args.keyboard_probe.resolve(strict=True), check_keyboard_probe, no_echo=True)
+        print("Windows Win32: Unicode, AltGr, shortcuts, and no duplicate key-up text verified")
     run(binary)
     print("Windows ConPTY: streaming, Ctrl+C cancellation, resize, and Escape exit verified")
     run(binary, exercise_compact, cols=32, rows=9, no_echo=True)
     print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
     print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
+    run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True, thai_control=True)
+    print("Windows ConPTY 32x9: Thai draft grapheme deletion preserves both neighbors before submission")
 
 
 if __name__ == "__main__":
