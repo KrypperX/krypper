@@ -220,6 +220,7 @@ def smoke_compact(binary):
             raise RuntimeError("oldest transcript rows still show at the tail after overflow")
         if any(b"compact cancel" in screen.rows[row] for row in range(1, 7)):
             raise RuntimeError("the previous preview exchange is still visible at the tail")
+        tail_top = bytes(screen.rows[1]).rstrip()
         # Two pages reach the earlier exchange, not just the current prompt.
         os.write(master, b"\x1b[5~\x1b[5~")
         screen.wait_for(master, b"You: compact cancel", row=1, cursor=(8, 3))
@@ -235,6 +236,21 @@ def smoke_compact(binary):
             raise RuntimeError("moving up did not reveal the first compact draft line")
         if screen.rows[1].rstrip() != b"You: compact cancel":
             raise RuntimeError("editing the compact draft moved the pinned transcript")
+        os.write(master, b"\x1b[1;5F")
+        screen.wait_for(master, tail_top, row=1, cursor=(8, 8))
+        os.write(master, b"\x1b[1;5H")
+        screen.wait_for(master, b"You: compact cancel", row=1, cursor=(8, 8))
+        if b"first" not in screen.rows[8] or b"second" in screen.rows[8]:
+            raise RuntimeError("jumping the transcript changed the active draft")
+        # The other draft line is not painted at 32x9. Visit it explicitly
+        # so an edit that dropped its text cannot pass the shortcut test.
+        os.write(master, b"\x1b[B")
+        screen.wait_for(master, b"succeeded | draft (2 lines)", row=7, cursor=(8, 9))
+        if b"second" not in screen.rows[8] or b"first" in screen.rows[8]:
+            raise RuntimeError("jumping the transcript changed the hidden draft line")
+        if screen.rows[1].rstrip() != b"You: compact cancel":
+            raise RuntimeError("revealing the hidden draft line moved the transcript")
+        print("Unix PTY: Ctrl+Home and Ctrl+End navigate preview history without editing")
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
         if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
