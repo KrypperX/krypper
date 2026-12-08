@@ -162,13 +162,23 @@ def smoke_compact(binary):
         before = termios.tcgetattr(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
         proc = launch(binary, slave)
-        wait_for(master, b"preview")
+        screen = StatusRow(32, rows=range(1, 8))
+        # On a 9-row terminal the composer is on row 8 before typing,
+        # during a run and after the transcript grows above it.
+        screen.wait_for(master, b"Krypper preview", row=1, cursor=(8, 3))
         os.write(master, b"compact cancel\r")
-        wait_for(master, b"running")
+        screen.wait_for(master, b"running", row=7, cursor=(8, 3))
+        if screen.rows[1].rstrip() != b"You: compact cancel":
+            raise RuntimeError("a short prompt did not start at the top")
         os.write(master, b"\x03")
-        wait_for(master, b"cancelled")
-        os.write(master, b"compact success\r")
-        wait_for(master, b"succeeded")
+        screen.wait_for(master, b"cancelled", row=7, cursor=(8, 3))
+
+        os.write(master, b"OLDEST " + b"alpha " * 26 + b"newest\r")
+        screen.wait_for(master, b"succeeded", row=7, cursor=(8, 3))
+        if any(b"OLDEST" in screen.rows[row] for row in range(1, 7)):
+            raise RuntimeError("oldest transcript rows still show at the tail after overflow")
+        os.write(master, b"\x1b[5~")
+        screen.wait_for(master, b"You: OLDEST alpha alpha alpha", row=1, cursor=(8, 3))
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
         if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
@@ -180,6 +190,7 @@ def smoke_compact(binary):
         os.close(slave)
         os.close(master)
     print("Unix PTY 32x9: ready, running, cancelled, succeeded, Escape and terminal mode verified")
+    print("Unix PTY 32x9: preview composer stays on row 8 while the transcript scrolls above")
 
 
 def smoke_event_capture(binary):
