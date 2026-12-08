@@ -159,8 +159,10 @@ def smoke(binary, measure):
         os.write(master, "้R".encode("utf-8"))
         wait_for(master, "ก้".encode("utf-8"))
         os.write(master, b"\x1b[D\x7fX\r")
-        wait_for(master, b"LXR")
-        wait_for(master, b"succeeded")
+        # A delayed reader can get the edit and completion in one read.
+        rendered = wait_for(master, b"succeeded")
+        if b"LXR" not in rendered.partition(b"succeeded")[0]:
+            raise RuntimeError("Thai draft edit did not preserve adjacent characters")
         print("Unix PTY: Thai draft grapheme edit keeps adjacent characters")
         # Real PTY input: a newline in bracketed paste edits the draft;
         # it does not submit an invocation or get treated as a key.
