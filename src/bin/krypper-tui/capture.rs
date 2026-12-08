@@ -198,6 +198,7 @@ impl EventCapture {
                         Some("[Text search]\n")
                     }
                     TaskActivityKind::ActionFailed => Some("[Action failed]\n"),
+                    TaskActivityKind::BudgetExhausted => Some("[Action budget exhausted]\n"),
                     _ => None,
                 };
                 if let Some(label) = label.filter(|_| self.is_live) {
@@ -500,6 +501,46 @@ mod tests {
             live.live_status(true).label(32),
             "Stream ended; outcome unknown"
         );
+    }
+
+    #[test]
+    fn live_action_budget_label_is_not_an_invocation_outcome() {
+        let task_id = Uuid::new_v4().to_string();
+        let turn_id = Uuid::new_v4().to_string();
+        let activity = StreamEvent::TaskActivityRecorded {
+            task_id: task_id.clone(),
+            turn_id: turn_id.clone(),
+            activity_position: 1,
+            kind: TaskActivityKind::BudgetExhausted,
+            tool_call_id: Some("hidden-budget-tool-id".into()),
+        };
+        let bytes = encode(vec![activity.clone()]);
+        let mut live = EventCapture::live();
+        live.apply(StreamEnvelope {
+            version: 1,
+            sequence: 1,
+            event: activity,
+        })
+        .unwrap();
+        assert_eq!(live.display_text(), Some("[Action budget exhausted]\n"));
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        assert_eq!(EventCapture::decode(&bytes).unwrap().display_text(), None);
+
+        live.apply(StreamEnvelope {
+            version: 1,
+            sequence: 2,
+            event: StreamEvent::TaskOutcome {
+                task_id,
+                turn_id,
+                outcome: TaskInvocationOutcome::Failed,
+            },
+        })
+        .unwrap();
+        assert_eq!(live.live_status(false).label(32), "Outcome: failed");
+        assert_eq!(live.display_text(), Some("[Action budget exhausted]\n"));
     }
 
     #[test]
