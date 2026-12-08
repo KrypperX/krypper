@@ -580,6 +580,33 @@ def smoke_live_events(binary, cli):
             os.close(fd)
             os.close(writer)
 
+        fd, writer = os.pipe()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 2, 32, 0, 0))
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            screen = StatusRow(32, rows=(1, 2))
+            screen.wait_for(master, b"Waiting for task activity", row=1)
+            reply = dict(version=1, sequence=1, type="text_delta", item_id="reply",
+                         text="Two-row reply")
+            result = dict(
+                version=1, sequence=2, type="task_outcome", outcome="failed",
+                task_id="00000000-0000-4000-8000-000000000001",
+                turn_id="00000000-0000-4000-8000-000000000002",
+            )
+            os.write(writer, (json.dumps(reply) + "\n" + json.dumps(result) + "\n").encode())
+            screen.wait_for(master, b"Outcome: failed", row=1, cursor=(2, 32))
+            screen.wait_for(master, b"Two-row reply", row=2)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("two-row live view prevented terminal restoration")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+
         for detach_early in (False, True):
             with tempfile.TemporaryDirectory() as directory:
                 Path(directory, "sample.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
@@ -677,6 +704,7 @@ def smoke_live_events(binary, cli):
     print("Unix PTY: host drained CLI events to successful outcome after viewer exited")
     print("Unix PTY: invalid live event rejected without echo; terminal restored")
     print("Unix PTY: omitted reply text still rejects terminal controls and restores the terminal")
+    print("Unix PTY: two-row live view keeps the outcome and reply visible")
 
 
 def stall_output(slave):

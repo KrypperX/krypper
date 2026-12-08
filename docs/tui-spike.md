@@ -138,6 +138,9 @@ File creation and text replacement add fixed `[File created]` and
 searches add a fixed `[Text search]` line without showing the query, matches,
 or whether any matches were found. Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
+On very short terminals the read-only view hides the title and then the
+shortcut row to preserve the outcome and as much reply space as possible.
+Escape still works even if its hint is hidden.
 The live timeline follows the latest content. Page Up holds an earlier
 reading position while more text arrives; Page Down at the bottom resumes
 following. A recorded capture still opens at the beginning. The live viewer

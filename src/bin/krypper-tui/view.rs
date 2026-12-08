@@ -105,13 +105,17 @@ pub(super) fn render_events(
     text: &str,
     reply: &mut ReplyViewport,
 ) {
+    let area = frame.area();
+    // Reserve the authoritative status first and a transcript row next.
+    // The title and shortcuts can disappear on short terminals without
+    // changing the meaning of the status or the actual keyboard controls.
     let [heading, status, body, keys] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(area.height >= 4)),
+        Constraint::Length(u16::from(area.height >= 1)),
+        Constraint::Min(u16::from(area.height >= 2)),
+        Constraint::Length(u16::from(area.height >= 3)),
     ])
-    .areas(frame.area());
+    .areas(area);
     frame.render_widget(
         Line::styled(title, Style::default().fg(Color::Cyan)),
         heading,
@@ -131,7 +135,6 @@ pub(super) fn render_events(
     };
     frame.render_widget(Line::raw(hint), keys);
     // Keep a visible, valid cursor; no alternate hidden-cursor cleanup state.
-    let area = frame.area();
     frame.set_cursor_position((
         area.right().saturating_sub(1),
         area.bottom().saturating_sub(1),
@@ -549,6 +552,46 @@ mod tests {
             EventStatus::new("Outcome: succeeded", "Succeeded").label(32),
             "Outcome: succeeded"
         );
+    }
+
+    #[test]
+    fn short_event_view_reserves_the_outcome_before_secondary_rows() {
+        let cases: &[&[&str]] = &[
+            &["Outcome: failed"],
+            &["Outcome: failed", "Reply text"],
+            &[
+                "Outcome: failed",
+                "Reply text",
+                "PgUp/PgDn: read | Esc: exit",
+            ],
+            &[
+                "Live events",
+                "Outcome: failed",
+                "Reply text",
+                "PgUp/PgDn: read | Esc: exit",
+            ],
+        ];
+        for (i, expected) in cases.iter().enumerate() {
+            let height = i as u16 + 1;
+            let mut terminal = Terminal::new(TestBackend::new(32, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_events(
+                        frame,
+                        "Live events",
+                        EventStatus::new("Outcome: failed", "Failed"),
+                        "Reply text",
+                        &mut ReplyViewport::default(),
+                    );
+                })
+                .unwrap();
+            for (y, expected) in expected.iter().enumerate() {
+                let row: String = (0..32)
+                    .map(|x| terminal.backend().buffer()[(x, y as u16)].symbol())
+                    .collect();
+                assert_eq!(row.trim_end(), *expected, "height {height} row {y}");
+            }
+        }
     }
 
     #[test]
