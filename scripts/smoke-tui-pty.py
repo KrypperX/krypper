@@ -680,11 +680,18 @@ def smoke_live_events(binary, cli):
             os.write(master, b"\x1b[6~")
             screen.wait_for(master, b"Reply 04", row=3)
             screen.wait_for(master, b"[File read]", row=8)
+            os.write(master, b"\x1b[H")
+            screen.wait_for(master, b"Reply 01", row=3)
+            screen.wait_for(master, b"Reply 06", row=8)
+            os.write(master, b"\x1b[F")
+            screen.wait_for(master, b"Reply 04", row=3)
+            screen.wait_for(master, b"[File read]", row=8)
 
             tail = dict(reply, sequence=3, item_id="next", text="New reply")
             os.write(writer, (json.dumps(tail) + "\n").encode())
             screen.wait_for(master, b"Reply 05", row=3)
             screen.wait_for(master, b"New reply", row=8)
+            print("Unix PTY: Home jumps to the start and End follows new live events")
             for sequence, kind, label in (
                 (4, "file_created", b"[File created]"),
                 (5, "text_replaced", b"[Text replaced]"),

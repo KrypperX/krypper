@@ -450,6 +450,12 @@ fn view_events(
                 {
                     redraw = viewport.page_down();
                 }
+                KeyCode::Home if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                    redraw = viewport.jump_to_start();
+                }
+                KeyCode::End if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                    redraw = viewport.follow_tail();
+                }
                 _ => {}
             },
             Err(error) if error.kind() == io::ErrorKind::Interrupted && shutdown.requested() => {}

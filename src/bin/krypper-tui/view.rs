@@ -38,6 +38,14 @@ impl ReplyViewport {
             .map_or(self.last_top, |row| row.min(self.last_top))
     }
 
+    pub(super) fn jump_to_start(&mut self) -> bool {
+        self.reading_row.replace(0) != Some(0)
+    }
+
+    pub(super) fn follow_tail(&mut self) -> bool {
+        self.reading_row.take().is_some()
+    }
+
     pub(super) fn page_up(&mut self) -> bool {
         let top = self.top();
         if self.height == 0 || (top == 0 && self.reading_row.is_some()) {
@@ -138,11 +146,15 @@ pub(super) fn render_events(
     } else {
         reply.measure(0, 0);
     }
-    let hint = if keys.width >= 26 {
-        "PgUp/PgDn: read | Esc: exit"
-    } else {
-        "Esc"
-    };
+    let hint = [
+        "Home/End: jump | PgUp/PgDn: read | Esc: exit",
+        "PgUp/PgDn: read | Esc: exit",
+        "Esc",
+        "",
+    ]
+    .into_iter()
+    .find(|hint| hint.len() <= usize::from(keys.width))
+    .unwrap_or_default();
     frame.render_widget(Line::raw(hint), keys);
     // Keep a visible, valid cursor; no alternate hidden-cursor cleanup state.
     frame.set_cursor_position((
@@ -555,6 +567,20 @@ mod tests {
             assert!(occupied_rows > 1, "must wrap at width {width}");
             assert_eq!(painted, clusters.repeat(3), "width {width}");
         }
+    }
+
+    #[test]
+    fn event_viewport_can_jump_past_multiple_pages_and_resume_following() {
+        let mut viewport = ReplyViewport::default();
+        assert_eq!(viewport.measure(40, 6), 34);
+        assert!(viewport.jump_to_start());
+        assert_eq!(viewport.top(), 0);
+        assert!(!viewport.jump_to_start());
+        assert_eq!(viewport.measure(45, 6), 0);
+        assert!(viewport.follow_tail());
+        assert_eq!(viewport.top(), 39);
+        assert_eq!(viewport.measure(48, 7), 41);
+        assert!(!viewport.follow_tail());
     }
 
     #[test]
