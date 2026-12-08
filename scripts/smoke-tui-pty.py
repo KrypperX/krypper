@@ -927,6 +927,44 @@ def smoke_live_events(binary, cli):
                 reap(capture)
                 os.close(fd)
                 os.close(writer)
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory, "SYNTHETIC_ONLY-pause.txt")
+            fixture.write_text("original", encoding="utf-8")
+            checkpoint = Path(directory, "SYNTHETIC_ONLY-saved.json")
+            fd, writer = os.pipe()
+            try:
+                os.set_blocking(fd, False)
+                capture = viewer(fd)
+                screen = StatusRow(32, rows=(2, 3))
+                screen.wait_for(master, b"Waiting for task activity")
+                result = subprocess.run(
+                    [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                     "--task-history-events", "--max-actions", "3", "--goal", "saved pause smoke",
+                     "--checkpoint-out", str(checkpoint)],
+                    input=b"read SYNTHETIC_ONLY-pause.txt\ncontinue\n",
+                    stdout=writer, stderr=subprocess.DEVNULL, cwd=directory,
+                    env={"HOME": directory, "PATH": os.defpath}, timeout=5, check=False,
+                )
+                if result.returncode != 0 or not checkpoint.is_file():
+                    raise RuntimeError("the real CLI did not save the fixture pause")
+                saved = checkpoint.read_bytes()
+                os.close(writer)
+                writer = None
+                screen.wait_for(master, b"[File read]", row=3)
+                screen.wait_for(master, b"Outcome: paused")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("the saved pause viewer did not restore the terminal")
+                if checkpoint.read_bytes() != saved or fixture.read_text(encoding="utf-8") != "original":
+                    raise RuntimeError("the read-only pause viewer modified the saved task or workspace")
+                print("Unix PTY: live viewer shows the real CLI saved pause without resuming it")
+            finally:
+                reap(capture)
+                os.close(fd)
+                if writer is not None:
+                    os.close(writer)
     finally:
         reap(capture)
         reap(producer)
