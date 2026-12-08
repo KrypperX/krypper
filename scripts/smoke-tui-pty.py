@@ -278,9 +278,11 @@ def smoke_event_capture(binary):
                     args(fd), stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
                     start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
                 )
-                wait_for(master, b"CAPTURED-REPLY")
+                opening = wait_for(master, b"CAPTURED-REPLY")
                 os.write(master, b"\x1b")
-                wait_for(master, b"\x1b[?1049l")
+                closing = wait_for(master, b"\x1b[?1049l")
+                if b"\x1b[?2004h" in opening or b"\x1b[?2004l" in closing:
+                    raise RuntimeError("recorded viewer changed bracketed-paste mode")
                 if (
                     proc.wait(timeout=5) != 0
                     or termios.tcgetattr(slave) != original
@@ -295,6 +297,7 @@ def smoke_event_capture(binary):
         os.close(slave)
         os.close(master)
     print("Unix PTY: read-only event capture and invalid-input terminal preservation verified")
+    print("Unix PTY: recorded viewer leaves bracketed-paste mode untouched")
 
 
 class StatusRow:
@@ -434,7 +437,9 @@ def smoke_live_events(binary, cli):
                 raise RuntimeError("blocking pipe must be refused before terminal takeover")
             os.set_blocking(fd, False)
             capture = viewer(fd)
-            wait_for(master, b"read-only")
+            opening = wait_for(master, b"read-only")
+            if b"\x1b[?2004h" in opening:
+                raise RuntimeError("live viewer enabled bracketed paste")
             # Split inside the first UTF-8 scalar of a Thai grapheme, not just
             # between JSON tokens. The reader must retain the incomplete frame.
             grapheme = "ก้"
@@ -456,9 +461,12 @@ def smoke_live_events(binary, cli):
             os.write(writer, b'{"version":')
             time.sleep(0.1)
             os.write(master, b"\x1b")
-            wait_for(master, b"\x1b[?1049l")
+            closing = wait_for(master, b"\x1b[?1049l")
+            if b"\x1b[?2004l" in closing:
+                raise RuntimeError("live viewer disabled bracketed paste")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
                 raise RuntimeError("partial frame prevented safe Escape")
+            print("Unix PTY: live viewer leaves bracketed-paste mode untouched")
         finally:
             reap(capture)
             os.close(fd)
@@ -799,7 +807,9 @@ def smoke_signal(binary, signum, active=False, stall=False):
             env={**os.environ, "TERM": "xterm-256color"},
             **grouping,
         )
-        wait_for(master, b"preview")
+        opening = wait_for(master, b"preview")
+        if b"\x1b[?2004h" not in opening:
+            raise RuntimeError("preview did not enable bracketed paste before shutdown")
         if active:
             os.write(master, b"stream until shutdown\r")
             wait_for(master, b"example")
@@ -807,7 +817,9 @@ def smoke_signal(binary, signum, active=False, stall=False):
             stall_output(slave)
         proc.send_signal(signum)
         if not stall:
-            wait_for(master, b"\x1b[?1049l")
+            closing = wait_for(master, b"\x1b[?1049l")
+            if b"\x1b[?2004l" not in closing:
+                raise RuntimeError(f"{signum.name} left bracketed paste enabled")
         status = proc.wait(timeout=5)
         # A PTY driver may make room internally even without a master read.
         expected = {1, 128 + signum} if stall else {128 + signum}
@@ -931,6 +943,7 @@ def main():
     for signum in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
         smoke_signal(binary, signum, active=True)
     smoke_signal(binary, signal.SIGQUIT)
+    print("Unix PTY: caught shutdown signals disable bracketed paste when display is writable")
 
 
 if __name__ == "__main__":
