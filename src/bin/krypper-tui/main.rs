@@ -86,7 +86,10 @@ fn run() -> io::Result<ExitCode> {
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "use krypper-tui --take-terminal [--view-events-fd FD | --follow-events-fd FD] in a standalone terminal you control, or krypper-tui --inspect-checkpoint FILE",
+            concat!(
+                "use krypper-tui --help for modes available on this platform; ",
+                "start the preview with krypper-tui --take-terminal in a standalone terminal you control",
+            ),
         )),
     }
 }

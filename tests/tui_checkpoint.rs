@@ -34,12 +34,22 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
     assert!(short.stderr.is_empty());
     assert_eq!(short.stdout, text.as_bytes());
 
-    let unapproved = invoke(&[]);
-    assert!(!unapproved.status.success());
-    assert!(unapproved.stdout.is_empty());
-    let combined = invoke(&["--help", "--take-terminal"]);
-    assert!(!combined.status.success());
-    assert!(combined.stdout.is_empty());
+    for args in [&[][..], &["--help", "--take-terminal"], &["--unknown"]] {
+        let refused = invoke(args);
+        assert!(!refused.status.success(), "{args:?}");
+        assert!(refused.stdout.is_empty(), "{args:?}");
+        let diagnostic = String::from_utf8(refused.stderr).unwrap();
+        assert!(diagnostic.contains("krypper-tui --help"));
+        assert!(diagnostic.contains("--take-terminal in a standalone terminal"));
+        for platform_option in [
+            "--view-events-fd",
+            "--follow-events-fd",
+            "--inspect-checkpoint",
+        ] {
+            assert!(!diagnostic.contains(platform_option), "{diagnostic}");
+        }
+        assert!(!diagnostic.contains('\x1b'));
+    }
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
 }
 
