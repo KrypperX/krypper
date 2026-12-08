@@ -188,6 +188,8 @@ impl EventCapture {
                     TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
                         Some("[File read]\n")
                     }
+                    TaskActivityKind::DirectoryCreated => Some("[Directory created]\n"),
+                    TaskActivityKind::DirectoryListed => Some("[Directory listed]\n"),
                     TaskActivityKind::FileCreated => Some("[File created]\n"),
                     TaskActivityKind::TextReplaced => Some("[Text replaced]\n"),
                     TaskActivityKind::ProcessFinished
@@ -497,6 +499,42 @@ mod tests {
             live.live_status(true).label(32),
             "Stream ended; outcome unknown"
         );
+    }
+
+    #[test]
+    fn live_directory_activity_is_redacted_and_does_not_imply_a_task_outcome() {
+        let task = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let activity = |kind| StreamEvent::TaskActivityRecorded {
+            task_id: task.to_string(),
+            turn_id: turn.to_string(),
+            activity_position: 1,
+            kind,
+            tool_call_id: Some("hidden-directory-tool-id".into()),
+        };
+        let bytes = encode(vec![
+            activity(TaskActivityKind::DirectoryCreated),
+            activity(TaskActivityKind::Continued),
+            activity(TaskActivityKind::DirectoryListed),
+        ]);
+        let mut reader = JsonlEventReader::new(
+            bytes.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        while let Some(event) = reader.next_event().unwrap() {
+            live.apply(event).unwrap();
+        }
+        assert_eq!(
+            live.display_text(),
+            Some("[Directory created]\n[Directory listed]\n")
+        );
+        assert_eq!(live.live_status(false).label(32), "Activity received");
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        assert_eq!(EventCapture::decode(&bytes).unwrap().display_text(), None);
     }
 
     #[test]
