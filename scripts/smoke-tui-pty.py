@@ -229,6 +229,46 @@ def smoke_compact(binary):
     print("Unix PTY 32x9: editing a multiline draft keeps the composer and pinned transcript in place")
 
 
+def smoke_short_preview_resize(binary):
+    master, slave = pty.openpty()
+    proc = None
+
+    def resize(height):
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, 32, 0, 0))
+        if proc is not None:
+            # This detached child has no foreground group for TIOCSWINSZ.
+            proc.send_signal(signal.SIGWINCH)
+
+    try:
+        original = termios.tcgetattr(slave)
+        resize(1)
+        proc = launch(binary, slave)
+        screen = StatusRow(32, rows=(1, 2), track_prompt_marker=True)
+        # The draft begins at column 3; check the actual terminal cursor too.
+        screen.wait_for(master, b">", row=1, cursor=(1, 3))
+        os.write(master, b"tin")
+        screen.wait_for(master, b"> tin", row=1, cursor=(1, 6))
+
+        resize(2)
+        screen.wait_for(master, b"> tin", row=2, cursor=(2, 6))
+        os.write(master, b"y")
+        screen.wait_for(master, b"> tiny", row=2, cursor=(2, 7))
+
+        resize(1)
+        screen.wait_for(master, b"> tiny", row=1, cursor=(1, 7))
+        os.write(master, b"\x1b")
+        wait_for(master, b"\x1b[?1049l")
+        if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+            raise RuntimeError("short preview did not restore the terminal")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave)
+        os.close(master)
+    print("Unix PTY: preview draft and caret survive one-to-two-row resize and back")
+
+
 def smoke_event_capture(binary):
     master, slave = pty.openpty()
     proc = None
@@ -315,7 +355,8 @@ class StatusRow:
 
     escape = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
 
-    def __init__(self, width, rows=(2, 3)):
+    def __init__(self, width, rows=(2, 3), *, track_prompt_marker=False):
+        self.track_prompt_marker = track_prompt_marker
         self.rows = {row: bytearray(b" " * width) for row in rows}
         self.row, self.column = 1, 1
         self.pending = b""
@@ -348,6 +389,15 @@ class StatusRow:
                         cells[:] = b" " * len(cells)
                 index = match.end()
                 continue
+            if self.track_prompt_marker and byte == 0xe2:
+                marker = b"\xe2\x80\xba"  # one terminal cell, shown here as ASCII ">"
+                tail = data[index:index + len(marker)]
+                if marker.startswith(tail) and len(tail) < len(marker):
+                    self.pending = tail
+                    return
+                if tail == marker:
+                    byte = ord(">")
+                    index += len(marker) - 1
             if byte == 13:
                 self.column = 1
             elif byte == 10:
@@ -936,6 +986,7 @@ def main():
     if args.measure_linux:
         measure_idle_live_view(binary)
     smoke_compact(binary)
+    smoke_short_preview_resize(binary)
     smoke_event_capture(binary)
     if args.cli_binary:
         check_fragmented_status_row()
