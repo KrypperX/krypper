@@ -956,13 +956,24 @@ def smoke_live_events(binary, cli):
             large = dict(reply, sequence=8, item_id="oversized-reply", text="a" * 4097)
             os.write(writer, (json.dumps(large) + "\n").encode())
             screen.wait_for(master, b"[More text omitted]", row=8)
+            os.write(master, b"\x1b[H")
+            screen.wait_for(master, b"Reply 01", row=3, cursor=(9, 32))
+            warning = dict(activity, sequence=9, activity_position=7, kind="action_failed",
+                           tool_call_id="SYNTHETIC_ONLY")
+            os.write(writer, (json.dumps(warning) + "\n").encode())
+            screen.wait_for(master, b"Activity: action failed", row=2, cursor=(9, 32))
+            if screen.rows[3].rstrip() != b"Reply 01" or screen.rows[8].rstrip() != b"Reply 06":
+                raise RuntimeError("warning status moved the pinned live timeline")
+            os.write(master, b"\x1b[F")
+            screen.wait_for(master, b"[Action failed]", row=8)
             outcome = dict(
-                version=1, sequence=9, type="task_outcome", outcome="succeeded",
+                version=1, sequence=10, type="task_outcome", outcome="succeeded",
                 task_id=activity["task_id"], turn_id=activity["turn_id"],
             )
             os.write(writer, (json.dumps(outcome) + "\n").encode())
-            screen.wait_for(master, b"Outcome: succeeded")
-            screen.wait_for(master, b"[More text omitted]", row=8)
+            screen.wait_for(master, b"Outcome: succeeded", row=2)
+            screen.wait_for(master, b"[More text omitted]", row=7)
+            print("Unix PTY: action warning remains visible while reading older rows")
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
