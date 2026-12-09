@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,20 @@ from zipfile import ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def checkout_revision():
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, capture_output=True,
+        check=True, timeout=10, text=True, encoding="ascii",
+    )
+    revision = result.stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise RuntimeError("expected a full source checkout revision")
+    expected = os.environ.get("GITHUB_SHA")
+    if expected is not None and expected != revision:
+        raise RuntimeError("source checkout revision does not match GITHUB_SHA")
+    return revision
 
 
 def version(binary, name, cwd):
@@ -102,12 +117,17 @@ def main():
         "notices/models-dev/metadata.json": ROOT / "snapshots/models-dev/metadata.json",
     }
 
+    revision = checkout_revision()
+    revision_bytes = (revision + "\n").encode("ascii")
+    expected_members = sorted([*inputs, "SOURCE_COMMIT"])
+
     with tempfile.TemporaryDirectory(prefix="krypper-bundle-") as temporary:
         work = Path(temporary)
         artifact = work / "krypper-cli-tui-smoke.zip"
         with ZipFile(artifact, "w") as bundle:
-            for name, source in sorted(inputs.items()):
-                bundle.writestr(ZipInfo(name), source.read_bytes())
+            for name in expected_members:
+                data = revision_bytes if name == "SOURCE_COMMIT" else inputs[name].read_bytes()
+                bundle.writestr(ZipInfo(name), data)
 
         subprocess.run(
             [sys.executable, str(ROOT / "scripts/release_checksums.py"),
@@ -121,11 +141,12 @@ def main():
         extracted = work / "extracted"
         # Extract only fixed member names from the ZIP we just built.
         with ZipFile(artifact) as bundle:
-            if bundle.namelist() != sorted(inputs):
+            if bundle.namelist() != expected_members:
                 raise RuntimeError("unexpected bundle members")
-            for name, source in inputs.items():
+            for name in expected_members:
                 content = bundle.read(name)
-                if content != source.read_bytes():
+                source = revision_bytes if name == "SOURCE_COMMIT" else inputs[name].read_bytes()
+                if content != source:
                     raise RuntimeError(f"bundle member differs from source: {name}")
                 output = extracted / name
                 output.parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +160,7 @@ def main():
         if version(tui, "krypper-tui", work) != cli_version:
             raise RuntimeError("extracted CLI and TUI package versions differ")
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
+        print(f"ZIP source checkout verified: {revision}")
         if args.check_workspace_unavailable:
             check_workspace_unavailable(cli, work)
         if args.native_pty:
