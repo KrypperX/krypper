@@ -94,6 +94,8 @@ pub(super) enum ComposerStatus {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     Starting,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    LocalCancellationPending,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     LocalWorking {
         bright: bool,
     },
@@ -363,6 +365,8 @@ pub(super) fn render_state(
     let (label, color, cancellable, pulse_color) = match status_state {
         #[cfg(any(test, target_os = "linux", target_os = "macos"))]
         ComposerStatus::Starting => ("starting", Color::Yellow, true, None),
+        #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+        ComposerStatus::LocalCancellationPending => ("cancelling", Color::Yellow, true, None),
         #[cfg(any(test, target_os = "linux", target_os = "macos"))]
         ComposerStatus::LocalWorking { bright } => (
             "running",
@@ -1132,6 +1136,7 @@ mod tests {
             for (state, expected) in [
                 (ComposerStatus::Task(None), ready),
                 (ComposerStatus::Starting, running),
+                (ComposerStatus::LocalCancellationPending, running),
                 (ComposerStatus::Task(Some(TaskState::Running)), running),
                 (ComposerStatus::Task(Some(TaskState::Cancelled)), ready),
             ] {
@@ -1154,6 +1159,15 @@ mod tests {
                     .map(|cell| cell.symbol())
                     .collect::<String>();
                 assert_eq!(line.trim(), expected);
+                if matches!(state, ComposerStatus::LocalCancellationPending) {
+                    let status_row = row - 2;
+                    let status = terminal.backend().buffer().content()
+                        [status_row * width..(status_row + 1) * width]
+                        .iter()
+                        .map(|cell| cell.symbol())
+                        .collect::<String>();
+                    assert_eq!(status.trim(), "cancelling");
+                }
             }
         }
     }
