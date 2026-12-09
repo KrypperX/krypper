@@ -305,6 +305,32 @@ mod terminal_tests;
 mod tests {
     use super::*;
     #[test]
+    fn local_read_history_reports_eviction_without_preview_wording() {
+        let mut history = PreviewHistory::default();
+        for index in 0..8 {
+            history.record(
+                &format!("local-{index}.txt"),
+                ReadActivity::FileRead.label(),
+                TaskState::Succeeded,
+            );
+        }
+        let display = conversation(
+            &history,
+            "current.txt",
+            ReadActivity::FileRead.label(),
+            None,
+        )
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+        assert_eq!(display[0], "[Earlier turns omitted]");
+        assert_eq!(display[1], "You: local-1.txt");
+        assert!(!display.iter().any(|line| line.contains("local-0.txt")));
+        assert!(display.iter().any(|line| line == "You: current.txt"));
+    }
+
+    #[test]
     fn working_pulse_only_requests_bounded_updates_while_running() {
         let mut pulse = WorkingPulse::default();
         let start = Instant::now();
