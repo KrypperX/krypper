@@ -139,8 +139,9 @@ fn submit(
     cancellation: &LocalReadCancellation,
 ) -> ReadResult {
     #[cfg(test)]
-    if std::env::var_os(terminal_tests::BLOCKED_CHILD).as_deref()
-        == Some(std::ffi::OsStr::new("cancel-before-bind"))
+    if path == terminal_tests::PENDING_PATH
+        && std::env::var_os(terminal_tests::BLOCKED_CHILD).as_deref()
+            == Some(std::ffi::OsStr::new("cancel-before-bind"))
     {
         while !cancellation.requested() {
             std::thread::park_timeout(std::time::Duration::from_millis(10));

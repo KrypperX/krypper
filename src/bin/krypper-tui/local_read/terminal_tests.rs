@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(super) const BLOCKED_CHILD: &str = "KRYPPER_TEST_LOCAL_READ_BLOCKED_CHILD";
+pub(super) const PENDING_PATH: &str = "pending.txt";
 
 #[test]
 fn shutdown_restores_pty_while_local_worker_is_pending() {
@@ -16,9 +17,9 @@ fn shutdown_restores_pty_while_local_worker_is_pending() {
 }
 
 #[test]
-fn ctrl_c_requests_real_local_task_cancellation_without_exiting() {
+fn ctrl_c_cancels_one_local_task_and_allows_the_next() {
     exercise_local_control(
-        "local_read::terminal_tests::ctrl_c_requests_real_local_task_cancellation_without_exiting",
+        "local_read::terminal_tests::ctrl_c_cancels_one_local_task_and_allows_the_next",
         true,
     );
 }
@@ -75,7 +76,10 @@ fn exercise_local_control(name: &str, cancel: bool) {
     };
     let before = mode();
     let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("pending.txt"), "not rendered").unwrap();
+    std::fs::write(temp.path().join(PENDING_PATH), "not rendered").unwrap();
+    if cancel {
+        std::fs::write(temp.path().join("next.txt"), "not rendered either").unwrap();
+    }
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--quiet", "--exact", name])
         .current_dir(temp.path())
@@ -95,13 +99,17 @@ fn exercise_local_control(name: &str, cancel: bool) {
         .unwrap();
     let result = (|| -> io::Result<()> {
         wait_for_bytes(&mut master, b"local")?;
-        master.write_all(b"pending.txt\r")?;
+        write!(master, "{PENDING_PATH}\r")?;
         if cancel {
             // The worker waits before the task starts. Ctrl+C queues one
             // request; the real host handles it when the TaskSession binds.
             wait_for_bytes(&mut master, b"running")?;
             master.write_all(b"\x03")?;
             wait_for_bytes(&mut master, b"cancelled")?;
+            // The fixture delays only the first path. The same PTY can
+            // submit a real new read, without the first task's cancel flag.
+            master.write_all(b"next.txt\r")?;
+            wait_for_markers(&mut master, &[b"[Cancelled]", b"[File", b"succeeded"])?;
             master.write_all(b"\x1b")?;
         } else {
             // The real task host read a file, but its sink has not returned.
@@ -166,6 +174,10 @@ fn exercise_local_control(name: &str, cancel: bool) {
 }
 
 fn wait_for_bytes(master: &mut File, marker: &[u8]) -> io::Result<()> {
+    wait_for_markers(master, &[marker])
+}
+
+fn wait_for_markers(master: &mut File, markers: &[&[u8]]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut collected = Vec::new();
     let mut buf = [0; 4096];
@@ -188,12 +200,19 @@ fn wait_for_bytes(master: &mut File, marker: &[u8]) -> io::Result<()> {
             break;
         }
         collected.extend_from_slice(&buf[..received]);
-        if collected.windows(marker.len()).any(|bytes| bytes == marker) {
+        if markers.iter().all(|marker| {
+            collected
+                .windows(marker.len())
+                .any(|bytes| bytes == *marker)
+        }) {
             return Ok(());
         }
     }
     Err(io::Error::other(format!(
         "timeout waiting for {:?}",
-        String::from_utf8_lossy(marker)
+        markers
+            .iter()
+            .map(|marker| String::from_utf8_lossy(marker))
+            .collect::<Vec<_>>()
     )))
 }
