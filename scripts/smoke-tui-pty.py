@@ -1555,6 +1555,9 @@ def smoke_local_read(binary):
         root = parent / "workspace"
         root.mkdir()
         (root / "ok.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+        suffix = "thai-clipboard.txt"
+        pasted_path = f"ก้ {suffix}"
+        (root / pasted_path).write_text("SYNTHETIC_ONLY", encoding="utf-8")
         outside = parent / "outside.txt"
         outside.write_text("SYNTHETIC_ONLY", encoding="utf-8")
         (root / "link.txt").symlink_to(outside)
@@ -1571,7 +1574,7 @@ def smoke_local_read(binary):
                 start_new_session=True,
                 env={**os.environ, "TERM": "xterm-256color"},
             )
-            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 21, 22, 23), track_prompt_marker=True)
+            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 21, 22, 23), track_prompt_marker=True)
             hints = b" Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End"
             screen.wait_for(master, b" Krypper local read", row=2)
             screen.wait_for(master, hints, row=23)
@@ -1597,6 +1600,16 @@ def smoke_local_read(binary):
             screen.wait_for(master, hints, row=23)
             os.write(master, b"missing.txt\r")
             screen.wait_for(master, b" failed", row=21)
+            # Paste edits the draft, not the task. At the end of a
+            # one-cell Thai grapheme, space, and ASCII suffix, the caret
+            # moves but the previous result remains until explicit Enter.
+            os.write(master, b"\x1b[200~" + pasted_path.encode("utf-8") + b"\x1b[201~")
+            screen.wait_for(master, b" failed", row=21, cursor=(22, 4 + 2 + len(suffix)))
+            if suffix.encode("ascii") not in screen.rows[22]:
+                raise RuntimeError("pasted local filename did not remain in the draft")
+            os.write(master, b"\r")
+            screen.wait_for(master, b" succeeded", row=21)
+            screen.wait_for(master, b" Krypper: [File read]", row=19)
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
@@ -1614,6 +1627,8 @@ def smoke_local_read(binary):
     print(
         "Unix PTY: local read keeps mode-specific key hints through invalid draft and success"
     )
+
+    print("Unix PTY: local read submits a pasted Thai filename only after Enter")
 
 
 def main():
