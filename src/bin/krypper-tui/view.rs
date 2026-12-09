@@ -305,7 +305,7 @@ impl PreviewHistory {
         if self.omitted {
             conversation
                 .lines
-                .push(Line::raw("[Earlier preview turns omitted]"));
+                .push(Line::raw("[Earlier turns omitted]"));
         }
         for turn in &self.turns {
             conversation.lines.extend(Text::from(turn.as_str()).lines);
@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(
             &lines[..4],
             [
-                "[Earlier preview turns omitted]",
+                "[Earlier turns omitted]",
                 "You: earlier 1",
                 "Krypper: first retained reply",
                 "[Cancelled]",
