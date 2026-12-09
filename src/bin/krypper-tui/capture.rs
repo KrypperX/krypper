@@ -220,6 +220,7 @@ impl EventCapture {
                     TaskActivityKind::TextReplaced => Some("[Text replaced]\n"),
                     TaskActivityKind::ProcessFinished
                     | TaskActivityKind::OfflineReadOnlyExecFinished => Some("[Process finished]\n"),
+                    TaskActivityKind::OfflineCargoTestFinished => Some("[Cargo test finished]\n"),
                     TaskActivityKind::TextSearched | TaskActivityKind::TreeTextSearched => {
                         Some("[Text search]\n")
                     }
@@ -247,6 +248,9 @@ impl EventCapture {
                 self.last_activity = Some(match kind {
                     TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
                         EventStatus::new("Activity: file read", "File read")
+                    }
+                    TaskActivityKind::OfflineCargoTestFinished if self.is_live => {
+                        EventStatus::new("Activity: Cargo test finished", "Test ended")
                     }
                     TaskActivityKind::ActionFailed if self.is_live => {
                         EventStatus::new("Activity: action failed", "Action error")
@@ -764,6 +768,48 @@ mod tests {
         assert_eq!(
             live.live_status(true).label(32),
             "Stream ended; outcome unknown"
+        );
+    }
+
+    #[test]
+    fn live_cargo_completion_is_neutral_and_does_not_expose_tool_metadata() {
+        let task = Uuid::new_v4();
+        let bytes = encode([
+            delta("Before"),
+            StreamEvent::TaskActivityRecorded {
+                task_id: task.to_string(),
+                turn_id: Uuid::new_v4().to_string(),
+                activity_position: 1,
+                kind: TaskActivityKind::OfflineCargoTestFinished,
+                tool_call_id: Some("synthetic-id-not-for-display".into()),
+            },
+            outcome(task),
+        ]);
+        let mut reader = JsonlEventReader::new(
+            bytes.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        for _ in 0..2 {
+            live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        }
+        assert_eq!(live.text(), "Before\n[Cargo test finished]\n");
+        assert_eq!(
+            live.live_status(false).label(32),
+            "Activity: Cargo test finished"
+        );
+        assert_eq!(live.live_status(false).label(12), "Test ended");
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert_eq!(live.live_status(false).label(32), "Outcome: succeeded");
+        let recorded = EventCapture::decode(&bytes).unwrap();
+        assert_eq!(recorded.text(), "Before");
+        assert_eq!(
+            recorded.recorded_status().label(32),
+            "Recorded outcome: succeeded"
         );
     }
 
