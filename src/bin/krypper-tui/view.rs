@@ -175,7 +175,8 @@ pub(super) fn render_events(
 
 fn event_key_hints(width: u16) -> &'static str {
     [
-        "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc: exit",
+        "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc/Ctrl+C: exit",
+        "Up/Down PgUp/Dn Home/End Esc/^C",
         "Up/Down PgUp/PgDn Home/End Esc",
         "Home/End | PgUp/PgDn | Esc",
         "PgUp/PgDn | Esc",
@@ -760,15 +761,17 @@ mod tests {
 
     #[test]
     fn event_key_hints_fit_whole_labels_as_width_shrinks() {
-        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc: exit";
-        let compact = "Up/Down PgUp/PgDn Home/End Esc";
+        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc/Ctrl+C: exit";
+        let compact = "Up/Down PgUp/Dn Home/End Esc/^C";
+        let no_interrupt = "Up/Down PgUp/PgDn Home/End Esc";
         let no_rows = "Home/End | PgUp/PgDn | Esc";
         let paging = "PgUp/PgDn | Esc";
         for (width, expected) in [
             (80, wide),
             (32, compact),
             (compact.len() as u16, compact),
-            (compact.len() as u16 - 1, no_rows),
+            (compact.len() as u16 - 1, no_interrupt),
+            (no_interrupt.len() as u16 - 1, no_rows),
             (no_rows.len() as u16 - 1, paging),
             (paging.len() as u16 - 1, "Esc"),
             (3, "Esc"),
@@ -855,13 +858,13 @@ mod tests {
             &[
                 "Outcome: failed",
                 "Reply text",
-                "Up/Down PgUp/PgDn Home/End Esc",
+                "Up/Down PgUp/Dn Home/End Esc/^C",
             ],
             &[
                 "Live events",
                 "Outcome: failed",
                 "Reply text",
-                "Up/Down PgUp/PgDn Home/End Esc",
+                "Up/Down PgUp/Dn Home/End Esc/^C",
             ],
         ];
         for (i, expected) in cases.iter().enumerate() {
