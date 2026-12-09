@@ -473,9 +473,11 @@ class StatusRow:
 
     escape = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
 
-    def __init__(self, width, rows=(2, 3), *, track_prompt_marker=False):
+    def __init__(self, width, rows=(2, 3), *, track_prompt_marker=False, track_foreground=False):
         self.track_prompt_marker = track_prompt_marker
         self.rows = {row: bytearray(b" " * width) for row in rows}
+        self.foreground_rows = {row: [None] * width for row in self.rows} if track_foreground else {}
+        self.foreground = None
         self.row, self.column = 1, 1
         self.pending = b""
         self.recent = b""
@@ -505,6 +507,15 @@ class StatusRow:
                 elif (final == b"J" and params == b"2") or (final == b"h" and params == b"?1049"):
                     for cells in self.rows.values():
                         cells[:] = b" " * len(cells)
+                    for colors in self.foreground_rows.values():
+                        colors[:] = [None] * len(colors)
+                elif final == b"m" and self.foreground_rows:
+                    # Only the SGR commands emitted for this fixture's
+                    # Ratatui/Crossterm indexed colors and resets.
+                    if params in (b"", b"0", b"39", b"39;49"):
+                        self.foreground = None
+                    elif params.startswith(b"38;5;"):
+                        self.foreground = int(params.split(b";", 3)[2])
                 index = match.end()
                 continue
             if self.track_prompt_marker and byte == 0xe2:
@@ -524,23 +535,94 @@ class StatusRow:
                 cells = self.rows.get(self.row)
                 if cells is not None and 1 <= self.column <= len(cells):
                     cells[self.column - 1] = byte
+                    if self.row in self.foreground_rows:
+                        self.foreground_rows[self.row][self.column - 1] = self.foreground
                 self.column += 1
             index += 1
 
-    def wait_for(self, fd, expected, timeout=8, row=2, cursor=None):
+    def wait_for(self, fd, expected, timeout=8, row=2, cursor=None, first_cell_colors=None):
         deadline = time.monotonic() + timeout
         cells = self.rows[row]
         while cells.rstrip() != expected or (
             cursor is not None and (self.row, self.column) != cursor
+        ) or (
+            first_cell_colors is not None
+            and self.foreground_rows[row][:len(first_cell_colors)] != first_cell_colors
         ):
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([fd], [], [], left)[0]:
-                raise RuntimeError(f"wanted row {row}: {expected!r}, saw {cells!r}")
+                colors = ""
+                if first_cell_colors is not None:
+                    actual = self.foreground_rows[row][:len(first_cell_colors)]
+                    colors = f"; expected foreground {first_cell_colors}, saw {actual}"
+                raise RuntimeError(f"wanted row {row}: {expected!r}, saw {cells!r}{colors}")
             data = os.read(fd, 4096)
             if not data:
                 raise RuntimeError("terminal closed before expected status")
             self.feed(data)
 
+
+
+def smoke_diff_reply_styles(binary):
+    """Check actual PTY foreground and literal diff markers in both viewers."""
+    task = "00000000-0000-4000-8000-000000000001"
+
+    def record(sequence, kind, **event):
+        return (json.dumps(dict(version=1, sequence=sequence, type=kind, **event)) + "\n").encode()
+
+    def reply(sequence, text):
+        return record(sequence, "text_delta", item_id="diff-example", text=text)
+
+    body = reply(1, "~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~")
+    outcome = record(2, "task_outcome", task_id=task, turn_id=task, outcome="failed")
+    env = {**os.environ, "TERM": "xterm-256color"}
+    env.pop("NO_COLOR", None)
+
+    for mode in ("recorded", "live"):
+        master, slave = pty.openpty()
+        proc = None
+        try:
+            original = termios.tcgetattr(slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "capture.jsonl"
+                path.write_bytes(body + outcome)
+                with path.open("rb") as capture:
+                    read_fd, writer = os.pipe()
+                    try:
+                        os.set_blocking(read_fd, False)
+                        fd = capture.fileno() if mode == "recorded" else read_fd
+                        flag = "--view-events-fd" if mode == "recorded" else "--follow-events-fd"
+                        proc = subprocess.Popen(
+                            [str(binary), "--take-terminal", flag, str(fd)],
+                            stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
+                            start_new_session=True, env=env,
+                        )
+                        screen = StatusRow(32, rows=(2, 5, 6), track_foreground=True)
+                        if mode == "live":
+                            screen.wait_for(master, b"Waiting for task activity")
+                            os.write(writer, body)
+                            screen.wait_for(master, b"-old", row=5, first_cell_colors=[None] * 4)
+                            screen.wait_for(master, b"+new", row=6, first_cell_colors=[None] * 4)
+                            os.write(writer, outcome)
+                        status = b"Recorded outcome: failed" if mode == "recorded" else b"Outcome: failed"
+                        screen.wait_for(master, status, first_cell_colors=[None] * len(status))
+                        screen.wait_for(master, b"-old", row=5, first_cell_colors=[1] * 4)
+                        screen.wait_for(master, b"+new", row=6, first_cell_colors=[2] * 4)
+                        os.write(master, b"\x1b")
+                        wait_for(master, b"\x1b[?1049l")
+                        if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                            raise RuntimeError(f"{mode} diff viewer did not restore the terminal")
+                    finally:
+                        os.close(read_fd)
+                        os.close(writer)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            os.close(slave)
+            os.close(master)
+    print("Unix PTY: recorded and settled live diff lines retain markers and distinct foreground")
 
 
 def check_fragmented_status_row():
@@ -1292,6 +1374,7 @@ def main():
     smoke_compact(binary)
     smoke_short_preview_resize(binary)
     smoke_event_capture(binary)
+    smoke_diff_reply_styles(binary)
     if args.cli_binary:
         check_fragmented_status_row()
         smoke_live_events(binary, args.cli_binary.resolve(strict=True))
