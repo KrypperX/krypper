@@ -1071,12 +1071,13 @@ def smoke_live_events(binary, cli):
                         producer.stdin.flush()
                         # The CLI publishes activity history when this turn
                         # closes, not after each individual workspace action.
-                        screen.wait_for(master, b"[File created]", row=4)
-                        screen.wait_for(master, b"[Text replaced]", row=5)
-                        screen.wait_for(master, b"[Text search]", row=6)
+                        screen.wait_for(master, b"[Turn changed]", row=4)
+                        screen.wait_for(master, b"[File created]", row=5)
+                        screen.wait_for(master, b"[Text replaced]", row=6)
                         screen.wait_for(master, b"[Text search]", row=7)
-                        screen.wait_for(master, b"[Directory created]", row=8)
-                        screen.wait_for(master, b"[Directory listed]", row=9)
+                        screen.wait_for(master, b"[Text search]", row=8)
+                        screen.wait_for(master, b"[Directory created]", row=9)
+                        screen.wait_for(master, b"[Directory listed]", row=10)
                         screen.wait_for(master, b"[File read]", row=3)
                     producer.stdin.write(b"complete finished\n")
                     producer.stdin.close()
@@ -1231,7 +1232,7 @@ def smoke_live_events(binary, cli):
                 os.set_blocking(fd, False)
                 os.set_blocking(writer, False)
                 capture = viewer(fd)
-                screen = StatusRow(32, rows=(2, 3, 4, 5))
+                screen = StatusRow(32, rows=(2, 3, 4, 5, 6))
                 screen.wait_for(master, b"Waiting for task activity")
                 producer = subprocess.Popen(
                     [*common, "--resume", str(checkpoint)],
@@ -1261,8 +1262,9 @@ def smoke_live_events(binary, cli):
                 # the new read and create. The unchanged prior file proves
                 # that showing the history is not replaying the effects.
                 screen.wait_for(master, b"[File created]", row=3)
-                screen.wait_for(master, b"[File read]", row=4)
-                screen.wait_for(master, b"[File created]", row=5)
+                screen.wait_for(master, b"[Turn changed]", row=4)
+                screen.wait_for(master, b"[File read]", row=5)
+                screen.wait_for(master, b"[File created]", row=6)
                 screen.wait_for(master, b"Outcome: succeeded")
                 os.write(master, b"\x1b")
                 wait_for(master, b"\x1b[?1049l")
@@ -1272,7 +1274,7 @@ def smoke_live_events(binary, cli):
                         or previous.read_text(encoding="utf-8") != "edited between invocations"
                         or created.read_text(encoding="utf-8") != "resumed"):
                     raise RuntimeError("explicit resume replayed a prior action or mutated the checkpoint")
-                print("Unix PTY: explicit CLI resume streams the same task's new turn without replay")
+                print("Unix PTY: explicit CLI resume separates the new activity turn without replay")
             finally:
                 reap(capture)
                 reap(producer)

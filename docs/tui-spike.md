@@ -157,6 +157,10 @@ before terminal takeover. Windows retains the existing interactive preview.
 
 ## Read-only live event pipe
 
+The live timeline shows `[Turn changed]` when visible activity switches
+between two valid turn IDs, without displaying the IDs or inferring an
+invocation outcome. Recorded view behavior is unchanged.
+
 On Linux or macOS, a local host may pass the existing CLI JSONL invocation
 over an inherited pipe to `krypper-tui --take-terminal --follow-events-fd FD`.
 The host must retain control of the producer and its input, set its pipe's
