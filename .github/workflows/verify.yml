@@ -70,9 +70,9 @@ jobs:
       - name: Build CLI and TUI for native Unix tests
         if: runner.os != 'Windows'
         run: cargo build --features tui --bin krypper --bin krypper-tui --locked
-      - name: Exercise the opt-in TUI in a native Linux pseudo-terminal
+      - name: Smoke-test an extracted CLI/TUI tarball and native PTY on Linux
         if: runner.os == 'Linux'
-        run: python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
+        run: bash scripts/smoke-linux-binary-bundle.sh target/debug
       - name: Exercise the opt-in TUI in a native Windows pseudoconsole
         if: runner.os == 'Windows'
         timeout-minutes: 3
