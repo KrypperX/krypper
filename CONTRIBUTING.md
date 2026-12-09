@@ -145,6 +145,53 @@ local install only, not a release package or live provider compatibility.
 To exercise a prebuilt package without Cargo on the runtime PATH, follow the
 [local Linux binary bundle smoke test](docs/local-cli-binary-smoke.md).
 
+### Install and remove the opt-in TUI alongside the CLI on Linux
+
+Use the same checked source archive, but install both binaries into a new
+temporary root. This is a local source-install check, not a published package.
+It does not install the separate sandbox runner. If dependencies are already
+cached, add `--offline` to the install command.
+
+```sh
+(
+  set -eu
+  archive="$stage/$archive_name"
+  pilot="$(mktemp -d)"
+  printf 'CLI/TUI install check: %s\n' "$pilot"
+  mkdir "$pilot/home" "$pilot/workspace"
+  tar -xzf "$archive" -C "$pilot"
+  cd "$pilot/krypper-$commit"
+  cargo install --path . --root "$pilot/install" --locked --debug \
+    --features tui --bin krypper --bin krypper-tui
+  cd "$pilot/workspace"
+  run_installed() {
+    program="$1"
+    shift
+    env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/$program" "$@"
+  }
+
+  cli_output="$(run_installed krypper --version)"
+  package_version="${cli_output#krypper }"
+  test "$cli_output" != "$package_version"
+  test -n "$package_version"
+  test "$(run_installed krypper-tui --version)" = "krypper-tui $package_version"
+  run_installed krypper-tui --help > "$pilot/tui-help.log"
+  grep -F 'krypper-tui --take-terminal' "$pilot/tui-help.log"
+  printf '%s\n' 'complete smoke check' |
+    run_installed krypper task --no-config --goal "Check the local install" --max-actions 1 > "$pilot/complete.log"
+  grep -Fx 'Task outcome: succeeded' "$pilot/complete.log"
+
+  cargo uninstall --root "$pilot/install" krypper
+  test ! -e "$pilot/install/bin/krypper"
+  test ! -e "$pilot/install/bin/krypper-tui"
+)
+```
+
+This checks version identity, help without terminal takeover, a no-model
+CLI invocation, and removal of both binaries from the temporary root. The
+normal Cargo install directory, PATH, and user configuration are not changed
+by the installed binaries. The temporary directory is left for inspection.
+
 ## CI queue and recovery
 
 Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
