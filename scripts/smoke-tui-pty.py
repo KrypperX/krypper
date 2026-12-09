@@ -1,4 +1,4 @@
-"""Exercise the offline TUI on a Unix PTY. Does not test Windows ConPTY."""
+"""Exercise the scripted TUI preview on a Unix PTY. Does not test Windows ConPTY."""
 import argparse
 import errno
 import fcntl
@@ -137,7 +137,7 @@ def smoke(binary, measure):
             raise RuntimeError("wide preview did not leave its top and left margin")
         print("Unix PTY 80x24: wide preview starts inside the top and left edge")
         if measure:
-            report_linux_measurement("Offline fixture", binary, proc.pid, start)
+            report_linux_measurement("Scripted preview", binary, proc.pid, start)
         os.write(master, b"draft\x1b[D\x1b[DZ")
         # Inserting before "ft" changes these three visible cells. A tail-only
         # edit would paint only "Z" and never produce this contiguous update.
@@ -152,7 +152,7 @@ def smoke(binary, measure):
         wait_for(master, b"?secondline")
         os.write(master, b"\r")
         # The backend can move the cursor across spaces instead of writing them.
-        wait_for(master, b"example")
+        wait_for(master, b"scripted")
         os.write(master, b"\x03")
         wait_for(master, b"cancelled")
         os.write(master, b"another fixture\r")
@@ -1130,7 +1130,7 @@ def smoke_signal(binary, signum, active=False, stall=False):
             raise RuntimeError("preview did not enable bracketed paste before shutdown")
         if active:
             os.write(master, b"stream until shutdown\r")
-            wait_for(master, b"example")
+            wait_for(master, b"scripted")
         if stall:
             stall_output(slave)
         proc.send_signal(signum)

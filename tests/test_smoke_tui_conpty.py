@@ -38,7 +38,7 @@ class ConptySmokeHarness(TestCase):
                 call.write(b"check windows\x0fsecondline"),
                 call.output.expect(b"lines)"),
                 call.write(b"\r"),
-                call.output.expect(b"example"),
+                call.output.expect(b"scripted"),
                 call.write(b"\x03"),
                 call.output.expect(b"cancelled"),
                 call.resize(100, 30),

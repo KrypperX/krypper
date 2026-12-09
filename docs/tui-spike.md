@@ -224,7 +224,7 @@ not an argument to resume. To continue a saved, resumable task explicitly,
 follow the [CLI checkpoint and resume guide](CLI_REFERENCE.md#pause-and-resume-a-task)
 using `krypper task --resume <checkpoint-file> --max-actions N`. The CLI starts
 a new turn without replaying earlier workspace actions. This checkpoint mode
-is unavailable on Windows; the interactive offline fixture is separate.
+is unavailable on Windows; the interactive scripted preview is separate.
 
 ## Return to the CLI without the TUI
 
@@ -330,14 +330,14 @@ cargo build --release --locked --features tui --bin krypper-tui
 python3 scripts/smoke-tui-pty.py target/release/krypper-tui --measure-linux
 ```
 
-The opt-in run reports the offline fixture and the live viewer separately
+The opt-in run reports the scripted preview and the live viewer separately
 at 80×24. In the live sample the pipe stays open without sending events, and
 no CLI producer or model is started. First draw is the time from process
 launch until the first expected screen text. The two-second CPU/RSS sample
 uses Linux `/proc`; reported ticks are coarse observations, not proof that
 no CPU work occurred. Normal CI smoke does not run the measurement.
 
-On Debian x86_64 with Rust 1.89, a local run of the offline fixture drew
+On Debian x86_64 with Rust 1.89, a local run of the scripted preview drew
 its first frame in 2.1 ms, used about 1.8 MiB of resident memory while idle,
 and consumed no measurable CPU ticks in a two-second idle sample. The
 unstripped release binary was 1,074,440 bytes.

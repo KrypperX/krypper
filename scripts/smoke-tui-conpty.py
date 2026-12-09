@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the offline TUI using Windows' native pseudoconsole APIs."""
+"""Exercise the scripted TUI preview using Windows' native pseudoconsole APIs."""
 
 import argparse
 import ctypes as C
@@ -187,7 +187,7 @@ def exercise(c):
     c.write(b"check windows\x0fsecondline")
     c.output.expect(b"lines)")
     c.write(b"\r")
-    c.output.expect(b"example")
+    c.output.expect(b"scripted")
     c.write(b"\x03")
     c.output.expect(b"cancelled")
     c.resize(100, 30)
