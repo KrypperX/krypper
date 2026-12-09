@@ -15,7 +15,7 @@ use std::rc::Rc;
 use uuid::Uuid;
 
 const CHUNKS: &[&str] = &[
-    "This offline example ",
+    "This scripted sample ",
     "is streaming ",
     "through Krypper's ",
     "typed event sink. ",

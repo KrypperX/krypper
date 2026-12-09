@@ -502,9 +502,9 @@ mod tests {
     #[test]
     fn compact_conversation_keeps_the_response_visible_after_a_long_prompt() {
         let prompt = "wide ".repeat(120);
-        let screen = screen(64, 12, "", &prompt, "This offline example");
+        let screen = screen(64, 12, "", &prompt, "This scripted sample");
         assert!(!screen.contains("You: wide"));
-        assert!(screen.contains("Krypper: This offline example"));
+        assert!(screen.contains("Krypper: This scripted sample"));
     }
 
     #[test]
@@ -513,11 +513,11 @@ mod tests {
         let second = "b".repeat(32);
         let third = "c".repeat(32);
         let prompt = format!("{first} {second} {third}");
-        let rendered = screen(64, 16, "", &prompt, "This offline example");
+        let rendered = screen(64, 16, "", &prompt, "This scripted sample");
         assert!(rendered.contains(&first));
         assert!(rendered.contains(&second));
         assert!(rendered.contains(&third));
-        assert!(rendered.contains("Krypper: This offline example"));
+        assert!(rendered.contains("Krypper: This scripted sample"));
     }
 
     #[test]
@@ -568,11 +568,11 @@ mod tests {
             16,
             "",
             "first line\nsecond line",
-            "This offline example",
+            "This scripted sample",
         );
         assert!(rendered.contains("You: first line"));
         assert!(rendered.contains("second line"));
-        assert!(rendered.contains("Krypper: This offline example"));
+        assert!(rendered.contains("Krypper: This scripted sample"));
     }
 
     #[test]
@@ -1137,7 +1137,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect::<String>();
         assert!(screen.contains("cancelled"));
-        assert!(screen.contains("This offline example"));
+        assert!(screen.contains("This scripted sample"));
         assert!(screen.contains("›"));
         assert!(!screen.contains("No model or tool was called."));
     }
