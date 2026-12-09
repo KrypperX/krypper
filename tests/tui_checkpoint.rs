@@ -188,18 +188,8 @@ mod supported {
         );
         assert!(!path.join("second.txt").exists());
 
-        let fallback = std::env::var_os("KRYPPER_TEST_HEADLESS_CLI")
-            .filter(|path| !path.is_empty())
-            .map(std::path::PathBuf::from);
         let cli = Path::new(env!("CARGO_BIN_EXE_krypper"));
-        if let Some(headless) = &fallback {
-            assert!(headless.is_absolute(), "test binary path must be absolute");
-            assert!(headless.is_file(), "headless test binary is missing");
-            assert_ne!(
-                headless.canonicalize().unwrap(),
-                cli.canonicalize().unwrap()
-            );
-        }
+        let fallback = renderer_free_cli(cli);
         let resumed = task_cli_with(
             fallback.as_deref().unwrap_or(cli),
             path,
@@ -224,6 +214,76 @@ mod supported {
         if fallback.is_some() {
             println!("Renderer-free CLI resumed the inspected checkpoint without replay");
         }
+    }
+
+    #[test]
+    fn frontend_switch_preserves_a_saved_permission_preference() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        fs::create_dir(&config).unwrap();
+        let run = |binary: &Path, args: &[&str]| {
+            Command::new(binary)
+                .env_clear()
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", &config)
+                .current_dir(workspace.path())
+                .args(args)
+                .output()
+                .unwrap()
+        };
+
+        let cli = Path::new(env!("CARGO_BIN_EXE_krypper"));
+        let fallback = renderer_free_cli(cli);
+        let saved = run(cli, &["setup", "--permission-mode", "risk-based"]);
+        assert!(saved.status.success(), "{:?}", saved.stderr);
+        let preference = config.join("krypper/permission-mode");
+        let preference_bytes = fs::read(&preference).unwrap();
+
+        let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
+        let task_id = session.create_task("Check saved frontend settings").id();
+        let checkpoint = session.export_checkpoint().unwrap();
+        let checkpoint_path = workspace.path().join("saved.json");
+        fs::write(&checkpoint_path, &checkpoint).unwrap();
+        let inspected = run(
+            Path::new(env!("CARGO_BIN_EXE_krypper-tui")),
+            &["--inspect-checkpoint", "saved.json"],
+        );
+        assert!(inspected.status.success(), "{:?}", inspected.stderr);
+        assert!(String::from_utf8(inspected.stdout)
+            .unwrap()
+            .contains(&format!("Task ID: {task_id}\n")));
+        assert_eq!(fs::read(&preference).unwrap(), preference_bytes);
+        assert_eq!(fs::read(&checkpoint_path).unwrap(), checkpoint);
+
+        let status = run(
+            fallback.as_deref().unwrap_or(cli),
+            &["setup", "--status", "--json"],
+        );
+        assert!(status.status.success(), "{:?}", status.stderr);
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(status["permission_mode"], "risk-based");
+        assert_eq!(fs::read(&preference).unwrap(), preference_bytes);
+        if fallback.is_some() {
+            println!(
+                "Renderer-free CLI read the unchanged permission preference after TUI inspection"
+            );
+        }
+    }
+
+    fn renderer_free_cli(cli: &Path) -> Option<std::path::PathBuf> {
+        let fallback = std::env::var_os("KRYPPER_TEST_HEADLESS_CLI")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+        if let Some(headless) = &fallback {
+            assert!(headless.is_absolute(), "test binary path must be absolute");
+            assert!(headless.is_file(), "headless test binary is missing");
+            assert_ne!(
+                headless.canonicalize().unwrap(),
+                cli.canonicalize().unwrap()
+            );
+        }
+        fallback
     }
 
     fn task_cli(workspace: &Path, args: &[&str], input: &[u8]) -> Output {
