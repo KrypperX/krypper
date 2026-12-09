@@ -382,6 +382,7 @@ pub(super) fn render_events<'a>(
     outcome: EventStatus,
     text: impl Into<Text<'a>>,
     reply: &mut ReplyViewport,
+    folded_diffs: bool,
 ) {
     let area = content_area(frame.area());
     // Reserve the authoritative status first and a transcript row next.
@@ -406,7 +407,7 @@ pub(super) fn render_events<'a>(
     } else {
         reply.measure(0, 0);
     }
-    frame.render_widget(Line::raw(event_key_hints(keys.width)), keys);
+    frame.render_widget(Line::raw(event_key_hints(keys.width, folded_diffs)), keys);
     // Keep a visible, valid cursor; no alternate hidden-cursor cleanup state.
     frame.set_cursor_position((
         area.right().saturating_sub(1),
@@ -414,19 +415,33 @@ pub(super) fn render_events<'a>(
     ));
 }
 
-fn event_key_hints(width: u16) -> &'static str {
-    [
-        "Up/Down: row | PgUp/PgDn: page | Home/End: jump | d: diff | Esc/Ctrl+C: exit",
-        "Up/Down PgUp/Dn d:diff Esc/^C",
-        "PgUp/Dn Home/End d:diff Esc",
-        "PgUp/Dn d:diff Esc/^C",
-        "d:diff Esc/^C",
-        "Esc",
-        "",
-    ]
-    .into_iter()
-    .find(|hint| hint.len() <= usize::from(width))
-    .unwrap_or_default()
+fn event_key_hints(width: u16, folded_diffs: bool) -> &'static str {
+    macro_rules! choices {
+        ($action:literal) => {
+            [
+                concat!(
+                    "Up/Down: row | PgUp/PgDn: page | Home/End: jump | d: ",
+                    $action,
+                    " | Esc/Ctrl+C: exit"
+                ),
+                concat!("Up/Down PgUp/Dn d:", $action, " Esc/^C"),
+                concat!("PgUp/Dn Home/End d:", $action, " Esc"),
+                concat!("PgUp/Dn d:", $action, " Esc/^C"),
+                concat!("d:", $action, " Esc/^C"),
+                "Esc",
+                "",
+            ]
+        };
+    }
+    let hints = if folded_diffs {
+        choices!("show")
+    } else {
+        choices!("hide")
+    };
+    hints
+        .into_iter()
+        .find(|hint| hint.len() <= usize::from(width))
+        .unwrap_or_default()
 }
 
 // The current turn is separate. Retain at most seven preceding preview
@@ -888,6 +903,7 @@ mod tests {
                     EventStatus::new("Recorded outcome: failed", "Failed"),
                     recorded_reply_text("~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~", &[], false),
                     &mut ReplyViewport::start_at_top(),
+                    false,
                 );
             })
             .unwrap();
@@ -1124,6 +1140,7 @@ mod tests {
                     EventStatus::new("Recorded outcome: succeeded", "Succeeded"),
                     recorded_reply_text("intro\n```text\nexample\n```\nafter", &[], false),
                     &mut ReplyViewport::start_at_top(),
+                    false,
                 );
             })
             .unwrap();
@@ -1154,6 +1171,7 @@ mod tests {
                         label,
                         transcript.as_str(),
                         &mut ReplyViewport::start_at_top(),
+                        false,
                     )
                 })
                 .unwrap();
@@ -1377,6 +1395,7 @@ mod tests {
                         EventStatus::new("Activity", "Activity"),
                         message.as_str(),
                         &mut ReplyViewport::start_at_top(),
+                        false,
                     )
                 })
                 .unwrap();
@@ -1433,6 +1452,7 @@ mod tests {
                         EventStatus::new("Activity", "Activity"),
                         text,
                         viewport,
+                        false,
                     )
                 })
                 .unwrap();
@@ -1471,11 +1491,11 @@ mod tests {
 
     #[test]
     fn event_key_hints_fit_whole_labels_as_width_shrinks() {
-        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | d: diff | Esc/Ctrl+C: exit";
-        let compact = "Up/Down PgUp/Dn d:diff Esc/^C";
-        let no_interrupt = "PgUp/Dn Home/End d:diff Esc";
-        let no_rows = "PgUp/Dn d:diff Esc/^C";
-        let paging = "d:diff Esc/^C";
+        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | d: hide | Esc/Ctrl+C: exit";
+        let compact = "Up/Down PgUp/Dn d:hide Esc/^C";
+        let no_interrupt = "PgUp/Dn Home/End d:hide Esc";
+        let no_rows = "PgUp/Dn d:hide Esc/^C";
+        let paging = "d:hide Esc/^C";
         for (width, expected) in [
             (80, wide),
             (32, compact),
@@ -1496,6 +1516,7 @@ mod tests {
                         EventStatus::new("Outcome: failed", "Failed"),
                         "Reply text",
                         &mut ReplyViewport::default(),
+                        false,
                     );
                 })
                 .unwrap();
@@ -1504,6 +1525,19 @@ mod tests {
                 .collect();
             assert_eq!(row.trim_end(), expected, "width {width}");
         }
+    }
+
+    #[test]
+    fn event_diff_hint_advertises_the_next_action_at_each_supported_width() {
+        for width in 0..=100 {
+            let expanded = event_key_hints(width, false);
+            let folded = event_key_hints(width, true);
+            assert_eq!(folded, expanded.replace("hide", "show"), "width {width}");
+            assert!(folded.len() <= usize::from(width), "width {width}");
+        }
+        assert_eq!(event_key_hints(32, false), "Up/Down PgUp/Dn d:hide Esc/^C");
+        assert_eq!(event_key_hints(32, true), "Up/Down PgUp/Dn d:show Esc/^C");
+        assert_eq!(event_key_hints(3, true), "Esc");
     }
 
     #[test]
@@ -1545,7 +1579,14 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
             terminal
                 .draw(|frame| {
-                    render_events(frame, "Events", status, "", &mut ReplyViewport::default());
+                    render_events(
+                        frame,
+                        "Events",
+                        status,
+                        "",
+                        &mut ReplyViewport::default(),
+                        false,
+                    );
                 })
                 .unwrap();
             let row: String = (0..12)
@@ -1568,13 +1609,13 @@ mod tests {
             &[
                 "Outcome: failed",
                 "Reply text",
-                "Up/Down PgUp/Dn d:diff Esc/^C",
+                "Up/Down PgUp/Dn d:hide Esc/^C",
             ],
             &[
                 "Live events",
                 "Outcome: failed",
                 "Reply text",
-                "Up/Down PgUp/Dn d:diff Esc/^C",
+                "Up/Down PgUp/Dn d:hide Esc/^C",
             ],
         ];
         for (i, expected) in cases.iter().enumerate() {
@@ -1588,6 +1629,7 @@ mod tests {
                         EventStatus::new("Outcome: failed", "Failed"),
                         "Reply text",
                         &mut ReplyViewport::default(),
+                        false,
                     );
                 })
                 .unwrap();
