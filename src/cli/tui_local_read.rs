@@ -149,3 +149,29 @@ pub fn run_tui_local_read_cancellable(
         cancellation.bind(flag)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_after_binding_updates_the_active_task_flag() {
+        let control = LocalReadCancellation::default();
+        let request_handle = control.clone();
+        let active = Arc::new(AtomicBool::new(false));
+        control.bind(Arc::clone(&active)).unwrap();
+        assert!(!control.requested());
+        assert!(!active.load(Ordering::SeqCst));
+
+        request_handle.request();
+
+        assert!(control.requested());
+        assert!(active.load(Ordering::SeqCst));
+
+        let subsequent = LocalReadCancellation::default();
+        let subsequent_flag = Arc::new(AtomicBool::new(false));
+        subsequent.bind(Arc::clone(&subsequent_flag)).unwrap();
+        assert!(!subsequent.requested());
+        assert!(!subsequent_flag.load(Ordering::SeqCst));
+    }
+}
