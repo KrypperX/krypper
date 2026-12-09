@@ -115,14 +115,18 @@ where
         TaskHost {
             use_config,
             pinned_session: None,
+            bind_cancellation: None,
         },
         load_configured_selection,
     )
 }
 
-struct TaskHost {
+type BindCancellation<'a> = dyn Fn(Arc<AtomicBool>) -> io::Result<()> + 'a;
+
+struct TaskHost<'a> {
     use_config: bool,
     pinned_session: Option<TaskSession>,
+    bind_cancellation: Option<&'a BindCancellation<'a>>,
 }
 
 #[cfg(feature = "tui")]
@@ -131,6 +135,7 @@ pub(super) fn run_pinned_local_task(
     input: &mut dyn Read,
     output: &mut dyn Write,
     session: TaskSession,
+    bind_cancellation: &BindCancellation<'_>,
 ) -> io::Result<i32> {
     run_task_impl(
         arguments,
@@ -141,6 +146,7 @@ pub(super) fn run_pinned_local_task(
         TaskHost {
             use_config: false,
             pinned_session: Some(session),
+            bind_cancellation: Some(bind_cancellation),
         },
         |_| Ok(None),
     )
@@ -152,7 +158,7 @@ fn run_task_impl<F>(
     output: &mut dyn Write,
     error: &mut dyn Write,
     model_endpoint: SocketAddr,
-    host: TaskHost,
+    host: TaskHost<'_>,
     load_configured_selection: F,
 ) -> io::Result<i32>
 where
@@ -347,6 +353,9 @@ where
         .set_task_permission_mode(task_id, permission_mode, full_access_confirmed)
         .map_err(io::Error::other)?;
     let task_cancellation = session.task_cancellation_flag(task_id);
+    if let (Some(bind), Some(flag)) = (host.bind_cancellation, task_cancellation.as_ref()) {
+        bind(Arc::clone(flag))?;
+    }
     let _task_cancellation_signal = if full_access_confirmed
         || offline_process_configuration.is_some()
         || bounded_fallback_enabled

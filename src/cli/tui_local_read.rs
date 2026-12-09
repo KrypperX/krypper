@@ -4,7 +4,8 @@ use crate::task_lifecycle::TaskSession;
 use crate::tools::{capture_workspace_root_at, WorkspaceRoot};
 use std::io::{self, Write};
 use std::path::{Component, Path};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// A workspace captured before terminal takeover. Reads cannot silently bind
 /// to a replacement directory or to a changed symlink target.
@@ -47,6 +48,57 @@ impl LocalReadWorkspace {
     }
 }
 
+/// A cancellation request scoped to exactly one local read invocation.
+///
+/// A request does not mean the task finished, and cannot interrupt an OS read
+/// already blocked in the filesystem. Observe the host's terminal event.
+#[derive(Clone, Default)]
+pub struct LocalReadCancellation(Arc<Mutex<CancellationRequest>>);
+
+#[derive(Default)]
+struct CancellationRequest {
+    requested: bool,
+    task_flag: Option<Arc<AtomicBool>>,
+}
+
+impl LocalReadCancellation {
+    pub fn request(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.requested = true;
+        if let Some(flag) = &state.task_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn requested(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .requested
+    }
+
+    fn bind(&self, flag: Arc<AtomicBool>) -> io::Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.task_flag.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "local read control has already been bound",
+            ));
+        }
+        if state.requested {
+            flag.store(true, Ordering::SeqCst);
+        }
+        state.task_flag = Some(flag);
+        Ok(())
+    }
+}
+
 /// Run one caller-directed workspace read through the regular task host.
 ///
 /// The frontend supplies only a UTF-8 relative path and a captured workspace.
@@ -58,6 +110,22 @@ pub fn run_tui_local_read(
     workspace: &LocalReadWorkspace,
     relative_path: &str,
     events: &mut dyn Write,
+) -> io::Result<i32> {
+    run_tui_local_read_cancellable(
+        workspace,
+        relative_path,
+        events,
+        &LocalReadCancellation::default(),
+    )
+}
+
+/// Run the bounded read with a fresh control; never reuse a control for a later
+/// invocation. The existing task host decides whether cancellation was observed.
+pub fn run_tui_local_read_cancellable(
+    workspace: &LocalReadWorkspace,
+    relative_path: &str,
+    events: &mut dyn Write,
+    cancellation: &LocalReadCancellation,
 ) -> io::Result<i32> {
     LocalReadWorkspace::validate_path(relative_path)?;
     // Encode the single path as data in the existing CLI action grammar.
@@ -77,5 +145,33 @@ pub fn run_tui_local_read(
         "--task-history-events".into(),
     ];
     let session = TaskSession::with_workspace_root(Arc::clone(&workspace.0));
-    super::task::run_pinned_local_task(&args, &mut input.as_bytes(), events, session)
+    super::task::run_pinned_local_task(&args, &mut input.as_bytes(), events, session, &|flag| {
+        cancellation.bind(flag)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_after_binding_updates_the_active_task_flag() {
+        let control = LocalReadCancellation::default();
+        let request_handle = control.clone();
+        let active = Arc::new(AtomicBool::new(false));
+        control.bind(Arc::clone(&active)).unwrap();
+        assert!(!control.requested());
+        assert!(!active.load(Ordering::SeqCst));
+
+        request_handle.request();
+
+        assert!(control.requested());
+        assert!(active.load(Ordering::SeqCst));
+
+        let subsequent = LocalReadCancellation::default();
+        let subsequent_flag = Arc::new(AtomicBool::new(false));
+        subsequent.bind(Arc::clone(&subsequent_flag)).unwrap();
+        assert!(!subsequent.requested());
+        assert!(!subsequent_flag.load(Ordering::SeqCst));
+    }
 }

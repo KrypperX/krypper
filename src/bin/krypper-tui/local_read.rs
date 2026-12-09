@@ -1,7 +1,7 @@
 //! Presentation adapter for one caller-directed local read.
 
 use crate::{capture::EventCapture, view::PreviewHistory};
-use krypper::cli::LocalReadWorkspace;
+use krypper::cli::{LocalReadCancellation, LocalReadWorkspace};
 use krypper::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
 use krypper::task_lifecycle::{TaskActivityKind, TaskState};
 use ratatui::text::{Line, Text};
@@ -77,6 +77,7 @@ pub(super) struct ReadResult {
 pub(super) struct RunningRead {
     result: mpsc::Receiver<ReadResult>,
     activity: mpsc::Receiver<ReadActivity>,
+    cancellation: LocalReadCancellation,
 }
 
 impl RunningRead {
@@ -86,20 +87,36 @@ impl RunningRead {
         LocalReadWorkspace::validate_path(path)?;
         let workspace = workspace.clone();
         let path = path.to_owned();
-        Self::spawn(move |activity| submit(&workspace, &path, activity))
+        Self::spawn(move |activity, cancellation| submit(&workspace, &path, activity, cancellation))
     }
 
     fn spawn(
-        run: impl FnOnce(mpsc::SyncSender<ReadActivity>) -> ReadResult + Send + 'static,
+        run: impl FnOnce(mpsc::SyncSender<ReadActivity>, &LocalReadCancellation) -> ReadResult
+            + Send
+            + 'static,
     ) -> io::Result<Self> {
         let (sender, result) = mpsc::sync_channel(1);
         let (progress, activity) = mpsc::sync_channel(1);
+        let cancellation = LocalReadCancellation::default();
+        let worker_cancellation = cancellation.clone();
         thread::Builder::new()
             .name("krypper-local-read".into())
             .spawn(move || {
-                let _ = sender.send(run(progress));
+                let _ = sender.send(run(progress, &worker_cancellation));
             })?;
-        Ok(Self { result, activity })
+        Ok(Self {
+            result,
+            activity,
+            cancellation,
+        })
+    }
+
+    pub(super) fn request_cancel(&self) {
+        self.cancellation.request();
+    }
+
+    pub(super) fn cancellation_requested(&self) -> bool {
+        self.cancellation.requested()
     }
 
     pub(super) fn poll_activity(&self) -> Option<ReadActivity> {
@@ -119,12 +136,23 @@ fn submit(
     workspace: &LocalReadWorkspace,
     path: &str,
     activity: mpsc::SyncSender<ReadActivity>,
+    cancellation: &LocalReadCancellation,
 ) -> ReadResult {
+    #[cfg(test)]
+    if std::env::var_os(terminal_tests::BLOCKED_CHILD).as_deref()
+        == Some(std::ffi::OsStr::new("cancel-before-bind"))
+    {
+        while !cancellation.requested() {
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+        }
+    }
     let mut frames = Frames {
         bytes: Vec::new(),
         activity: Some(activity),
     };
-    let Ok(code) = krypper::cli::run_tui_local_read(workspace, path, &mut frames) else {
+    let Ok(code) =
+        krypper::cli::run_tui_local_read_cancellable(workspace, path, &mut frames, cancellation)
+    else {
         return unknown();
     };
     present(&frames.bytes, code).unwrap_or_else(unknown)
@@ -171,9 +199,14 @@ fn present(frames: &[u8], code: i32) -> Option<ReadResult> {
         (TaskInvocationOutcome::Cancelled, 130) => TaskState::Cancelled,
         _ => return None,
     };
+    let text = match (observed.capture.display_text(), state) {
+        (Some(text), _) => text,
+        (None, TaskState::Cancelled) => "",
+        (None, _) => return None,
+    };
     Some(ReadResult {
         state: Some(state),
-        text: observed.capture.display_text()?.trim_end().to_owned(),
+        text: text.trim_end().to_owned(),
     })
 }
 
@@ -214,7 +247,7 @@ mod tests {
     fn pending_worker_does_not_block_poll_or_drop() {
         let (release, wait) = mpsc::channel();
         let (finished, done) = mpsc::channel();
-        let worker = RunningRead::spawn(move |_| {
+        let worker = RunningRead::spawn(move |_, _| {
             if wait.recv_timeout(std::time::Duration::from_secs(3)).is_ok() {
                 let _ = finished.send(());
             }
@@ -265,6 +298,33 @@ mod tests {
             assert_eq!(receiver.try_recv(), Ok(activity));
             assert!(present(&frames.bytes, 0).is_none());
         }
+    }
+
+    #[test]
+    fn only_cancelled_outcome_may_finish_without_activity_text() {
+        use krypper::streaming::StreamEnvelope;
+        let frame = |outcome| {
+            let event = StreamEnvelope {
+                version: 1,
+                sequence: 1,
+                event: StreamEvent::TaskOutcome {
+                    task_id: uuid::Uuid::new_v4().to_string(),
+                    turn_id: uuid::Uuid::new_v4().to_string(),
+                    outcome,
+                },
+            };
+            let mut bytes = serde_json::to_vec(&event).unwrap();
+            bytes.push(b'\n');
+            bytes
+        };
+        let cancelled = frame(TaskInvocationOutcome::Cancelled);
+        assert_eq!(
+            present(&cancelled, 130).unwrap().state,
+            Some(TaskState::Cancelled)
+        );
+        assert!(present(&cancelled, 0).is_none());
+        assert!(present(&frame(TaskInvocationOutcome::Succeeded), 0).is_none());
+        assert!(present(&frame(TaskInvocationOutcome::Failed), 1).is_none());
     }
 
     #[test]

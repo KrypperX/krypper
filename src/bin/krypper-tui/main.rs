@@ -643,8 +643,19 @@ fn interact(
                         || local_activity.map_or("", local_read::ReadActivity::label),
                         |result| result.text.as_str(),
                     );
-                    let conversation =
-                        local_read::conversation(&history, &prompt, previous, local_warning);
+                    let conversation = local_read::conversation(
+                        &history,
+                        &prompt,
+                        previous,
+                        if pending_local
+                            .as_ref()
+                            .is_some_and(local_read::RunningRead::cancellation_requested)
+                        {
+                            Some("Cancellation requested.")
+                        } else {
+                            local_warning
+                        },
+                    );
                     view::render_state(
                         frame,
                         input.text(),
@@ -657,7 +668,6 @@ fn interact(
                         } else {
                             local_result.as_ref().and_then(|result| result.state)
                         },
-                        false,
                         &mut reply,
                     );
                     return;
@@ -701,6 +711,12 @@ fn interact(
                         if key.modifiers.contains(KeyModifiers::CONTROL)
                             && key.kind == KeyEventKind::Press =>
                     {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(active) = pending_local.as_ref() {
+                            active.request_cancel();
+                            redraw = true;
+                            continue;
+                        }
                         if let Some(active) = run.as_mut() {
                             active.cancel()?;
                         }

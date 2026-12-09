@@ -9,15 +9,30 @@ pub(super) const BLOCKED_CHILD: &str = "KRYPPER_TEST_LOCAL_READ_BLOCKED_CHILD";
 
 #[test]
 fn shutdown_restores_pty_while_local_worker_is_pending() {
-    const NAME: &str =
-        "local_read::terminal_tests::shutdown_restores_pty_while_local_worker_is_pending";
+    exercise_local_control(
+        "local_read::terminal_tests::shutdown_restores_pty_while_local_worker_is_pending",
+        false,
+    );
+}
+
+#[test]
+fn ctrl_c_requests_real_local_task_cancellation_without_exiting() {
+    exercise_local_control(
+        "local_read::terminal_tests::ctrl_c_requests_real_local_task_cancellation_without_exiting",
+        true,
+    );
+}
+
+fn exercise_local_control(name: &str, cancel: bool) {
     if std::env::var_os(BLOCKED_CHILD).is_some() {
         let workspace = LocalReadWorkspace::capture(&std::env::current_dir().unwrap()).unwrap();
         let code = crate::run_interactive(Some(crate::EventInput::LocalRead(workspace))).unwrap();
-        if code != std::process::ExitCode::from(143) {
-            std::process::exit(1);
-        }
-        std::process::exit(0);
+        let expected = if cancel {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::from(143)
+        };
+        std::process::exit(if code == expected { 0 } else { 1 });
     }
 
     let (mut master_fd, mut slave_fd) = (-1, -1);
@@ -62,9 +77,16 @@ fn shutdown_restores_pty_while_local_worker_is_pending() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("pending.txt"), "not rendered").unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", NAME])
+        .args(["--quiet", "--exact", name])
         .current_dir(temp.path())
-        .env(BLOCKED_CHILD, "after-activity")
+        .env(
+            BLOCKED_CHILD,
+            if cancel {
+                "cancel-before-bind"
+            } else {
+                "after-activity"
+            },
+        )
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -74,12 +96,21 @@ fn shutdown_restores_pty_while_local_worker_is_pending() {
     let result = (|| -> io::Result<()> {
         wait_for_bytes(&mut master, b"local")?;
         master.write_all(b"pending.txt\r")?;
-        // The real task host has read a file; the sink then stalls before the
-        // final outcome. The UI must display the activity and remain exitable.
-        wait_for_bytes(&mut master, b"[File")?;
-        // SAFETY: child is still owned by the test and has installed the handler.
-        if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
-            return Err(io::Error::last_os_error());
+        if cancel {
+            // The worker waits before the task starts. Ctrl+C queues one
+            // request; the real host handles it when the TaskSession binds.
+            wait_for_bytes(&mut master, b"running")?;
+            master.write_all(b"\x03")?;
+            wait_for_bytes(&mut master, b"cancelled")?;
+            master.write_all(b"\x1b")?;
+        } else {
+            // The real task host read a file, but its sink has not returned.
+            // The pilot must still show the activity and remain exitable.
+            wait_for_bytes(&mut master, b"[File")?;
+            // SAFETY: child is still owned by the test and has installed the handler.
+            if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         wait_for_bytes(&mut master, b"\x1b[?1049l")?;
         let deadline = Instant::now() + Duration::from_secs(3);
