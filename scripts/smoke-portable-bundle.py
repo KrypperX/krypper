@@ -70,11 +70,12 @@ def native_pty_smoke(cli, tui, work):
     runtime_path.mkdir()
     # The existing PTY fixture chooses its own platform-default PATH for
     # the live CLI producer; this only isolates the driver and viewer.
+    # The driver owns bounded waits and child cleanup; keep the job-level timeout.
     subprocess.run(
         [sys.executable, str(ROOT / "scripts/smoke-tui-pty.py"), str(tui),
          "--cli-binary", str(cli)],
         cwd=work, env={"HOME": str(home), "PATH": str(runtime_path)},
-        check=True, timeout=100,
+        check=True,
     )
     print("Native PTY smoke passed with the extracted CLI and TUI")
 
