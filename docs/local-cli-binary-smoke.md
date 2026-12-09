@@ -1,12 +1,11 @@
-# Local Linux CLI binary bundle smoke test
+# Local Linux CLI and TUI binary bundle smoke test
 
-This dry run builds from one committed source revision, packages the two
-Linux binaries, then runs the CLI from the extracted bundle with an empty
-home and an empty directory as its PATH. The build host needs Bash, Git,
+This dry run builds from one committed source revision, packages the CLI, TUI, and sandbox helper, then checks the CLI and TUI from
+the extracted bundle with an empty home and an empty directory as PATH. The build host needs Bash, Git,
 Rust/Cargo, Python 3, and standard Linux tools including gzip, GNU tar,
 chmod, and sha256sum. The bundle retains the project's Apache-2.0 license and the
-MIT notice for the embedded models.dev catalog, along with its recorded
-provenance. This is not an installer, a signed artifact, or proof the
+MIT notices for the embedded models.dev catalog and Crossterm, along with
+recorded provenance for the catalog. This is not an installer, a signed artifact, or proof the
 binaries run on another Linux distribution.
 
 From a trusted Krypper checkout, run this block as a unit. Set
@@ -30,22 +29,24 @@ already cached.
   bash scripts/build-source-archive.sh "$revision" > "$work/source.tar.gz"
   tar -xzf "$work/source.tar.gz" -C "$work"
   cd "$work/krypper-$revision"
-  cargo build --release --locked --target-dir "$work/build" \
-    --bin krypper --bin krypper-sandbox-runner
+  cargo build --release --locked --features tui --target-dir "$work/build" \
+    --bin krypper --bin krypper-tui --bin krypper-sandbox-runner
 
   bundle="$work/bundle"
   name="krypper-local-linux-$(uname -m).tar.gz"
   mkdir -p "$bundle/bin" "$work/extracted" "$work/home" "$work/workspace" "$work/runtime-path"
-  cp "$work/build/release/krypper" "$work/build/release/krypper-sandbox-runner" \
-    "$bundle/bin/"
+  cp "$work/build/release/krypper" "$work/build/release/krypper-tui" \
+    "$work/build/release/krypper-sandbox-runner" "$bundle/bin/"
   cp LICENSE "$bundle/"
-  mkdir -p "$bundle/notices/models-dev"
+  mkdir -p "$bundle/notices/models-dev" "$bundle/notices/crossterm"
   cp snapshots/models-dev/LICENSE snapshots/models-dev/metadata.json "$bundle/notices/models-dev/"
+  cp vendor/crossterm-0.29.0/LICENSE "$bundle/notices/crossterm/"
   "$work/build/release/krypper" --version > "$bundle/VERSION"
   printf '%s\n' "$revision" > "$bundle/SOURCE_COMMIT"
-  chmod 0755 "$bundle/bin/krypper" "$bundle/bin/krypper-sandbox-runner"
+  chmod 0755 "$bundle/bin/krypper" "$bundle/bin/krypper-tui" "$bundle/bin/krypper-sandbox-runner"
   chmod 0644 "$bundle/LICENSE" "$bundle/VERSION" "$bundle/SOURCE_COMMIT" \
-    "$bundle/notices/models-dev/LICENSE" "$bundle/notices/models-dev/metadata.json"
+    "$bundle/notices/models-dev/LICENSE" "$bundle/notices/models-dev/metadata.json" \
+    "$bundle/notices/crossterm/LICENSE"
   env -u TAR_OPTIONS -u GZIP LC_ALL=C tar --format=ustar --sort=name \
     --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --mode='a=rX,u+w,a-s,a-t' \
     --use-compress-program='gzip -n -6' -cf "$work/$name.partial" \
@@ -58,6 +59,7 @@ already cached.
   cmp LICENSE "$work/extracted/LICENSE"
   cmp snapshots/models-dev/LICENSE "$work/extracted/notices/models-dev/LICENSE"
   cmp snapshots/models-dev/metadata.json "$work/extracted/notices/models-dev/metadata.json"
+  cmp vendor/crossterm-0.29.0/LICENSE "$work/extracted/notices/crossterm/LICENSE"
   test "$(cat "$work/extracted/SOURCE_COMMIT")" = "$revision"
   test -x "$work/extracted/bin/krypper-sandbox-runner"
   cd "$work/workspace"
@@ -67,6 +69,15 @@ already cached.
   }
   run_krypper --version > "$work/extracted-version"
   cmp "$work/extracted/VERSION" "$work/extracted-version"
+  env -i HOME="$work/home" PATH="$work/runtime-path" \
+    "$work/extracted/bin/krypper-tui" --version </dev/null > "$work/extracted-tui-version"
+  cli_version_line="$(cat "$work/extracted/VERSION")"
+  case "$cli_version_line" in
+    'krypper '?*) ;;
+    *) printf 'Unexpected CLI version output: %s\n' "$cli_version_line" >&2; exit 1 ;;
+  esac
+  printf 'krypper-tui %s\n' "${cli_version_line#krypper }" > "$work/expected-tui-version"
+  cmp "$work/expected-tui-version" "$work/extracted-tui-version"
   printf '%s\n' 'create smoke.txt installed bundle' 'complete done' |
     run_krypper task --no-config --goal "Check the local bundle" --max-actions 2 > "$work/outcome"
   grep -Fx 'Task outcome: succeeded' "$work/outcome"
@@ -80,8 +91,9 @@ strips special permission bits from archive entries, including setgid inherited
 by staging directories. Entry order, ownership, commit timestamps, and the gzip
 header are normalized. This does not demonstrate reproducible binary builds.
 
-The test retains the temporary directory for inspection. It checks both
-packaged paths but does not run the sandbox helper. A checksum is not a
-signature. Before distributing a real release, verify the complete
+The test retains the temporary directory for inspection. It checks that the
+extracted TUI reports the same version without an interactive terminal; it does
+not exercise full-screen TUI interaction (see [the native PTY smoke](tui-spike.md))
+or run the sandbox helper. A checksum is not a signature. Before distributing a real release, verify the complete
 third-party notice set (including Rust dependencies), runtime
 prerequisites, and target coverage.
