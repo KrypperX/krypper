@@ -1571,11 +1571,14 @@ def smoke_local_read(binary):
                 start_new_session=True,
                 env={**os.environ, "TERM": "xterm-256color"},
             )
-            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 21, 22), track_prompt_marker=True)
+            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 21, 22, 23), track_prompt_marker=True)
+            hints = b" Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End"
             screen.wait_for(master, b" Krypper local read", row=2)
+            screen.wait_for(master, hints, row=23)
             os.write(master, b"ok.txt\x0fextra\r")
             screen.wait_for(master, b" Enter one relative file path.", row=4)
             screen.wait_for(master, b"   extra", row=22)
+            screen.wait_for(master, hints, row=23)
             # Clear the preserved invalid draft through the editor.
             os.write(master, b"\x7f" * len(b"ok.txt\nextra") + b"ok.txt\r")
             screen.wait_for(master, b" succeeded", row=21)
@@ -1591,6 +1594,7 @@ def smoke_local_read(binary):
             screen.wait_for(master, b" succeeded", row=21)
             screen.wait_for(master, b" [Failed]", row=8)
             screen.wait_for(master, b" Krypper: [File read]", row=11)
+            screen.wait_for(master, hints, row=23)
             os.write(master, b"missing.txt\r")
             screen.wait_for(master, b" failed", row=21)
             os.write(master, b"\x1b")
@@ -1606,6 +1610,9 @@ def smoke_local_read(binary):
     print(
         "Unix PTY: local read rejects multiline and outside-symlink reads, "
         "recovers for an in-workspace read, restores terminal"
+    )
+    print(
+        "Unix PTY: local read keeps mode-specific key hints through invalid draft and success"
     )
 
 

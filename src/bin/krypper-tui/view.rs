@@ -105,9 +105,16 @@ fn status_text(state: Option<TaskState>, lines: usize, width: u16) -> String {
     state.to_owned()
 }
 
-fn key_hints(running: bool, width: u16) -> &'static str {
+#[derive(Clone, Copy)]
+pub(super) enum ComposerMode {
+    Preview,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    LocalRead,
+}
+
+fn key_hints(mode: ComposerMode, running: bool, width: u16) -> &'static str {
     // Keep each hint group whole. While running, expose cancellation and exit
-    // before optional navigation; otherwise expose submission and exit.
+    // before optional navigation; otherwise show the current mode's submission.
     let choices: &[&str] = if running {
         &[
             "Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
@@ -116,12 +123,21 @@ fn key_hints(running: bool, width: u16) -> &'static str {
             "^C | Esc",
         ]
     } else {
-        &[
-            "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
-            "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply",
-            "Enter: run | Esc: exit",
-            "Enter | Esc",
-        ]
+        match mode {
+            ComposerMode::Preview => &[
+                "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
+                "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply",
+                "Enter: run | Esc: exit",
+                "Enter | Esc",
+            ],
+            #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+            ComposerMode::LocalRead => &[
+                "Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
+                "Enter: read | Esc: exit | PgUp/PgDn: reply",
+                "Enter: read | Esc: exit",
+                "Enter | Esc",
+            ],
+        }
     };
     choices
         .iter()
@@ -311,6 +327,7 @@ pub(super) fn render(
         input_cursor,
         conversation,
         snapshot.map(|view| view.state),
+        ComposerMode::Preview,
         reply,
     );
 }
@@ -321,6 +338,7 @@ pub(super) fn render_state(
     input_cursor: usize,
     conversation: Text<'_>,
     state: Option<TaskState>,
+    mode: ComposerMode,
     reply: &mut ReplyViewport,
 ) {
     let area = content_area(frame.area());
@@ -402,7 +420,11 @@ pub(super) fn render_state(
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
     frame.render_widget(
-        Line::from(key_hints(state == Some(TaskState::Running), keys.width)),
+        Line::from(key_hints(
+            mode,
+            state == Some(TaskState::Running),
+            keys.width,
+        )),
         keys,
     );
 }
@@ -1058,6 +1080,53 @@ mod tests {
         assert_eq!(reply.measure(0, 0), 0);
         assert!(!reply.page_down());
         assert_eq!(reply.measure(15, 3), 4);
+    }
+
+    #[test]
+    fn local_read_hints_match_the_displayed_task_state_and_width() {
+        for (width, height, row, ready, running) in [
+            (
+                80,
+                24,
+                22,
+                "Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
+                "Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
+            ),
+            (
+                32,
+                9,
+                8,
+                "Enter: read | Esc: exit",
+                "Ctrl+C: cancel | Esc: exit",
+            ),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for (state, expected) in [
+                (None, ready),
+                (Some(TaskState::Running), running),
+                (Some(TaskState::Cancelled), ready),
+            ] {
+                terminal
+                    .draw(|frame| {
+                        render_state(
+                            frame,
+                            "",
+                            0,
+                            Text::from("Local read"),
+                            state,
+                            ComposerMode::LocalRead,
+                            &mut ReplyViewport::default(),
+                        );
+                    })
+                    .unwrap();
+                let width = usize::from(width);
+                let line = terminal.backend().buffer().content()[row * width..(row + 1) * width]
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>();
+                assert_eq!(line.trim(), expected);
+            }
+        }
     }
 
     #[test]
