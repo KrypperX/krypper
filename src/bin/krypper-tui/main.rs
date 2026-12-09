@@ -668,6 +668,7 @@ fn interact(
                         } else {
                             local_result.as_ref().and_then(|result| result.state)
                         },
+                        view::ComposerMode::LocalRead,
                         &mut reply,
                     );
                     return;
