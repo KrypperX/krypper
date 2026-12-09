@@ -25,10 +25,50 @@ def version(binary, name, cwd):
     return value
 
 
+def check_workspace_unavailable(binary, work):
+    workspace = work / "task"
+    home = work / "task-home"
+    runtime_path = work / "task-path"
+    for directory in (workspace, home, runtime_path):
+        directory.mkdir()
+    # Keep Windows system-directory settings without forwarding host
+    # configuration or credentials to the extracted CLI.
+    env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR") if name in os.environ}
+    env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(runtime_path),
+               TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+
+    def run_task(actions):
+        return subprocess.run(
+            [str(binary), "task", "--no-config", "--goal", "Check the local ZIP",
+             "--max-actions", "2"],
+            cwd=workspace, env=env, input=actions,
+            capture_output=True, timeout=15, text=True, encoding="utf-8",
+        )
+
+    completed = run_task("complete done\n")
+    if completed.returncode != 0 or "Task outcome: succeeded" not in completed.stdout.splitlines():
+        raise RuntimeError(f"extracted CLI could not complete a no-effect task:\n"
+                           f"{completed.stdout}\n{completed.stderr}")
+
+    result = run_task("create smoke.txt installed bundle\ncomplete done\n")
+    if (
+        result.returncode != 1
+        or "Task outcome: failed" not in result.stdout.splitlines()
+        or "workspace operations are unavailable on this platform" not in (result.stdout + result.stderr)
+        or any(workspace.iterdir())
+    ):
+        raise RuntimeError(f"extracted CLI did not reject an unavailable workspace operation "
+                           f"without effects (exit {result.returncode}):\n"
+                           f"{result.stdout}\n{result.stderr}")
+    print("Extracted CLI completes a no-effect task and rejects unavailable workspace writes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("tui", type=Path)
+    parser.add_argument("--check-workspace-unavailable", action="store_true",
+                        help="verify the extracted CLI rejects writes on an unsupported backend")
     args = parser.parse_args()
     suffix = ".exe" if os.name == "nt" else ""
     cli_name = f"bin/krypper{suffix}"
@@ -79,6 +119,8 @@ def main():
         if version(tui, "krypper-tui", work) != cli_version:
             raise RuntimeError("extracted CLI and TUI package versions differ")
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
+        if args.check_workspace_unavailable:
+            check_workspace_unavailable(cli, work)
 
 
 if __name__ == "__main__":
