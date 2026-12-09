@@ -130,6 +130,7 @@ outcome independently, if one exists.
 Up / Down scroll one displayed row. Page Up / Page Down scroll one page;
 Home / End jump to the first or last available rows. Escape returns to the
 shell; Ctrl+C exits the viewer with status 130 without touching the capture.
+The compact shortcut row writes Ctrl+C as `^C` when it fits.
 The viewer does not start,
 cancel, approve, replay or resume anything, or show tool/process payloads.
 The capture must be a complete regular file (up to 256 KiB and 1024 events,

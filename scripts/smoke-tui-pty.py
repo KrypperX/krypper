@@ -405,7 +405,7 @@ def smoke_event_capture(binary):
                 )
                 screen = StatusRow(32, rows=(2, 3, 4, 8, 9))
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
-                screen.wait_for(master, b"Up/Down PgUp/PgDn Home/End Esc", row=9)
+                screen.wait_for(master, b"Up/Down PgUp/Dn Home/End Esc/^C", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[B")
                 screen.wait_for(master, b"CAPTURE-ROW-02", row=3)
@@ -432,7 +432,7 @@ def smoke_event_capture(binary):
                 proc.send_signal(signal.SIGWINCH)
                 screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(4, 32))
                 screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
-                screen.wait_for(master, b"Up/Down PgUp/PgDn Home/End Esc", row=4)
+                screen.wait_for(master, b"Up/Down PgUp/Dn Home/End Esc/^C", row=4)
 
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
                 proc.send_signal(signal.SIGWINCH)
@@ -854,7 +854,7 @@ def smoke_live_events(binary, cli):
             screen.wait_for(master, b"Live events (read-only)", row=1, cursor=(4, 32))
             screen.wait_for(master, b"Outcome: failed", row=2)
             screen.wait_for(master, b"Two-row reply", row=3)
-            screen.wait_for(master, b"Up/Down PgUp/PgDn Home/End Esc", row=4)
+            screen.wait_for(master, b"Up/Down PgUp/Dn Home/End Esc/^C", row=4)
 
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 2, 32, 0, 0))
             capture.send_signal(signal.SIGWINCH)
