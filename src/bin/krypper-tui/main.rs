@@ -472,8 +472,9 @@ fn view_events(
         redraw |= events.update()?;
         if redraw {
             let (heading, status, text) = events.presentation(fold_diffs);
-            terminal
-                .draw(|frame| view::render_events(frame, heading, status, text, &mut viewport))?;
+            terminal.draw(|frame| {
+                view::render_events(frame, heading, status, text, &mut viewport, fold_diffs)
+            })?;
             redraw = false;
         }
         if !shutdown.wait_for_event(events.next_poll())? || shutdown.requested() {
