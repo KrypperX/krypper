@@ -111,6 +111,23 @@ fn native_terminal_guard_restores_after_unwind() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    #[cfg(target_os = "macos")]
+    {
+        // XNU sets the transient PENDIN bit when restoring canonical mode.
+        // FIONREAD runs its pending-input check; it does not read caller input
+        // or set terminal modes. This fixture's private input queue is empty.
+        let before_probe = terminal_mode(slave.as_raw_fd());
+        assert_eq!(
+            (before_probe.c_lflag ^ original.c_lflag) & !libc::PENDIN,
+            0,
+            "unexpected local flag difference before the queue probe",
+        );
+        let mut available: libc::c_int = -1;
+        // SAFETY: slave owns a live PTY and FIONREAD writes a single int.
+        let result = unsafe { libc::ioctl(slave.as_raw_fd(), libc::FIONREAD, &raw mut available) };
+        assert_eq!(result, 0, "FIONREAD: {}", io::Error::last_os_error());
+        assert_eq!(available, 0, "the fixture must not have queued input");
+    }
     let restored = terminal_mode(slave.as_raw_fd());
     drop(slave);
 
