@@ -2,7 +2,9 @@
 
 use crate::{capture::EventCapture, view::PreviewHistory};
 use krypper::cli::{LocalReadCancellation, LocalReadWorkspace};
-use krypper::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
+use krypper::streaming::{
+    JsonlEventReader, StreamEvent, TaskInvocationOutcome, TaskLifecycleTransition,
+};
 use krypper::task_lifecycle::{TaskActivityKind, TaskState};
 use ratatui::text::{Line, Text};
 use std::io::{self, Write};
@@ -28,9 +30,28 @@ impl ReadActivity {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadProgress {
+    Started,
+    Activity(ReadActivity),
+}
+
 struct Frames {
     bytes: Vec<u8>,
-    activity: Option<mpsc::SyncSender<ReadActivity>>,
+    progress: mpsc::SyncSender<ReadProgress>,
+    sent_started: bool,
+    sent_activity: bool,
+}
+
+impl Frames {
+    fn new(progress: mpsc::SyncSender<ReadProgress>) -> Self {
+        Self {
+            bytes: Vec::new(),
+            progress,
+            sent_started: false,
+            sent_activity: false,
+        }
+    }
 }
 
 impl Write for Frames {
@@ -43,19 +64,21 @@ impl Write for Frames {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // The task host flushes each complete JSONL record. This pilot has at
-        // most one read observation; its mailbox never grows or blocks.
-        if let Some(activity) = self.activity.as_ref().and_then(|_| {
-            let prefix = decode(&self.bytes)?;
-            prefix
-                .outcome
-                .is_none()
-                .then_some(prefix.activity)
-                .flatten()
-        }) {
-            if let Some(sender) = self.activity.take() {
-                let _ = sender.try_send(activity);
-            }
+        // The host flushes complete JSONL records. Each invocation can
+        // deliver at most one running transition and one activity to the UI.
+        if self.sent_started && self.sent_activity {
+            return Ok(());
+        }
+        let Some(prefix) = decode(&self.bytes).filter(|prefix| prefix.outcome.is_none()) else {
+            return Ok(());
+        };
+        if prefix.started && !self.sent_started {
+            self.sent_started = true;
+            let _ = self.progress.try_send(ReadProgress::Started);
+        }
+        if let Some(activity) = prefix.activity.filter(|_| !self.sent_activity) {
+            self.sent_activity = true;
+            let _ = self.progress.try_send(ReadProgress::Activity(activity));
             #[cfg(test)]
             if std::env::var_os(terminal_tests::BLOCKED_CHILD).as_deref()
                 == Some(std::ffi::OsStr::new("after-activity"))
@@ -76,7 +99,7 @@ pub(super) struct ReadResult {
 
 pub(super) struct RunningRead {
     result: mpsc::Receiver<ReadResult>,
-    activity: mpsc::Receiver<ReadActivity>,
+    progress: mpsc::Receiver<ReadProgress>,
     cancellation: LocalReadCancellation,
 }
 
@@ -91,22 +114,22 @@ impl RunningRead {
     }
 
     fn spawn(
-        run: impl FnOnce(mpsc::SyncSender<ReadActivity>, &LocalReadCancellation) -> ReadResult
+        run: impl FnOnce(mpsc::SyncSender<ReadProgress>, &LocalReadCancellation) -> ReadResult
             + Send
             + 'static,
     ) -> io::Result<Self> {
         let (sender, result) = mpsc::sync_channel(1);
-        let (progress, activity) = mpsc::sync_channel(1);
+        let (updates, progress) = mpsc::sync_channel(2);
         let cancellation = LocalReadCancellation::default();
         let worker_cancellation = cancellation.clone();
         thread::Builder::new()
             .name("krypper-local-read".into())
             .spawn(move || {
-                let _ = sender.send(run(progress, &worker_cancellation));
+                let _ = sender.send(run(updates, &worker_cancellation));
             })?;
         Ok(Self {
             result,
-            activity,
+            progress,
             cancellation,
         })
     }
@@ -119,8 +142,8 @@ impl RunningRead {
         self.cancellation.requested()
     }
 
-    pub(super) fn poll_activity(&self) -> Option<ReadActivity> {
-        self.activity.try_recv().ok()
+    pub(super) fn poll_progress(&self) -> Option<ReadProgress> {
+        self.progress.try_recv().ok()
     }
 
     pub(super) fn poll(&self) -> Option<ReadResult> {
@@ -135,7 +158,7 @@ impl RunningRead {
 fn submit(
     workspace: &LocalReadWorkspace,
     path: &str,
-    activity: mpsc::SyncSender<ReadActivity>,
+    progress: mpsc::SyncSender<ReadProgress>,
     cancellation: &LocalReadCancellation,
 ) -> ReadResult {
     #[cfg(test)]
@@ -147,10 +170,7 @@ fn submit(
             std::thread::park_timeout(std::time::Duration::from_millis(10));
         }
     }
-    let mut frames = Frames {
-        bytes: Vec::new(),
-        activity: Some(activity),
-    };
+    let mut frames = Frames::new(progress);
     let Ok(code) =
         krypper::cli::run_tui_local_read_cancellable(workspace, path, &mut frames, cancellation)
     else {
@@ -161,6 +181,7 @@ fn submit(
 
 struct Observed {
     capture: EventCapture,
+    started: bool,
     activity: Option<ReadActivity>,
     outcome: Option<TaskInvocationOutcome>,
 }
@@ -169,6 +190,7 @@ fn decode(frames: &[u8]) -> Option<Observed> {
     let mut reader = JsonlEventReader::new(frames, RECORD_BUDGET);
     let mut observed = Observed {
         capture: EventCapture::live(),
+        started: false,
         activity: None,
         outcome: None,
     };
@@ -183,6 +205,14 @@ fn decode(frames: &[u8]) -> Option<Observed> {
                 };
                 observed.activity = observed.activity.or(activity);
             }
+            StreamEvent::TaskLifecycleChanged {
+                transition:
+                    TaskLifecycleTransition::Task {
+                        from: TaskState::Pending,
+                        to: TaskState::Running,
+                    },
+                ..
+            } => observed.started = true,
             StreamEvent::TaskLifecycleChanged { .. }
             | StreamEvent::ActivityPositionUpdated { .. } => {}
             _ => return None,
@@ -269,10 +299,7 @@ mod tests {
         let turn = uuid::Uuid::new_v4().to_string();
         for kind in [TaskActivityKind::FileRead, TaskActivityKind::ActionFailed] {
             let (sender, receiver) = mpsc::sync_channel(1);
-            let mut frames = Frames {
-                bytes: Vec::new(),
-                activity: Some(sender),
-            };
+            let mut frames = Frames::new(sender);
             let event = StreamEnvelope {
                 version: 1,
                 sequence: 1,
@@ -296,9 +323,40 @@ mod tests {
             } else {
                 ReadActivity::ActionFailed
             };
-            assert_eq!(receiver.try_recv(), Ok(activity));
+            assert_eq!(receiver.try_recv(), Ok(ReadProgress::Activity(activity)));
             assert!(present(&frames.bytes, 0).is_none());
         }
+    }
+
+    #[test]
+    fn running_observation_requires_the_complete_host_transition_and_emits_once() {
+        use krypper::streaming::StreamEnvelope;
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let mut frames = Frames::new(sender);
+        let task = uuid::Uuid::new_v4().to_string();
+        let running = StreamEnvelope {
+            version: 1,
+            sequence: 1,
+            event: StreamEvent::TaskLifecycleChanged {
+                task_id: task,
+                history_position: 1,
+                transition: TaskLifecycleTransition::Task {
+                    from: TaskState::Pending,
+                    to: TaskState::Running,
+                },
+            },
+        };
+        frames
+            .write_all(&serde_json::to_vec(&running).unwrap())
+            .unwrap();
+        frames.flush().unwrap();
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+        frames.write_all(b"\n").unwrap();
+        frames.flush().unwrap();
+        assert_eq!(receiver.try_recv(), Ok(ReadProgress::Started));
+        frames.flush().unwrap();
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert!(present(&frames.bytes, 0).is_none());
     }
 
     #[test]

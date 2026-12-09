@@ -589,6 +589,8 @@ fn interact(
     let mut pending_local: Option<local_read::RunningRead> = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut local_activity = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut local_started = false;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = local_workspace;
     let mut next_step = None;
@@ -610,11 +612,14 @@ fn interact(
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(activity) = pending_local
+        while let Some(progress) = pending_local
             .as_ref()
-            .and_then(local_read::RunningRead::poll_activity)
+            .and_then(local_read::RunningRead::poll_progress)
         {
-            local_activity = Some(activity);
+            match progress {
+                local_read::ReadProgress::Started => local_started = true,
+                local_read::ReadProgress::Activity(activity) => local_activity = Some(activity),
+            }
             redraw = true;
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -623,6 +628,7 @@ fn interact(
             .and_then(local_read::RunningRead::poll)
         {
             pending_local = None;
+            local_started = false;
             local_activity = None;
             local_result = Some(result);
             redraw = true;
@@ -661,12 +667,16 @@ fn interact(
                         input.text(),
                         input.cursor(),
                         conversation,
-                        if local_busy {
-                            Some(krypper::task_lifecycle::TaskState::Running)
-                        } else if local_warning.is_some() {
-                            None
+                        if local_busy && !local_started {
+                            view::ComposerStatus::Starting
                         } else {
-                            local_result.as_ref().and_then(|result| result.state)
+                            view::ComposerStatus::Task(if local_busy {
+                                Some(krypper::task_lifecycle::TaskState::Running)
+                            } else if local_warning.is_some() {
+                                None
+                            } else {
+                                local_result.as_ref().and_then(|result| result.state)
+                            })
                         },
                         view::ComposerMode::LocalRead,
                         &mut reply,

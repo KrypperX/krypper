@@ -89,20 +89,26 @@ impl ReplyViewport {
     }
 }
 
-fn status_text(state: Option<TaskState>, lines: usize, width: u16) -> String {
-    let state = state.map_or("", TaskState::as_str);
+#[derive(Clone, Copy)]
+pub(super) enum ComposerStatus {
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    Starting,
+    Task(Option<TaskState>),
+}
+
+fn status_text(label: &str, lines: usize, width: u16) -> String {
     if lines > 1 {
         let draft = format!("draft ({lines} lines)");
-        let detail = if state.is_empty() {
+        let detail = if label.is_empty() {
             draft
         } else {
-            format!("{state} | {draft}")
+            format!("{label} | {draft}")
         };
         if detail.len() <= usize::from(width) {
             return detail;
         }
     }
-    state.to_owned()
+    label.to_owned()
 }
 
 #[derive(Clone, Copy)]
@@ -326,7 +332,7 @@ pub(super) fn render(
         input,
         input_cursor,
         conversation,
-        snapshot.map(|view| view.state),
+        ComposerStatus::Task(snapshot.map(|view| view.state)),
         ComposerMode::Preview,
         reply,
     );
@@ -337,7 +343,7 @@ pub(super) fn render_state(
     input: &str,
     input_cursor: usize,
     conversation: Text<'_>,
-    state: Option<TaskState>,
+    status_state: ComposerStatus,
     mode: ComposerMode,
     reply: &mut ReplyViewport,
 ) {
@@ -350,7 +356,24 @@ pub(super) fn render_state(
     // Keep the composer and caret usable on a one-row terminal. Allocate the
     // real task state (or draft line count) next, then the transcript and hints.
     let input_height = u16::from(height > 0) + extra_rows;
-    let status_height = u16::from(height >= 2 && (state.is_some() || line_count > 1));
+    let (label, color, cancellable) = match status_state {
+        #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+        ComposerStatus::Starting => ("starting", Color::Yellow, true),
+        ComposerStatus::Task(state) => {
+            let color = match state {
+                Some(TaskState::Running) => Color::Yellow,
+                Some(TaskState::Succeeded) => Color::Green,
+                Some(TaskState::Cancelled | TaskState::Failed) => Color::Red,
+                _ => Color::Cyan,
+            };
+            (
+                state.map_or("", TaskState::as_str),
+                color,
+                state == Some(TaskState::Running),
+            )
+        }
+    };
+    let status_height = u16::from(height >= 2 && (!label.is_empty() || line_count > 1));
     let keys_height = u16::from(height >= input_height + status_height + 2);
     let [body, status, input_area, keys] = Layout::vertical([
         Constraint::Min(0),
@@ -359,15 +382,9 @@ pub(super) fn render_state(
         Constraint::Length(keys_height),
     ])
     .areas(area);
-    let color = match state {
-        Some(TaskState::Running) => Color::Yellow,
-        Some(TaskState::Succeeded) => Color::Green,
-        Some(TaskState::Cancelled | TaskState::Failed) => Color::Red,
-        _ => Color::Cyan,
-    };
     frame.render_widget(
         Line::styled(
-            status_text(state, line_count, status.width),
+            status_text(label, line_count, status.width),
             Style::default().fg(color),
         ),
         status,
@@ -419,14 +436,7 @@ pub(super) fn render_state(
     }
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
-    frame.render_widget(
-        Line::from(key_hints(
-            mode,
-            state == Some(TaskState::Running),
-            keys.width,
-        )),
-        keys,
-    );
+    frame.render_widget(Line::from(key_hints(mode, cancellable, keys.width)), keys);
 }
 
 #[cfg(test)]
@@ -1102,9 +1112,10 @@ mod tests {
         ] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             for (state, expected) in [
-                (None, ready),
-                (Some(TaskState::Running), running),
-                (Some(TaskState::Cancelled), ready),
+                (ComposerStatus::Task(None), ready),
+                (ComposerStatus::Starting, running),
+                (ComposerStatus::Task(Some(TaskState::Running)), running),
+                (ComposerStatus::Task(Some(TaskState::Cancelled)), ready),
             ] {
                 terminal
                     .draw(|frame| {
