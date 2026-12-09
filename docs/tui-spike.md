@@ -3,6 +3,21 @@
 Use `krypper-tui --help` (or `-h`) to see the modes available on your platform
 without taking over the terminal.
 
+## Choose a mode
+
+| What you want to do | Mode | Availability and limits |
+| --- | --- | --- |
+| Try the interface | `--take-terminal` | Linux, macOS, Windows. Scripted replies only; no model or workspace tool. |
+| Read a saved CLI event stream | `--take-terminal --view-events-fd FD` | Linux and macOS. Uses a caller-supplied read-only descriptor for a regular file. |
+| Follow a running CLI task | `--take-terminal --follow-events-fd FD` | Linux and macOS. Read-only; uses a caller-supplied nonblocking pipe. Exiting the viewer sends no cancellation request to the CLI task. |
+| Inspect a saved task | `--inspect-checkpoint FILE` | Linux and macOS. Prints saved IDs and state without taking over the terminal or resuming. [Resume separately through the CLI](#saved-task-boundary). |
+| Try a real local read | `--take-terminal --read-local WORKSPACE` | Linux and macOS. [The local pilot](#local-read-pilot) reads one workspace-relative path per submission without displaying file contents. It does not start a model or save a checkpoint. |
+
+The TUI does not connect to a model itself. Provider examples below start the
+normal CLI separately and only display its events in the TUI. The Windows
+preview has automated ConPTY coverage; it does not provide the read-only event
+viewers, checkpoint inspection, or local-read pilot.
+
 Run `krypper-tui --version` to check the built package version without an
 interactive terminal. It uses the same Cargo package version as
 `krypper --version`, not a Git revision or release channel.
