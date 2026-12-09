@@ -153,7 +153,7 @@ impl EventView {
             Self::Recorded(capture) => (
                 "Captured events (read-only)",
                 capture.recorded_status(),
-                view::recorded_reply_text(capture.text()),
+                view::recorded_reply_text(capture.text(), capture.normalized_tab_offsets()),
             ),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Live(source) => {
@@ -161,7 +161,12 @@ impl EventView {
                 (
                     heading,
                     status,
-                    view::live_reply_text(text, source.reply_ranges(), source.reply_finished()),
+                    view::live_reply_text(
+                        text,
+                        source.reply_ranges(),
+                        source.normalized_tab_offsets(),
+                        source.reply_finished(),
+                    ),
                 )
             }
         }

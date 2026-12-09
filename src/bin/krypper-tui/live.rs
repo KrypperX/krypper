@@ -77,6 +77,10 @@ impl LiveEvents {
         self.capture.live_reply_finished(self.reader.is_none())
     }
 
+    pub(super) fn normalized_tab_offsets(&self) -> &[usize] {
+        self.capture.normalized_tab_offsets()
+    }
+
     pub(super) fn reply_ranges(&self) -> &[Range<usize>] {
         self.capture.live_reply_ranges()
     }
