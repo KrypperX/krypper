@@ -178,7 +178,7 @@ pub(super) fn live_reply_text<'a>(
 fn emphasize_fences(lines: &mut [Line<'_>], text: &str) {
     let mut opening: Option<(usize, u8, usize)> = None;
     for (index, line) in text.lines().enumerate() {
-        let Some((kind, width, suffix)) = recorded_fence_prefix(line) else {
+        let Some((kind, width, suffix)) = fence_prefix(line) else {
             continue;
         };
         let suffix = suffix.trim_matches([' ', '\t']);
@@ -202,7 +202,16 @@ fn emphasize_fences(lines: &mut [Line<'_>], text: &str) {
     }
 }
 
-fn recorded_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
+fn fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line
+        .bytes()
+        .take(4)
+        .take_while(|&byte| byte == b' ')
+        .count();
+    if indent == 4 {
+        return None;
+    }
+    let line = &line[indent..];
     let kind = *line.as_bytes().first()?;
     if !matches!(kind, b'`' | b'~') {
         return None;
@@ -506,7 +515,7 @@ mod tests {
 
     #[test]
     fn recorded_fences_preserve_text_and_style_only_complete_pairs() {
-        let text = "Before\n```rust\n  สวัสดี\n```\nAfter\n  ```\n``````\n```unclosed\nplain";
+        let text = "Before\n```rust\n  สวัสดี\n```\nAfter\n    ```\n``````\n```unclosed\nplain";
         let raw = Text::raw(text);
         let styled = recorded_reply_text(text);
         assert_eq!(
@@ -564,6 +573,39 @@ mod tests {
             .lines
             .iter()
             .all(|line| line.style == Style::default()));
+    }
+
+    #[test]
+    fn moderately_indented_fences_keep_indent_in_recorded_and_live_replies() {
+        let text = "intro\n   ~~~~text\n      สวัสดี\n    ~~~~\n \t~~~~\n ~~~~~";
+        let recorded = recorded_reply_text(text);
+        let raw = Text::raw(text);
+        let range = 0..text.len();
+        let live_pending = live_reply_text(text, std::slice::from_ref(&range), false);
+        let live_finished = live_reply_text(text, std::slice::from_ref(&range), true);
+        assert_eq!(live_pending, raw);
+        assert_eq!(live_finished, recorded);
+        assert_eq!(recorded.lines[0], raw.lines[0]);
+        for (i, line) in recorded.lines.iter().enumerate() {
+            assert_eq!(line.to_string(), raw.lines[i].to_string());
+        }
+        for row in [1, 5] {
+            assert!(recorded.lines[row]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD));
+        }
+        for row in [2, 3, 4] {
+            assert_eq!(recorded.lines[row].style.fg, Some(Color::Cyan));
+        }
+
+        for text in [
+            "    ~~~\ncode\n ~~~",
+            "  ~~~\ncode\n    ~~~",
+            "\t~~~\ncode\n ~~~",
+        ] {
+            assert_eq!(recorded_reply_text(text), Text::raw(text));
+        }
     }
 
     #[test]

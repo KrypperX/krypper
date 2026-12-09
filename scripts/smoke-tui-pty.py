@@ -351,7 +351,7 @@ def smoke_event_capture(binary):
 
             events = [
                 dict(version=1, sequence=1, type="text_delta", item_id="reply",
-                     text="CAPTURED-REPLY\n~~~~text\n  CODE-LINE\n```\n~~~~~\nAFTER-CODE"),
+                     text="CAPTURED-REPLY\n   ~~~~text\n  CODE-LINE\n```\n ~~~~~\nAFTER-CODE"),
                 dict(
                     version=1, sequence=2, type="task_outcome",
                     task_id="00000000-0000-4000-8000-000000000001",
@@ -377,10 +377,10 @@ def smoke_event_capture(binary):
                     or screen.rows[2].rstrip() != b" Captured events (read-only)"
                     or screen.rows[3].rstrip() != b" Recorded outcome: succeeded"
                     or screen.rows[4].rstrip() != b" CAPTURED-REPLY"
-                    or screen.rows[5].rstrip() != b" ~~~~text"
+                    or screen.rows[5].rstrip() != b"    ~~~~text"
                     or screen.rows[6].rstrip() != b"   CODE-LINE"
                     or screen.rows[7].rstrip() != b" ```"
-                    or screen.rows[8].rstrip() != b" ~~~~~"
+                    or screen.rows[8].rstrip() != b"  ~~~~~"
                     or screen.rows[9].rstrip() != b" AFTER-CODE"
                 ):
                     raise RuntimeError("wide recorded viewer lost its inset, outcome or reply")
@@ -671,9 +671,9 @@ def smoke_live_events(binary, cli):
             screen = StatusRow(32, rows=(2, 3, 4, 5, 6))
             screen.wait_for(master, b"Waiting for task activity")
             for sequence, fragment, expected, row in (
-                (1, "~~~txt\n  CODE-LINE", b"  CODE-LINE", 4),
-                (2, "\n~~", b"~~", 5),
-                (3, "~\n", b"~~~", 5),
+                (1, "   ~~~txt\n  CODE-LINE", b"  CODE-LINE", 4),
+                (2, "\n ~~", b" ~~", 5),
+                (3, "~\n", b" ~~~", 5),
             ):
                 delta = dict(version=1, sequence=sequence, type="text_delta",
                              item_id="fence-reply", text=fragment)
@@ -688,7 +688,7 @@ def smoke_live_events(binary, cli):
             os.write(writer, (json.dumps(activity) + "\n").encode())
             screen.wait_for(master, b"Activity: file read", cursor=(9, 32))
             screen.wait_for(master, b"[File read]", row=6)
-            screen.wait_for(master, b"~~~txt", row=3)
+            screen.wait_for(master, b"   ~~~txt", row=3)
             screen.wait_for(master, b"  CODE-LINE", row=4)
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")

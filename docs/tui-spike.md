@@ -126,10 +126,11 @@ that might already be readable by others.
 
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
-outcome independently, if one exists. Complete left-aligned code blocks get
+outcome independently, if one exists. Complete code blocks get
 visual emphasis when they use at least three backticks or tildes and an
 optional simple language label. The closing line uses the same character
-and at least as many markers. These are a subset of the
+and at least as many markers. Either marker line may start with up to three
+spaces; the viewer preserves the original indentation. These are a subset of the
 [CommonMark fence rules](https://spec.commonmark.org/0.31.2/#fenced-code-blocks).
 Markers and code stay visible and unchanged; this is not a Markdown parser
 or syntax highlighter. The live viewer emphasizes these blocks only within
