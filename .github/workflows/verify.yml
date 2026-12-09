@@ -62,11 +62,12 @@ jobs:
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check-tui-dependency-boundary.py
       - name: Test the opt-in offline TUI adapter and renderer
         run: cargo test --features tui --bin krypper-tui --test tui_checkpoint --locked
-      - name: Exercise the opt-in TUI in a native Unix pseudo-terminal
+      - name: Build CLI and TUI for native Unix tests
         if: runner.os != 'Windows'
-        run: |
-          cargo build --features tui --bin krypper --bin krypper-tui --locked
-          python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
+        run: cargo build --features tui --bin krypper --bin krypper-tui --locked
+      - name: Exercise the opt-in TUI in a native Linux pseudo-terminal
+        if: runner.os == 'Linux'
+        run: python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
       - name: Exercise the opt-in TUI in a native Windows pseudoconsole
         if: runner.os == 'Windows'
         timeout-minutes: 3
@@ -80,10 +81,9 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 1
         run: python scripts/smoke-portable-bundle.py target/debug/krypper.exe target/debug/krypper-tui.exe --check-workspace-unavailable
-      - name: Smoke-test an extracted CLI/TUI ZIP on macOS
+      - name: Smoke-test an extracted CLI/TUI ZIP and native PTY on macOS
         if: runner.os == 'macOS'
-        timeout-minutes: 1
-        run: python3 scripts/smoke-portable-bundle.py target/debug/krypper target/debug/krypper-tui
+        run: python3 scripts/smoke-portable-bundle.py target/debug/krypper target/debug/krypper-tui --native-pty
       - name: Test Linux sandbox crate
         if: runner.os == 'Linux'
         run: cargo test -p krypper-sandbox --all-targets --locked

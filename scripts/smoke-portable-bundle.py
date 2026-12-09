@@ -63,13 +63,33 @@ def check_workspace_unavailable(binary, work):
     print("Extracted CLI completes a no-effect task and rejects unavailable workspace writes")
 
 
+def native_pty_smoke(cli, tui, work):
+    home = work / "pty-home"
+    runtime_path = work / "pty-path"
+    home.mkdir()
+    runtime_path.mkdir()
+    # The existing PTY fixture chooses its own platform-default PATH for
+    # the live CLI producer; this only isolates the driver and viewer.
+    # The driver owns bounded waits and child cleanup; keep the job-level timeout.
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts/smoke-tui-pty.py"), str(tui),
+         "--cli-binary", str(cli)],
+        cwd=work, env={"HOME": str(home), "PATH": str(runtime_path)},
+        check=True,
+    )
+    print("Native PTY smoke passed with the extracted CLI and TUI")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("tui", type=Path)
     parser.add_argument("--check-workspace-unavailable", action="store_true",
                         help="verify the extracted CLI rejects writes on an unsupported backend")
+    parser.add_argument("--native-pty", action="store_true", help="run the existing Unix PTY smoke after extraction")
     args = parser.parse_args()
+    if args.native_pty and sys.platform not in ("linux", "darwin"):
+        parser.error("--native-pty requires Linux or macOS")
     suffix = ".exe" if os.name == "nt" else ""
     cli_name = f"bin/krypper{suffix}"
     tui_name = f"bin/krypper-tui{suffix}"
@@ -121,6 +141,8 @@ def main():
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
         if args.check_workspace_unavailable:
             check_workspace_unavailable(cli, work)
+        if args.native_pty:
+            native_pty_smoke(cli, tui, work)
 
 
 if __name__ == "__main__":
