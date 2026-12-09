@@ -248,6 +248,12 @@ impl EventCapture {
                     TaskActivityKind::FileRead | TaskActivityKind::FileRangeRead => {
                         EventStatus::new("Activity: file read", "File read")
                     }
+                    TaskActivityKind::ActionFailed if self.is_live => {
+                        EventStatus::new("Activity: action failed", "Action failed")
+                    }
+                    TaskActivityKind::BudgetExhausted if self.is_live => {
+                        EventStatus::new("Activity: action budget exhausted", "Budget limit")
+                    }
                     // A continuation marker can arrive in the same batch as
                     // the action it followed; do not replace that action label.
                     TaskActivityKind::Continued => self.last_activity.unwrap_or(generic),
@@ -473,6 +479,54 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(view.live_status(false).label(32), "Outcome: succeeded");
+    }
+
+    #[test]
+    fn live_action_warnings_are_visible_without_becoming_invocation_outcomes() {
+        let task = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let activity = |activity_position, kind| StreamEvent::TaskActivityRecorded {
+            task_id: task.to_string(),
+            turn_id: turn.to_string(),
+            activity_position,
+            kind,
+            tool_call_id: Some("hidden-tool-id".into()),
+        };
+        let bytes = encode([
+            activity(1, TaskActivityKind::ActionFailed),
+            activity(2, TaskActivityKind::Continued),
+            activity(3, TaskActivityKind::BudgetExhausted),
+            outcome(task),
+        ]);
+        let mut reader = JsonlEventReader::new(
+            bytes.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert_eq!(live.live_status(false).label(40), "Activity: action failed");
+        assert_eq!(live.live_status(false).label(14), "Action failed");
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert_eq!(live.live_status(false).label(14), "Action failed");
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            live.live_status(false).label(40),
+            "Activity: action budget exhausted"
+        );
+        assert_eq!(live.live_status(false).label(14), "Budget limit");
+        assert_eq!(live.text(), "[Action failed]\n[Action budget exhausted]\n");
+        live.apply(reader.next_event().unwrap().unwrap()).unwrap();
+        assert_eq!(live.live_status(false).label(32), "Outcome: succeeded");
+        let recorded = EventCapture::decode(&bytes).unwrap();
+        assert_eq!(recorded.text(), "No reply text recorded.");
+        assert_eq!(
+            recorded.recorded_status().label(32),
+            "Recorded outcome: succeeded"
+        );
     }
 
     #[test]
@@ -706,7 +760,7 @@ mod tests {
             live.display_text(),
             Some("[Text search]\n[Text search]\n[Action failed]\n")
         );
-        assert_eq!(live.live_status(false).label(32), "Activity received");
+        assert_eq!(live.live_status(false).label(32), "Activity: action failed");
         assert_eq!(
             live.live_status(true).label(32),
             "Stream ended; outcome unknown"

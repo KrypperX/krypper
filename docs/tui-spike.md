@@ -188,7 +188,9 @@ execution completion add a fixed `[Process finished]` line, not an exit code,
 a success statement or raw output. A failed action adds a fixed `[Action failed]`
 line without revealing its diagnostic or implying the final task outcome.
 The fixed `[Action budget exhausted]` line likewise describes activity, not
-the final outcome. Continuation markers do not add lines,
+the final outcome. While the task is still in progress, the latest action warning
+also appears in the live status row, even while reading older lines. An observed
+invocation outcome still takes precedence. Continuation markers do not add lines,
 and other actions retain the generic status-only label. The panel does not show paths, arguments, or tool-call IDs.
 On very short terminals the read-only view hides the title and then the
 shortcut row to preserve the outcome and as much reply space as possible.
