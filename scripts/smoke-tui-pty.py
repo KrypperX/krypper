@@ -644,7 +644,7 @@ def check_fragmented_status_row():
     if screen.rows[2].rstrip() != b"Outcome: succeeded":
         raise RuntimeError("fixture failed to reconstruct a fragmented outcome repaint")
 
-def relay_fixture_events(source, sink, result):
+def relay_fixture_events(source, sink, result, outcomes=None):
     """Host owns CLI stdout. Viewer receives a best-effort separate pipe."""
     outcome = None
     viewer_lost = False
@@ -658,6 +658,8 @@ def relay_fixture_events(source, sink, result):
                     if outcome is not None:
                         raise RuntimeError("fixture emitted two outcomes")
                     outcome = event.get("outcome")
+                    if outcomes is not None:
+                        outcomes.append(event)
                 if sink is not None:
                     try:
                         forwarded = os.write(sink, line)
@@ -1194,6 +1196,88 @@ def smoke_live_events(binary, cli):
                 print("Unix PTY: live viewer shows the real CLI saved pause without resuming it")
             finally:
                 reap(capture)
+                os.close(fd)
+                if writer is not None:
+                    os.close(writer)
+
+        # The host explicitly resumes a saved invocation; the viewer observes
+        # the host stream (including saved history) and has no resume authority.
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path(directory, "SYNTHETIC_ONLY-before.txt")
+            created = Path(directory, "SYNTHETIC_ONLY-after.txt")
+            checkpoint = Path(directory, "SYNTHETIC_ONLY-resume.json")
+            common = [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                      "--task-history-events", "--max-actions", "3"]
+            isolated = {"cwd": directory, "env": {"HOME": directory, "PATH": os.defpath}}
+            stopped = subprocess.run(
+                [*common, "--goal", "resume live view fixture", "--checkpoint-out", str(checkpoint)],
+                input=b"create SYNTHETIC_ONLY-before.txt original\ncontinue\n",
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True, **isolated,
+            )
+            paused = [event for line in stopped.stdout.splitlines()
+                      if (event := json.loads(line)).get("type") == "task_outcome"]
+            if len(paused) != 1 or paused[0].get("outcome") != "paused":
+                raise RuntimeError("the explicit resume fixture did not produce one saved pause")
+            if previous.read_text(encoding="utf-8") != "original" or created.exists():
+                raise RuntimeError("the saved fixture effects did not match the expected pause")
+            saved = checkpoint.read_bytes()
+            previous.write_text("edited between invocations", encoding="utf-8")
+
+            fd, writer = os.pipe()
+            relay = None
+            outcome_events = []
+            relayed = []
+            try:
+                os.set_blocking(fd, False)
+                os.set_blocking(writer, False)
+                capture = viewer(fd)
+                screen = StatusRow(32, rows=(2, 3, 4, 5))
+                screen.wait_for(master, b"Waiting for task activity")
+                producer = subprocess.Popen(
+                    [*common, "--resume", str(checkpoint)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    **isolated,
+                )
+                relay = threading.Thread(
+                    target=relay_fixture_events,
+                    args=(producer.stdout, writer, relayed, outcome_events),
+                    daemon=True,
+                )
+                relay.start()
+                writer = None
+                producer.stdin.write(b"read SYNTHETIC_ONLY-before.txt\n"
+                                     b"create SYNTHETIC_ONLY-after.txt resumed\ncomplete done\n")
+                producer.stdin.close()
+                if producer.wait(timeout=5) != 0:
+                    raise RuntimeError("the real CLI did not complete its explicit resume")
+                relay.join(timeout=5)
+                if relay.is_alive() or relayed != [("succeeded", False)] or len(outcome_events) != 1:
+                    raise RuntimeError("the native viewer did not receive one real resumed outcome")
+                outcome = outcome_events[0]
+                if (outcome["task_id"] != paused[0]["task_id"]
+                        or outcome["turn_id"] == paused[0]["turn_id"]):
+                    raise RuntimeError("the resume did not keep the task and start a new turn")
+                # The stream projects the earlier create as history, then
+                # the new read and create. The unchanged prior file proves
+                # that showing the history is not replaying the effects.
+                screen.wait_for(master, b"[File created]", row=3)
+                screen.wait_for(master, b"[File read]", row=4)
+                screen.wait_for(master, b"[File created]", row=5)
+                screen.wait_for(master, b"Outcome: succeeded")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("the resumed invocation viewer did not restore the terminal")
+                if (checkpoint.read_bytes() != saved
+                        or previous.read_text(encoding="utf-8") != "edited between invocations"
+                        or created.read_text(encoding="utf-8") != "resumed"):
+                    raise RuntimeError("explicit resume replayed a prior action or mutated the checkpoint")
+                print("Unix PTY: explicit CLI resume streams the same task's new turn without replay")
+            finally:
+                reap(capture)
+                reap(producer)
+                if relay is not None:
+                    relay.join(timeout=5)
                 os.close(fd)
                 if writer is not None:
                     os.close(writer)
