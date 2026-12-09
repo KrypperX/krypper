@@ -129,7 +129,9 @@ fn native_terminal_guard_restores_after_unwind() {
         assert_eq!(available, 0, "the fixture must not have queued input");
     }
     let restored = terminal_mode(slave.as_raw_fd());
-    drop(slave);
+
+    // Keep the slave open until the cleanup bytes have been captured: closing
+    // the last slave can flush the output queue before the master reads it.
 
     // SAFETY: master owns a live descriptor; only this test uses its flags.
     assert_eq!(
@@ -138,11 +140,14 @@ fn native_terminal_guard_restores_after_unwind() {
     );
     let mut output = Vec::new();
     if let Err(error) = master.read_to_end(&mut output) {
-        // Linux may return EIO rather than EOF when its last slave has closed.
-        assert!(
-            error.raw_os_error() == Some(libc::EIO) || error.kind() == io::ErrorKind::WouldBlock
+        // With the slave still open, WouldBlock marks the end of queued output.
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::WouldBlock,
+            "PTY drain: {error}"
         );
     }
+    drop(slave);
     assert!(
         status.success(),
         "fixture failed: {}",
