@@ -591,6 +591,11 @@ fn interact(
     let mut local_activity = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut local_started = false;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut working_pulse = local_read::WorkingPulse::default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let reduced_motion =
+        std::env::var_os("KRYPPER_TUI_REDUCED_MOTION").is_some_and(|value| value == "1");
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = local_workspace;
     let mut next_step = None;
@@ -635,6 +640,15 @@ fn interact(
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let local_busy = pending_local.is_some();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let show_pulse = local_started
+                && !reduced_motion
+                && pending_local
+                    .as_ref()
+                    .is_some_and(|read| !read.cancellation_requested());
+            redraw |= working_pulse.update(Instant::now(), show_pulse);
+        }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let local_busy = false;
         let accepts_input = next_step.is_none() && !local_busy;
@@ -669,6 +683,8 @@ fn interact(
                         conversation,
                         if local_busy && !local_started {
                             view::ComposerStatus::Starting
+                        } else if let Some(bright) = working_pulse.bright() {
+                            view::ComposerStatus::LocalWorking { bright }
                         } else {
                             view::ComposerStatus::Task(if local_busy {
                                 Some(krypper::task_lifecycle::TaskState::Running)
