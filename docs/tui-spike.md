@@ -3,6 +3,10 @@
 Use `krypper-tui --help` (or `-h`) to see the modes available on your platform
 without taking over the terminal.
 
+Run `krypper-tui --version` to check the built package version without an
+interactive terminal. It uses the same Cargo package version as
+`krypper --version`, not a Git revision or release channel.
+
 Run the separate, opt-in binary from an interactive terminal:
 
 ```sh

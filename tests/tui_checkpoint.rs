@@ -18,6 +18,7 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
     assert!(help.stderr.is_empty());
     let text = String::from_utf8(help.stdout).unwrap();
     assert!(text.contains("krypper-tui --take-terminal"));
+    assert!(text.contains("krypper-tui --version"));
     assert!(text.contains("does not connect a model"));
     assert!(!text.contains('\x1b'));
 
@@ -49,6 +50,41 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
             assert!(!diagnostic.contains(platform_option), "{diagnostic}");
         }
         assert!(!diagnostic.contains('\x1b'));
+    }
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn tui_version_matches_the_cli_package_without_taking_over_a_terminal() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cli = Command::new(env!("CARGO_BIN_EXE_krypper"))
+        .current_dir(workspace.path())
+        .arg("--version")
+        .output()
+        .unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+            .current_dir(workspace.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let tui = invoke(&["--version"]);
+    let package = env!("CARGO_PKG_VERSION");
+    assert!(cli.status.success(), "{:?}", cli.stderr);
+    assert!(tui.status.success(), "{:?}", tui.stderr);
+    assert!(cli.stderr.is_empty() && tui.stderr.is_empty());
+    assert_eq!(cli.stdout, format!("krypper {package}\n").as_bytes());
+    assert_eq!(tui.stdout, format!("krypper-tui {package}\n").as_bytes());
+
+    for args in [
+        ["--version", "--take-terminal"],
+        ["--take-terminal", "--version"],
+    ] {
+        let rejected = invoke(&args);
+        assert!(!rejected.status.success(), "{args:?}");
+        assert!(rejected.stdout.is_empty(), "{args:?}");
+        assert!(!rejected.stderr.contains(&0x1b), "{args:?}");
     }
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
 }
