@@ -1,10 +1,12 @@
-//! Opt-in terminal preview and read-only event views; the regular CLI is unchanged.
+//! Opt-in terminal preview, local read pilot, and read-only event views.
 
 mod adapter;
 mod capture;
 mod editor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod live;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod local_read;
 mod terminal_output;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod terminal_panic_tests;
@@ -70,6 +72,29 @@ fn run() -> io::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         (Some(option), None, None, None) if option == "--take-terminal" => run_interactive(None),
+        (Some(take), Some(mode), Some(root), None)
+            if take == "--take-terminal" && mode == "--read-local" =>
+        {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let root = std::path::PathBuf::from(root);
+                if !root.is_absolute() || !root.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "local read needs an absolute directory",
+                    ));
+                }
+                run_interactive(Some(EventInput::LocalRead(root)))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = root;
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "local read is available only on Linux and macOS",
+                ))
+            }
+        }
         (Some(take), Some(view), Some(fd), None)
             if take == "--take-terminal"
                 && (view == "--view-events-fd" || view == "--follow-events-fd") =>
@@ -123,7 +148,11 @@ fn write_help(mut output: impl Write) -> io::Result<()> {
          krypper-tui --inspect-checkpoint FILE\n\n\
          Use an inherited read-only descriptor (FD >= 3): a regular file for\n\
          recorded events or a nonblocking pipe for live events. Checkpoint\n\
-         inspection prints saved identity and state without resuming the task."
+         inspection prints saved identity and state without resuming the task.\n\n\
+         Local task pilot (Linux and macOS):\n  \
+         krypper-tui --take-terminal --read-local WORKSPACE\n\n\
+         Submit one relative file path at a time from an absolute workspace.\n\
+         No model, file contents, or workspace changes."
     )?;
     output.flush()
 }
@@ -132,6 +161,8 @@ enum EventInput {
     Recorded(i32),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Live(i32),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    LocalRead(std::path::PathBuf),
 }
 
 enum EventView {
@@ -218,10 +249,19 @@ fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
             "krypper-tui requires an interactive terminal",
         ));
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut local = None;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let local: Option<std::path::PathBuf> = None;
     let mut events = match event_input {
         Some(EventInput::Recorded(fd)) => Some(EventView::Recorded(EventCapture::from_fd(fd)?)),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some(EventInput::Live(fd)) => Some(EventView::Live(live::LiveEvents::from_fd(fd)?)),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some(EventInput::LocalRead(root)) => {
+            local = Some(root);
+            None
+        }
         None => None,
     };
     // The caller explicitly grants exclusive use of an ordinary terminal screen.
@@ -251,7 +291,7 @@ fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
             let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
             match &mut events {
                 Some(events) => view_events(&mut terminal, &shutdown, events),
-                None => interact(&mut terminal, &shutdown),
+                None => interact(&mut terminal, &shutdown, local.as_deref()),
             }
         },
         || guard.finish(),
@@ -539,12 +579,19 @@ fn view_events(
 fn interact(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
+    local_workspace: Option<&Path>,
 ) -> io::Result<ExitCode> {
     let mut input = Editor::default();
     let mut reply = view::ReplyViewport::default();
     let mut prompt = String::new();
     let mut history = view::PreviewHistory::default();
     let mut run: Option<Run> = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut local_result: Option<local_read::ReadResult> = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut invalid_local_path = false;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = local_workspace;
     let mut next_step = None;
     let mut redraw = true;
 
@@ -567,6 +614,27 @@ fn interact(
             let snapshot = run.as_ref().map(Run::snapshot).transpose()?;
             let transcript = run.as_ref().map(Run::text);
             terminal.draw(|frame| {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if local_workspace.is_some() {
+                    let previous = local_result
+                        .as_ref()
+                        .map_or("", |result| result.text.as_str());
+                    let conversation =
+                        local_read::conversation(&history, &prompt, previous, invalid_local_path);
+                    view::render_state(
+                        frame,
+                        input.text(),
+                        input.cursor(),
+                        conversation,
+                        if invalid_local_path {
+                            None
+                        } else {
+                            local_result.as_ref().and_then(|result| result.state)
+                        },
+                        &mut reply,
+                    );
+                    return;
+                }
                 view::render(
                     frame,
                     input.text(),
@@ -628,6 +696,25 @@ fn interact(
                             && next_step.is_none()
                             && !input.text().trim().is_empty() =>
                     {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(workspace) = local_workspace {
+                            match local_read::submit(workspace, input.text()) {
+                                Ok(result) => {
+                                    if let Some(previous) = local_result.as_ref() {
+                                        if let Some(state) = previous.state {
+                                            history.record(&prompt, &previous.text, state);
+                                        }
+                                    }
+                                    prompt = input.take();
+                                    reply = view::ReplyViewport::default();
+                                    local_result = Some(result);
+                                    invalid_local_path = false;
+                                }
+                                Err(()) => invalid_local_path = true,
+                            }
+                            redraw = true;
+                            continue;
+                        }
                         if let Some(previous) = run.as_ref() {
                             history.record(&prompt, &previous.text(), previous.snapshot()?.state);
                         }

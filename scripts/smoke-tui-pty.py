@@ -1549,6 +1549,47 @@ def smoke_stalled_stderr(binary):
         os.close(read_fd)
 
 
+def smoke_local_read(binary):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        (root / "ok.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+        master, slave = pty.openpty()
+        before = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [str(binary), "--take-terminal", "--read-local", str(root)],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                start_new_session=True,
+                env={**os.environ, "TERM": "xterm-256color"},
+            )
+            screen = StatusRow(80, rows=(2, 3, 4, 21, 22), track_prompt_marker=True)
+            screen.wait_for(master, b" Krypper local read", row=2)
+            os.write(master, b"ok.txt\x0fextra\r")
+            screen.wait_for(master, b" Enter one relative file path.", row=4)
+            screen.wait_for(master, b"   extra", row=22)
+            # Clear the preserved invalid draft through the editor.
+            os.write(master, b"\x7f" * len(b"ok.txt\nextra") + b"ok.txt\r")
+            screen.wait_for(master, b" succeeded", row=21)
+            screen.wait_for(master, b" Krypper: [File read]", row=3)
+            os.write(master, b"missing.txt\r")
+            screen.wait_for(master, b" failed", row=21)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
+                raise RuntimeError("local read did not restore the terminal")
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            os.close(master)
+            os.close(slave)
+    print("Unix PTY: local read submits a real successful and failed task, rejects multiline paths, restores terminal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -1562,6 +1603,7 @@ def main():
     if args.measure_linux:
         measure_idle_live_view(binary)
     smoke_compact(binary)
+    smoke_local_read(binary)
     smoke_short_preview_resize(binary)
     smoke_event_capture(binary)
     smoke_diff_reply_styles(binary)
