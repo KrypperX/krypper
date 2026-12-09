@@ -138,33 +138,42 @@ fn content_area(area: Rect) -> Rect {
 /// Style only complete, simple fences in recorded reply text. Keep the
 /// original text and line breaks, so wrapping/navigation remain unchanged.
 pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
-    const FENCE: &str = "```";
     let mut presented = Text::raw(text);
-    let mut opening: Option<usize> = None;
+    let mut opening: Option<(usize, u8, usize)> = None;
     for (index, line) in text.lines().enumerate() {
-        if let Some(start) = opening {
-            if line.trim_end_matches([' ', '\t']) == FENCE {
-                let marker = Style::default().add_modifier(Modifier::BOLD);
-                presented.lines[start].style = marker;
-                presented.lines[index].style = marker;
+        let Some((kind, width, suffix)) = recorded_fence_prefix(line) else {
+            continue;
+        };
+        let suffix = suffix.trim_matches([' ', '\t']);
+        if let Some((start, open_kind, open_width)) = opening {
+            if kind == open_kind && width >= open_width && suffix.is_empty() {
+                let style = Style::default().add_modifier(Modifier::BOLD);
+                presented.lines[start].style = style;
+                presented.lines[index].style = style;
                 for code in &mut presented.lines[start + 1..index] {
                     code.style = Style::default().fg(Color::Cyan);
                 }
                 opening = None;
             }
-        } else if let Some(label) = line.strip_prefix(FENCE) {
-            let label = label.trim_matches([' ', '\t']);
-            // Only an optional simple language label, never arbitrary inline
-            // text, a longer delimiter, links, or indentation.
-            if label
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
-            {
-                opening = Some(index);
-            }
+        } else if suffix
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
+        {
+            // The optional suffix is a simple language label, not markup.
+            opening = Some((index, kind, width));
         }
     }
     presented
+}
+
+fn recorded_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
+    let kind = *line.as_bytes().first()?;
+    if !matches!(kind, b'`' | b'~') {
+        return None;
+    }
+    let width = line.bytes().take_while(|&byte| byte == kind).count();
+    // The counted prefix is ASCII, so width is a valid character boundary.
+    (width >= 3).then(|| (kind, width, &line[width..]))
 }
 
 pub(super) fn render_events<'a>(
@@ -488,6 +497,37 @@ mod tests {
                 Paragraph::new(raw.clone()).wrap(wrap).line_count(width),
             );
         }
+    }
+
+    #[test]
+    fn recorded_fences_close_only_with_compatible_delimiters() {
+        let text = "~~~~text\n  ```\n~~~\n~~~~bad\ninside\n~~~~~\nnormal\n````rs\n```\n~~~~~\n````\n~~unclosed";
+        let styled = recorded_reply_text(text);
+        assert_eq!(
+            styled
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            text.lines().collect::<Vec<_>>(),
+        );
+        for row in [0, 5, 7, 10] {
+            assert!(styled.lines[row]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD));
+        }
+        for row in [1, 2, 3, 4, 8, 9] {
+            assert_eq!(styled.lines[row].style.fg, Some(Color::Cyan));
+        }
+        for row in [6, 11] {
+            assert_eq!(styled.lines[row].style, Style::default());
+        }
+        let unclosed = recorded_reply_text("~~~~txt\ntext\n~~~\n`````\n~~~~label");
+        assert!(unclosed
+            .lines
+            .iter()
+            .all(|line| line.style == Style::default()));
     }
 
     #[test]

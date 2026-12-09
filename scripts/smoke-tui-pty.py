@@ -351,7 +351,7 @@ def smoke_event_capture(binary):
 
             events = [
                 dict(version=1, sequence=1, type="text_delta", item_id="reply",
-                     text="CAPTURED-REPLY\n```text\n  CODE-LINE\n```\nAFTER-CODE"),
+                     text="CAPTURED-REPLY\n~~~~text\n  CODE-LINE\n```\n~~~~~\nAFTER-CODE"),
                 dict(
                     version=1, sequence=2, type="task_outcome",
                     task_id="00000000-0000-4000-8000-000000000001",
@@ -370,21 +370,22 @@ def smoke_event_capture(binary):
                 )
                 # Collect through the final cursor move in the initial frame.
                 output = wait_for(master, b"\x1b[23;79H")
-                screen = StatusRow(80, rows=(1, 2, 3, 4, 5, 6, 7, 8, 24))
+                screen = StatusRow(80, rows=(1, 2, 3, 4, 5, 6, 7, 8, 9, 24))
                 screen.feed(output)
                 if (
                     screen.rows[1].strip() or screen.rows[24].strip()
                     or screen.rows[2].rstrip() != b" Captured events (read-only)"
                     or screen.rows[3].rstrip() != b" Recorded outcome: succeeded"
                     or screen.rows[4].rstrip() != b" CAPTURED-REPLY"
-                    or screen.rows[5].rstrip() != b" ```text"
+                    or screen.rows[5].rstrip() != b" ~~~~text"
                     or screen.rows[6].rstrip() != b"   CODE-LINE"
                     or screen.rows[7].rstrip() != b" ```"
-                    or screen.rows[8].rstrip() != b" AFTER-CODE"
+                    or screen.rows[8].rstrip() != b" ~~~~~"
+                    or screen.rows[9].rstrip() != b" AFTER-CODE"
                 ):
                     raise RuntimeError("wide recorded viewer lost its inset, outcome or reply")
                 print("Unix PTY 80x24: recorded viewer shows inset, outcome and reply")
-                print("Unix PTY: recorded viewer keeps code fence text and indentation")
+                print("Unix PTY: recorded viewer keeps tilde and inner backtick fences literal")
                 os.write(master, b"\x1b")
                 output += wait_for(master, b"\x1b[?1049l")
                 if (
