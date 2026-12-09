@@ -47,6 +47,27 @@ class ReleaseChecksumsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertFalse(result.stdout)
 
+    def test_rejects_nonportable_names_without_replacing_the_manifest(self):
+        manifest = self.root / "SHA256SUMS"
+        manifest.write_bytes(b"prior manifest\n")
+        for invalid in ("NUL", "nul.tar.gz", "Con.ZIP", "pRn.zip", "aux.txt",
+                        "com1.zip", "LPT9", "candidate.zip."):
+            with self.subTest(invalid=invalid):
+                result = self.run_checksums("--write", "a.tar.gz", invalid)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"expected a portable artifact basename", result.stderr)
+                self.assertEqual(manifest.read_bytes(), b"prior manifest\n")
+        self.assertEqual(list(self.root.glob(".SHA256SUMS.*")), [])
+
+    def test_allows_names_that_merely_start_like_a_device(self):
+        for name in ("console.zip", "COM10.zip", "LPT10.tar.gz", "aux-data.zip"):
+            (self.root / name).write_bytes(b"payload")
+            with self.subTest(name=name):
+                result = self.run_checksums(name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.endswith(f"  {name}\n".encode("ascii")))
+
     def test_symbolic_link_is_not_a_staged_artifact(self):
         alias = self.root / "alias.tar.gz"
         try:
