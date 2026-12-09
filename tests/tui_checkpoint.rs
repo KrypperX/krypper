@@ -188,7 +188,20 @@ mod supported {
         );
         assert!(!path.join("second.txt").exists());
 
-        let resumed = task_cli(
+        let fallback = std::env::var_os("KRYPPER_TEST_HEADLESS_CLI")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+        let cli = Path::new(env!("CARGO_BIN_EXE_krypper"));
+        if let Some(headless) = &fallback {
+            assert!(headless.is_absolute(), "test binary path must be absolute");
+            assert!(headless.is_file(), "headless test binary is missing");
+            assert_ne!(
+                headless.canonicalize().unwrap(),
+                cli.canonicalize().unwrap()
+            );
+        }
+        let resumed = task_cli_with(
+            fallback.as_deref().unwrap_or(cli),
             path,
             &["--resume", "resume.json"],
             b"read first.txt\ncreate second.txt after resume\ncomplete done\n",
@@ -208,13 +221,25 @@ mod supported {
             "after resume"
         );
         assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
+        if fallback.is_some() {
+            println!("Renderer-free CLI resumed the inspected checkpoint without replay");
+        }
     }
 
     fn task_cli(workspace: &Path, args: &[&str], input: &[u8]) -> Output {
+        task_cli_with(
+            Path::new(env!("CARGO_BIN_EXE_krypper")),
+            workspace,
+            args,
+            input,
+        )
+    }
+
+    fn task_cli_with(binary: &Path, workspace: &Path, args: &[&str], input: &[u8]) -> Output {
         use std::io::Write;
         use std::process::Stdio;
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_krypper"))
+        let mut child = Command::new(binary)
             .current_dir(workspace)
             .args([
                 "task",

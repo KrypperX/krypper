@@ -293,6 +293,13 @@ the regular CLI command, configuration and checkpoint format do not change.
 
 ## Verification
 
+Linux CI also keeps a copy of the default CLI before enabling the TUI. The
+checkpoint test saves with the opt-in build, inspects the checkpoint without
+writing it, and resumes the same task with that separate default CLI. It
+checks that the resumed turn does not replay the earlier file effect. This
+tests a same-revision build switch, not compatibility across releases or
+persistence of unsent TUI drafts.
+
 The default CLI does not pull in Ratatui or Crossterm. The existing Verify
 matrix checks both dependency graphs on each host. To repeat locally from
 the repository root, run:
