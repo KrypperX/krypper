@@ -8,6 +8,18 @@ import sys
 import tempfile
 
 
+# Windows reserves these stems even with extensions; the ASCII basename rule
+# already excludes the superscript digit variants.
+# https://learn.microsoft.com/windows/win32/fileio/naming-a-file
+WINDOWS_DEVICE_STEM = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])")
+
+
+def portable_artifact_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or name.endswith("."):
+        return False
+    return not WINDOWS_DEVICE_STEM.fullmatch(name.partition(".")[0].upper())
+
+
 def checksum(path):
     digest = hashlib.sha256()
     with path.open("rb") as artifact:
@@ -43,7 +55,7 @@ def main():
     lines = []
     manifest = args.directory / "SHA256SUMS"
     for name in sorted(args.artifacts):
-        if name == "SHA256SUMS" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        if name == "SHA256SUMS" or not portable_artifact_name(name):
             parser.error("expected a portable artifact basename other than SHA256SUMS")
         path = args.directory / name
         if path.is_symlink() or not path.is_file():
