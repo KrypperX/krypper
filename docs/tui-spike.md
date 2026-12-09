@@ -406,8 +406,10 @@ metadata and the actual task outcome, not file contents. A read or action
 failure can appear in the timeline while the worker is still running, without
 implying a successful or failed invocation. A multiline or invalid path is
 not submitted and the draft remains available for editing.
-Only one local read can run at a time. Esc exits and restores the terminal
-without waiting for an in-flight read to return. This does not claim that a
-blocked filesystem read was cancelled. This pilot does not provide model
+Only one local read can run at a time. Ctrl+C requests cancellation at the
+next safe task boundary; it does not interrupt a filesystem call that is
+already blocked. The UI reports cancellation only after the host records it.
+Esc exits and restores the terminal without waiting for an in-flight read to
+return and is not a cancellation request. This pilot does not provide model
 requests or checkpoint resume. The scripted preview and read-only viewers do
 not submit work.

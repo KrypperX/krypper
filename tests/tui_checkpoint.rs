@@ -373,7 +373,10 @@ fn inspection_cannot_be_combined_with_terminal_takeover() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local_read_host {
-    use krypper::cli::{run_tui_local_read, LocalReadWorkspace};
+    use krypper::cli::{
+        run_tui_local_read, run_tui_local_read_cancellable, LocalReadCancellation,
+        LocalReadWorkspace,
+    };
     use krypper::streaming::{StreamEnvelope, StreamEvent, TaskInvocationOutcome};
     use krypper::task_lifecycle::TaskActivityKind;
     use std::io;
@@ -389,6 +392,44 @@ mod local_read_host {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         (code, output, events)
+    }
+
+    #[test]
+    fn prebinding_cancel_targets_only_one_local_invocation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("input.txt"), "do not read this yet").unwrap();
+        let workspace = LocalReadWorkspace::capture(dir.path()).unwrap();
+        let control = LocalReadCancellation::default();
+        control.request();
+        let mut output = Vec::new();
+        let code =
+            run_tui_local_read_cancellable(&workspace, "input.txt", &mut output, &control).unwrap();
+        assert_eq!(code, 130);
+        let output = String::from_utf8(output).unwrap();
+        let events: Vec<StreamEnvelope> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(matches!(
+            events.last().map(|event| &event.event),
+            Some(StreamEvent::TaskOutcome {
+                outcome: TaskInvocationOutcome::Cancelled,
+                ..
+            })
+        ));
+        assert!(!events.iter().any(|event| matches!(
+            event.event,
+            StreamEvent::TaskActivityRecorded {
+                kind: TaskActivityKind::FileRead,
+                ..
+            }
+        )));
+        let mut reused = Vec::new();
+        assert!(
+            run_tui_local_read_cancellable(&workspace, "input.txt", &mut reused, &control).is_err()
+        );
+        assert!(reused.is_empty());
+        assert_eq!(read(dir.path(), "input.txt").0, 0);
     }
 
     #[test]
