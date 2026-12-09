@@ -158,12 +158,37 @@ mod tests {
         assert_eq!(view.presentation().1.label(32), "Outcome: succeeded");
         assert!(view.reply_finished());
         assert!(!view.update().unwrap(), "empty open pipe must not repaint");
+        // Model a writer briefly still held elsewhere. Closing the original
+        // handle does not by itself make the pipe disconnected.
+        let additional_writer = write.try_clone().unwrap();
         drop(write);
         assert!(
             !view.update().unwrap(),
-            "EOF may not replace an observed outcome"
+            "a remaining writer must not repaint"
         );
-        assert!(view.next_poll().is_none());
+        assert!(
+            view.next_poll().is_some(),
+            "a writer still holds the pipe open"
+        );
+        drop(additional_writer);
+
+        // Another concurrently spawned PTY child can briefly inherit a
+        // descriptor before exec closes it. Observe EOF without assuming
+        // that the very first nonblocking read after drop can see it.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(
+                !view.update().unwrap(),
+                "EOF must not replace an observed outcome"
+            );
+            if view.next_poll().is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "pipe did not reach EOF");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(view.presentation().1.label(32), "Outcome: succeeded");
+        assert!(view.reply_finished());
     }
 
     #[test]
