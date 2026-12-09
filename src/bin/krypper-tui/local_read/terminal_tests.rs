@@ -181,7 +181,9 @@ fn exercise_local_control(name: &str, control: LocalControl) {
             wait_for_markers(&mut master, &[b"[Cancelled]", b"[File", b"succeeded"])?;
             master.write_all(b"\x1b")?;
         } else if control == LocalControl::Resize {
-            wait_for_markers(&mut master, &[b"[File", b"running"])?;
+            // Reduced motion must keep a real running status and the
+            // activity visible without drawing the colored working dot.
+            wait_for_markers_without(&mut master, &[b"[File", b"running"], "●".as_bytes())?;
             for (rows, cols, cancel_hint, exit_hint) in [
                 (
                     9,
@@ -205,7 +207,7 @@ fn exercise_local_control(name: &str, control: LocalControl) {
                 // Spaces can be cursor jumps in the backend's output.
                 // Require a fresh clear and both hints at the new row,
                 // not just words left over in bytes from the prior frame.
-                wait_for_markers(
+                wait_for_markers_without(
                     &mut master,
                     &[
                         b"\x1b[2J",
@@ -215,6 +217,7 @@ fn exercise_local_control(name: &str, control: LocalControl) {
                         cancel_hint,
                         exit_hint,
                     ],
+                    "●".as_bytes(),
                 )?;
             }
             // The worker is still held before reporting a terminal result.
@@ -309,6 +312,22 @@ fn wait_for_bytes(master: &mut File, marker: &[u8]) -> io::Result<()> {
 }
 
 fn wait_for_markers(master: &mut File, markers: &[&[u8]]) -> io::Result<()> {
+    wait_for_output(master, markers, None)
+}
+
+fn wait_for_markers_without(
+    master: &mut File,
+    markers: &[&[u8]],
+    forbidden: &[u8],
+) -> io::Result<()> {
+    wait_for_output(master, markers, Some(forbidden))
+}
+
+fn wait_for_output(
+    master: &mut File,
+    markers: &[&[u8]],
+    forbidden: Option<&[u8]>,
+) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut collected = Vec::new();
     let mut buf = [0; 4096];
@@ -331,6 +350,15 @@ fn wait_for_markers(master: &mut File, markers: &[&[u8]]) -> io::Result<()> {
             break;
         }
         collected.extend_from_slice(&buf[..received]);
+        if forbidden.is_some_and(|forbidden| {
+            collected
+                .windows(forbidden.len())
+                .any(|bytes| bytes == forbidden)
+        }) {
+            return Err(io::Error::other(
+                "unexpected working dot with reduced motion",
+            ));
+        }
         if markers.iter().all(|marker| {
             collected
                 .windows(marker.len())
