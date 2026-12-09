@@ -277,7 +277,10 @@ fn diff_hunk_counts(text: &str) -> Option<(usize, usize)> {
         {
             return None;
         }
-        count.parse().ok()
+        let start = start.parse::<usize>().ok()?;
+        let count = count.parse::<usize>().ok()?;
+        // Zero denotes an empty range, never the start of populated lines.
+        (start != 0 || count == 0).then_some(count)
     };
     Some((
         count(old.strip_prefix('-')?)?,
@@ -732,6 +735,19 @@ mod tests {
         for row in [3, 5, 6, 7, 10] {
             assert_eq!(styled.lines[row].style.fg, Some(Color::Cyan));
         }
+    }
+
+    #[test]
+    fn populated_diff_ranges_cannot_start_at_zero() {
+        for header in ["@@ -0 +1 @@", "@@ -1 +0 @@", "@@ -0,1 +1,1 @@"] {
+            assert_eq!(diff_hunk_counts(header), None);
+            let input = format!("~~~diff\n{header}\n-old\n+new\n~~~");
+            let styled = recorded_reply_text(&input, &[]);
+            assert_eq!(styled.lines[2].style.fg, Some(Color::Cyan));
+            assert_eq!(styled.lines[3].style.fg, Some(Color::Cyan));
+        }
+        assert_eq!(diff_hunk_counts("@@ -0,0 +1 @@"), Some((0, 1)));
+        assert_eq!(diff_hunk_counts("@@ -1 +0,0 @@"), Some((1, 0)));
     }
 
     #[test]
