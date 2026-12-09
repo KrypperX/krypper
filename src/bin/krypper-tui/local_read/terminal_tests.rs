@@ -103,7 +103,7 @@ fn exercise_local_control(name: &str, cancel: bool) {
         if cancel {
             // The worker waits before the task starts. Ctrl+C queues one
             // request; the real host handles it when the TaskSession binds.
-            wait_for_bytes(&mut master, b"running")?;
+            wait_for_markers(&mut master, &[b"starting", b"Ctrl+C:"])?;
             master.write_all(b"\x03")?;
             wait_for_bytes(&mut master, b"cancelled")?;
             // The fixture delays only the first path. The same PTY can
@@ -114,7 +114,7 @@ fn exercise_local_control(name: &str, cancel: bool) {
         } else {
             // The real task host read a file, but its sink has not returned.
             // The pilot must still show the activity and remain exitable.
-            wait_for_bytes(&mut master, b"[File")?;
+            wait_for_markers(&mut master, &[b"running", b"[File"])?;
             // SAFETY: child is still owned by the test and has installed the handler.
             if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
                 return Err(io::Error::last_os_error());
