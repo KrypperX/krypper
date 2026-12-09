@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 
 pub(super) const BLOCKED_CHILD: &str = "KRYPPER_TEST_LOCAL_READ_BLOCKED_CHILD";
 pub(super) const PENDING_PATH: &str = "pending.txt";
-pub(super) const RELEASE_FILE: &str = "release-test-worker";
+const WARMUP_PATHS: [&str; 2] = ["first.txt", "second.txt"];
+
+pub(super) fn release_path(name: &str) -> Option<String> {
+    (name == PENDING_PATH || WARMUP_PATHS.contains(&name)).then(|| format!("release-{name}"))
+}
 
 #[test]
 fn shutdown_restores_pty_while_local_worker_is_pending() {
@@ -105,7 +109,7 @@ fn exercise_local_control(name: &str, control: LocalControl) {
         std::fs::write(temp.path().join("next.txt"), "not rendered either").unwrap();
     }
     if control == LocalControl::Scrollback {
-        for name in ["first.txt", "second.txt"] {
+        for name in WARMUP_PATHS {
             std::fs::write(temp.path().join(name), "not rendered either").unwrap();
         }
     }
@@ -137,9 +141,14 @@ fn exercise_local_control(name: &str, control: LocalControl) {
     let result = (|| -> io::Result<()> {
         wait_for_bytes(&mut master, b"local")?;
         if control == LocalControl::Scrollback {
-            for name in ["first.txt", "second.txt"] {
+            for name in WARMUP_PATHS {
                 write!(master, "{name}\r")?;
-                wait_for_markers(&mut master, &[name.as_bytes(), b"succeeded"])?;
+                // Observe a distinct running frame before releasing each
+                // worker. A fast result can otherwise retain succeeded
+                // unchanged, so the renderer would emit no such bytes.
+                wait_for_markers(&mut master, &[name.as_bytes(), b"running"])?;
+                std::fs::write(temp.path().join(release_path(name).unwrap()), b"")?;
+                wait_for_bytes(&mut master, b"succeeded")?;
             }
         }
         write!(master, "{PENDING_PATH}\r")?;
@@ -147,7 +156,7 @@ fn exercise_local_control(name: &str, control: LocalControl) {
             wait_for_markers(&mut master, &[b"running", b"[File"])?;
             master.write_all(b"\x1b[1;5H")?;
             wait_for_bytes(&mut master, b"\x1b[1;6Hfirst.txt")?;
-            std::fs::write(temp.path().join(RELEASE_FILE), b"")?;
+            std::fs::write(temp.path().join(release_path(PENDING_PATH).unwrap()), b"")?;
             wait_for_bytes(&mut master, b"succeeded")?;
             // If completion had already jumped to the latest turn, its
             // transcript would have been drawn before the succeeded status.
