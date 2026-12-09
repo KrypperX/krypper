@@ -242,6 +242,11 @@ impl EventView {
 }
 
 fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    if matches!(event_input, Some(EventInput::Recorded(_))) {
+        // An interactive terminal cannot make the descriptor backend available.
+        return Err(capture::unsupported_capture_view());
+    }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

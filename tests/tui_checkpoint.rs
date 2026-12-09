@@ -90,6 +90,38 @@ fn windows_local_read_rejects_before_takeover_and_names_the_scripted_preview() {
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_event_views_explain_unsupported_platform_before_terminal_checks() {
+    let workspace = tempfile::tempdir().unwrap();
+    for (mode, expected) in [
+        (
+            "--view-events-fd",
+            "event capture view is available only on Linux and macOS",
+        ),
+        (
+            "--follow-events-fd",
+            "live event view is available only on Linux and macOS",
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+            .current_dir(workspace.path())
+            .args(["--take-terminal", mode, "3"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{mode}");
+        assert!(result.stdout.is_empty(), "{mode}");
+        let diagnostic = String::from_utf8(result.stderr).unwrap();
+        assert!(diagnostic.contains(expected), "{mode}: {diagnostic}");
+        assert!(
+            !diagnostic.contains("requires an interactive terminal"),
+            "{mode}"
+        );
+        assert!(!diagnostic.contains('\x1b'), "{mode}");
+    }
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn tui_version_matches_the_cli_package_without_taking_over_a_terminal() {
     let workspace = tempfile::tempdir().unwrap();
