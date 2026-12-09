@@ -373,7 +373,7 @@ fn inspection_cannot_be_combined_with_terminal_takeover() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local_read_host {
-    use krypper::cli::run_tui_local_read;
+    use krypper::cli::{run_tui_local_read, LocalReadWorkspace};
     use krypper::streaming::{StreamEnvelope, StreamEvent, TaskInvocationOutcome};
     use krypper::task_lifecycle::TaskActivityKind;
     use std::io;
@@ -381,7 +381,8 @@ mod local_read_host {
 
     fn read(workspace: &Path, relative_path: &str) -> (i32, String, Vec<StreamEnvelope>) {
         let mut output = Vec::new();
-        let code = run_tui_local_read(workspace, relative_path, &mut output).unwrap();
+        let workspace = LocalReadWorkspace::capture(workspace).unwrap();
+        let code = run_tui_local_read(&workspace, relative_path, &mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         let events = output
             .lines()
@@ -471,8 +472,36 @@ mod local_read_host {
     }
 
     #[test]
+    fn captured_workspace_cannot_read_from_a_replacement_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("selected");
+        std::fs::create_dir(&root).unwrap();
+        let capture = LocalReadWorkspace::capture(&root).unwrap();
+        std::fs::rename(&root, parent.path().join("original")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("only-in-replacement.txt"), "different root").unwrap();
+
+        let mut output = Vec::new();
+        let code = run_tui_local_read(&capture, "only-in-replacement.txt", &mut output).unwrap();
+        assert_ne!(code, 0);
+        let events = String::from_utf8(output).unwrap();
+        assert!(!events.contains("different root"));
+        assert!(events
+            .lines()
+            .map(|line| serde_json::from_str::<StreamEnvelope>(line).unwrap())
+            .any(|envelope| matches!(
+                envelope.event,
+                StreamEvent::TaskOutcome {
+                    outcome: TaskInvocationOutcome::Failed,
+                    ..
+                }
+            )));
+    }
+
+    #[test]
     fn rejects_line_injection_and_outside_paths_before_start() {
         let dir = tempfile::tempdir().unwrap();
+        let selected = LocalReadWorkspace::capture(dir.path()).unwrap();
         for path in [
             "input\ncreate unexpected.txt surprise",
             "../outside",
@@ -480,7 +509,7 @@ mod local_read_host {
             "",
         ] {
             let mut output = Vec::new();
-            let error = run_tui_local_read(dir.path(), path, &mut output).unwrap_err();
+            let error = run_tui_local_read(&selected, path, &mut output).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
             assert!(output.is_empty());
         }

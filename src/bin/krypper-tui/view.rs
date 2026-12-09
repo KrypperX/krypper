@@ -311,6 +311,7 @@ pub(super) fn render(
         input_cursor,
         conversation,
         snapshot.map(|view| view.state),
+        true,
         reply,
     );
 }
@@ -321,6 +322,7 @@ pub(super) fn render_state(
     input_cursor: usize,
     conversation: Text<'_>,
     state: Option<TaskState>,
+    cancellable: bool,
     reply: &mut ReplyViewport,
 ) {
     let area = content_area(frame.area());
@@ -402,7 +404,15 @@ pub(super) fn render_state(
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
     frame.render_widget(
-        Line::from(key_hints(state == Some(TaskState::Running), keys.width)),
+        Line::from(if state == Some(TaskState::Running) && !cancellable {
+            if keys.width >= 9 {
+                "Esc: exit"
+            } else {
+                "Esc"
+            }
+        } else {
+            key_hints(state == Some(TaskState::Running), keys.width)
+        }),
         keys,
     );
 }

@@ -25,7 +25,7 @@ mod task_history;
 #[cfg(feature = "tui")]
 mod tui_local_read;
 #[cfg(feature = "tui")]
-pub use self::tui_local_read::run_tui_local_read;
+pub use self::tui_local_read::{run_tui_local_read, LocalReadWorkspace};
 mod task_routing_state;
 use self::help::{
     contains_help_before_terminator, starts_with_option, unrecognized_arguments, usage_error,

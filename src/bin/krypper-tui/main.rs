@@ -23,6 +23,7 @@ use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use editor::Editor;
+use krypper::cli::LocalReadWorkspace;
 use ratatui::backend::CrosstermBackend;
 use ratatui::text::Text;
 use ratatui::Terminal;
@@ -77,13 +78,7 @@ fn run() -> io::Result<ExitCode> {
         {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
-                let root = std::path::PathBuf::from(root);
-                if !root.is_absolute() || !root.is_dir() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "local read needs an absolute directory",
-                    ));
-                }
+                let root = LocalReadWorkspace::capture(Path::new(&root))?;
                 run_interactive(Some(EventInput::LocalRead(root)))
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -162,7 +157,7 @@ enum EventInput {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Live(i32),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    LocalRead(std::path::PathBuf),
+    LocalRead(LocalReadWorkspace),
 }
 
 enum EventView {
@@ -252,7 +247,7 @@ fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut local = None;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let local: Option<std::path::PathBuf> = None;
+    let local: Option<LocalReadWorkspace> = None;
     let mut events = match event_input {
         Some(EventInput::Recorded(fd)) => Some(EventView::Recorded(EventCapture::from_fd(fd)?)),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -291,7 +286,7 @@ fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
             let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
             match &mut events {
                 Some(events) => view_events(&mut terminal, &shutdown, events),
-                None => interact(&mut terminal, &shutdown, local.as_deref()),
+                None => interact(&mut terminal, &shutdown, local.as_ref()),
             }
         },
         || guard.finish(),
@@ -579,7 +574,7 @@ fn view_events(
 fn interact(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
-    local_workspace: Option<&Path>,
+    local_workspace: Option<&LocalReadWorkspace>,
 ) -> io::Result<ExitCode> {
     let mut input = Editor::default();
     let mut reply = view::ReplyViewport::default();
@@ -589,7 +584,9 @@ fn interact(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut local_result: Option<local_read::ReadResult> = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut invalid_local_path = false;
+    let mut local_warning = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut pending_local: Option<local_read::RunningRead> = None;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = local_workspace;
     let mut next_step = None;
@@ -610,6 +607,21 @@ fn interact(
             redraw = true;
         }
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(result) = pending_local
+            .as_ref()
+            .and_then(local_read::RunningRead::poll)
+        {
+            pending_local = None;
+            local_result = Some(result);
+            redraw = true;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let local_busy = pending_local.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let local_busy = false;
+        let accepts_input = next_step.is_none() && !local_busy;
+
         if redraw {
             let snapshot = run.as_ref().map(Run::snapshot).transpose()?;
             let transcript = run.as_ref().map(Run::text);
@@ -620,17 +632,20 @@ fn interact(
                         .as_ref()
                         .map_or("", |result| result.text.as_str());
                     let conversation =
-                        local_read::conversation(&history, &prompt, previous, invalid_local_path);
+                        local_read::conversation(&history, &prompt, previous, local_warning);
                     view::render_state(
                         frame,
                         input.text(),
                         input.cursor(),
                         conversation,
-                        if invalid_local_path {
+                        if local_busy {
+                            Some(krypper::task_lifecycle::TaskState::Running)
+                        } else if local_warning.is_some() {
                             None
                         } else {
                             local_result.as_ref().and_then(|result| result.state)
                         },
+                        false,
                         &mut reply,
                     );
                     return;
@@ -647,7 +662,9 @@ fn interact(
             redraw = false;
         }
 
-        if !shutdown.wait_for_event(next_step)? || shutdown.requested() {
+        let next_poll =
+            next_step.or_else(|| local_busy.then(|| Instant::now() + Duration::from_millis(40)));
+        if !shutdown.wait_for_event(next_poll)? || shutdown.requested() {
             continue;
         }
         let event = match event::read() {
@@ -659,7 +676,7 @@ fn interact(
         match event {
             Event::Resize(..) => redraw = true,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Event::Paste(text) if next_step.is_none() => redraw |= input.paste(&text),
+            Event::Paste(text) if accepts_input => redraw |= input.paste(&text),
             Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
                 match key.code {
                     KeyCode::Esc if key.kind == KeyEventKind::Press => {
@@ -687,30 +704,33 @@ fn interact(
                         redraw |= reply.follow_tail();
                     }
                     _ if requests_line_break(key) => {
-                        if next_step.is_none() {
+                        if accepts_input {
                             redraw |= input.insert('\n');
                         }
                     }
                     KeyCode::Enter
                         if key.kind == KeyEventKind::Press
-                            && next_step.is_none()
+                            && accepts_input
                             && !input.text().trim().is_empty() =>
                     {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if let Some(workspace) = local_workspace {
-                            match local_read::submit(workspace, input.text()) {
-                                Ok(result) => {
-                                    if let Some(previous) = local_result.as_ref() {
+                            match local_read::RunningRead::start(workspace, input.text()) {
+                                Ok(pending) => {
+                                    if let Some(previous) = local_result.take() {
                                         if let Some(state) = previous.state {
                                             history.record(&prompt, &previous.text, state);
                                         }
                                     }
                                     prompt = input.take();
                                     reply = view::ReplyViewport::default();
-                                    local_result = Some(result);
-                                    invalid_local_path = false;
+                                    pending_local = Some(pending);
+                                    local_warning = None;
                                 }
-                                Err(()) => invalid_local_path = true,
+                                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                                    local_warning = Some("Enter one relative file path.");
+                                }
+                                Err(_) => local_warning = Some("Could not start local read."),
                             }
                             redraw = true;
                             continue;
@@ -725,7 +745,7 @@ fn interact(
                         redraw = true;
                     }
                     KeyCode::Char(ch)
-                        if next_step.is_none()
+                        if accepts_input
                             && !key
                                 .modifiers
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -733,8 +753,8 @@ fn interact(
                     {
                         redraw |= input.insert(ch);
                     }
-                    KeyCode::Backspace if next_step.is_none() => redraw |= input.backspace(),
-                    key_code if next_step.is_none() && key.modifiers.is_empty() => {
+                    KeyCode::Backspace if accepts_input => redraw |= input.backspace(),
+                    key_code if accepts_input && key.modifiers.is_empty() => {
                         redraw |= match key_code {
                             KeyCode::Left => input.left(),
                             KeyCode::Right => input.right(),

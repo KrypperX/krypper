@@ -1,12 +1,14 @@
 //! Presentation adapter for one synchronous, caller-directed local read.
 
 use crate::{capture::EventCapture, view::PreviewHistory};
+use krypper::cli::LocalReadWorkspace;
 use krypper::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
 use krypper::task_lifecycle::TaskState;
 use ratatui::text::{Line, Text};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
 
 const OUTPUT_BUDGET: usize = 16 * 1024;
 const RECORD_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
@@ -33,14 +35,49 @@ pub(super) struct ReadResult {
     pub(super) state: Option<TaskState>,
 }
 
-pub(super) fn submit(workspace: &Path, path: &str) -> Result<ReadResult, ()> {
+pub(super) struct RunningRead(mpsc::Receiver<ReadResult>);
+
+impl RunningRead {
+    // Dropping the receiver does not join the read. No worker owns terminal
+    // state; process exit never waits for a blocked filesystem operation.
+    pub(super) fn start(workspace: &LocalReadWorkspace, path: &str) -> io::Result<Self> {
+        LocalReadWorkspace::validate_path(path)?;
+        #[cfg(test)]
+        if std::env::var_os(terminal_tests::BLOCKED_CHILD).is_some() {
+            return Self::spawn(|| loop {
+                std::thread::park();
+            });
+        }
+        let workspace = workspace.clone();
+        let path = path.to_owned();
+        Self::spawn(move || submit(&workspace, &path))
+    }
+
+    fn spawn(run: impl FnOnce() -> ReadResult + Send + 'static) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("krypper-local-read".into())
+            .spawn(move || {
+                let _ = sender.send(run());
+            })?;
+        Ok(Self(receiver))
+    }
+
+    pub(super) fn poll(&self) -> Option<ReadResult> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(unknown()),
+        }
+    }
+}
+
+fn submit(workspace: &LocalReadWorkspace, path: &str) -> ReadResult {
     let mut frames = Frames::default();
-    let code = match krypper::cli::run_tui_local_read(workspace, path, &mut frames) {
-        Ok(code) => code,
-        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Err(()),
-        Err(_) => return Ok(unknown()),
+    let Ok(code) = krypper::cli::run_tui_local_read(workspace, path, &mut frames) else {
+        return unknown();
     };
-    Ok(present(&frames.0, code).unwrap_or_else(unknown))
+    present(&frames.0, code).unwrap_or_else(unknown)
 }
 
 fn present(frames: &[u8], code: i32) -> Option<ReadResult> {
@@ -81,7 +118,7 @@ pub(super) fn conversation<'a>(
     history: &'a PreviewHistory,
     prompt: &str,
     result: &str,
-    invalid_path: bool,
+    submit_warning: Option<&'static str>,
 ) -> Text<'a> {
     let mut text = if prompt.is_empty() {
         Text::from(vec![
@@ -91,15 +128,35 @@ pub(super) fn conversation<'a>(
     } else {
         history.conversation(prompt, result)
     };
-    if invalid_path {
-        text.lines.push(Line::raw("Enter one relative file path."));
+    if let Some(warning) = submit_warning {
+        text.lines.push(Line::raw(warning));
     }
     text
 }
 
 #[cfg(test)]
+mod terminal_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_worker_does_not_block_poll_or_drop() {
+        let (release, wait) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let worker = RunningRead::spawn(move || {
+            if wait.recv_timeout(std::time::Duration::from_secs(3)).is_ok() {
+                let _ = finished.send(());
+            }
+            unknown()
+        })
+        .unwrap();
+        assert!(worker.poll().is_none());
+        drop(worker);
+        release.send(()).unwrap();
+        done.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+    }
 
     #[test]
     fn missing_or_malformed_event_is_never_success() {

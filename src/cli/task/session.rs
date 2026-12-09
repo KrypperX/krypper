@@ -78,7 +78,7 @@ pub(super) fn prepare_task_session(
                 "the following argument is required: --goal",
             )));
         };
-        let mut session = match workspace {
+        let session = match workspace {
             Some(path) => match TaskSession::new_in_workspace(path) {
                 Ok(session) => session,
                 Err(cause) => {
@@ -90,24 +90,31 @@ pub(super) fn prepare_task_session(
             },
             None => TaskSession::new(),
         };
-        let task_id = session.create_task(goal.clone()).id();
-        let turn_id = {
-            let task = session
-                .get_task_mut(task_id)
-                .ok_or_else(|| io::Error::other("task was not found in its session"))?;
-            task.transition(TaskState::Running)
-                .map_err(io::Error::other)?;
-            let turn_id = task.create_turn().map_err(io::Error::other)?;
-            task.transition_turn(turn_id, TurnState::Running)
-                .map_err(io::Error::other)?;
-            turn_id
-        };
-        Ok(PreparedTaskSession {
-            history_start: None,
-            session,
-            task_id,
-            turn_id,
-            goal,
-        })
+        prepare_new_task_session(session, goal)
     }
+}
+
+pub(super) fn prepare_new_task_session(
+    mut session: TaskSession,
+    goal: String,
+) -> Result<PreparedTaskSession, TaskSessionSetupError> {
+    let task_id = session.create_task(goal.clone()).id();
+    let turn_id = {
+        let task = session
+            .get_task_mut(task_id)
+            .ok_or_else(|| io::Error::other("task was not found in its session"))?;
+        task.transition(TaskState::Running)
+            .map_err(io::Error::other)?;
+        let turn_id = task.create_turn().map_err(io::Error::other)?;
+        task.transition_turn(turn_id, TurnState::Running)
+            .map_err(io::Error::other)?;
+        turn_id
+    };
+    Ok(PreparedTaskSession {
+        history_start: None,
+        session,
+        task_id,
+        turn_id,
+        goal,
+    })
 }
