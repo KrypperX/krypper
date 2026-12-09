@@ -407,7 +407,9 @@ pub(super) fn render_events<'a>(
     } else {
         reply.measure(0, 0);
     }
-    frame.render_widget(Line::raw(event_key_hints(keys.width, folded_diffs)), keys);
+    let newer_rows_below = reply.top() < reply.last_top;
+    let hints = event_key_hints(keys.width, folded_diffs, newer_rows_below);
+    frame.render_widget(Line::raw(hints), keys);
     // Keep a visible, valid cursor; no alternate hidden-cursor cleanup state.
     frame.set_cursor_position((
         area.right().saturating_sub(1),
@@ -415,7 +417,34 @@ pub(super) fn render_events<'a>(
     ));
 }
 
-fn event_key_hints(width: u16, folded_diffs: bool) -> &'static str {
+fn event_key_hints(width: u16, folded_diffs: bool, newer_rows_below: bool) -> &'static str {
+    macro_rules! return_hints {
+        ($action:literal) => {
+            [
+                concat!(
+                    "Up/Down: row | PgUp/PgDn: page | End: latest | d: ",
+                    $action,
+                    " | Esc/Ctrl+C: exit"
+                ),
+                concat!("End: latest d:", $action, " Esc/^C"),
+                concat!("End: latest d:", $action, " Esc"),
+            ]
+        };
+    }
+    if newer_rows_below {
+        let hints = if folded_diffs {
+            return_hints!("show")
+        } else {
+            return_hints!("hide")
+        };
+        if let Some(hint) = hints
+            .into_iter()
+            .find(|hint| hint.len() <= usize::from(width))
+        {
+            return hint;
+        }
+    }
+
     macro_rules! choices {
         ($action:literal) => {
             [
@@ -1467,15 +1496,22 @@ mod tests {
 
         let mut live = ReplyViewport::default();
         let mut recorded = ReplyViewport::start_at_top();
-        assert!(draw(first, &mut recorded).contains("START"));
-        assert!(!draw(first, &mut recorded).contains("FIRST TAIL"));
-        assert!(draw(first, &mut live).contains("FIRST TAIL"));
+        let recorded_top = draw(first, &mut recorded);
+        assert!(recorded_top.contains("START"));
+        assert!(!recorded_top.contains("FIRST TAIL"));
+        assert!(recorded_top.contains("End: latest d:hide Esc/^C"));
+        let live_tail = draw(first, &mut live);
+        assert!(live_tail.contains("FIRST TAIL"));
+        assert!(!live_tail.contains("End: latest"));
         assert!(live.page_up());
         let reading = draw(first, &mut live);
         assert!(reading.contains("START"));
+        assert!(reading.contains("End: latest d:hide Esc/^C"));
         assert_eq!(draw(&extended, &mut live), reading);
         while live.page_down() {}
-        assert!(draw(&extended, &mut live).contains("LATEST TAIL"));
+        let latest = draw(&extended, &mut live);
+        assert!(latest.contains("LATEST TAIL"));
+        assert!(!latest.contains("End: latest"));
     }
 
     #[test]
@@ -1529,15 +1565,24 @@ mod tests {
 
     #[test]
     fn event_diff_hint_advertises_the_next_action_at_each_supported_width() {
-        for width in 0..=100 {
-            let expanded = event_key_hints(width, false);
-            let folded = event_key_hints(width, true);
-            assert_eq!(folded, expanded.replace("hide", "show"), "width {width}");
-            assert!(folded.len() <= usize::from(width), "width {width}");
+        for newer_rows_below in [false, true] {
+            for width in 0..=100 {
+                let expanded = event_key_hints(width, false, newer_rows_below);
+                let folded = event_key_hints(width, true, newer_rows_below);
+                assert_eq!(folded, expanded.replace("hide", "show"), "width {width}");
+                assert!(folded.len() <= usize::from(width), "width {width}");
+            }
         }
-        assert_eq!(event_key_hints(32, false), "Up/Down PgUp/Dn d:hide Esc/^C");
-        assert_eq!(event_key_hints(32, true), "Up/Down PgUp/Dn d:show Esc/^C");
-        assert_eq!(event_key_hints(3, true), "Esc");
+        assert_eq!(
+            event_key_hints(32, false, false),
+            "Up/Down PgUp/Dn d:hide Esc/^C"
+        );
+        assert_eq!(
+            event_key_hints(32, true, false),
+            "Up/Down PgUp/Dn d:show Esc/^C"
+        );
+        assert_eq!(event_key_hints(32, true, true), "End: latest d:show Esc/^C");
+        assert_eq!(event_key_hints(3, true, true), "Esc");
     }
 
     #[test]

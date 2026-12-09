@@ -194,8 +194,9 @@ needs to drain the event stream as shown above.
 The live timeline follows the latest content. Up or Page Up holds an earlier
 reading position while more text arrives; Down or Page Down at the bottom
 resumes following. Home jumps to the first available row and holds it. End jumps to
-the latest rows and resumes following. A recorded capture still opens at the
-beginning. The live viewer
+the latest rows and resumes following. When there are newer rows below the
+viewport, both viewers show `End: latest` if the shortcut row has room. A
+recorded capture still opens at the beginning. The live viewer
 does not show raw tool output or act on events. A running task transition can
 show `Task running` before any activity, while a terminal transition by itself
 shows `Awaiting task outcome`. The outcome is shown only if it is received.
