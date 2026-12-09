@@ -161,7 +161,7 @@ impl EventView {
                 (
                     heading,
                     status,
-                    view::live_reply_text(text, source.reply_ranges()),
+                    view::live_reply_text(text, source.reply_ranges(), source.reply_finished()),
                 )
             }
         }

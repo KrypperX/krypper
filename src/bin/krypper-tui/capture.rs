@@ -295,6 +295,11 @@ impl EventCapture {
         &self.live_reply_ranges
     }
 
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    pub(super) fn live_reply_finished(&self, stream_ended: bool) -> bool {
+        stream_ended || self.outcome.is_some()
+    }
+
     pub(super) fn text(&self) -> &str {
         self.display_text().unwrap_or("No reply text recorded.")
     }

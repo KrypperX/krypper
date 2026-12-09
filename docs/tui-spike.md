@@ -133,8 +133,9 @@ and at least as many markers. These are a subset of the
 [CommonMark fence rules](https://spec.commonmark.org/0.31.2/#fenced-code-blocks).
 Markers and code stay visible and unchanged; this is not a Markdown parser
 or syntax highlighter. The live viewer emphasizes these blocks only within
-one reply item, after the closing line is complete. Activity rows and
-unfinished blocks stay plain.
+one reply item, after the closing line is complete. A typed invocation
+outcome or clean end of the stream settles a valid final closing line even
+without a newline. Activity rows and unfinished blocks stay plain.
 Up / Down scroll one displayed row. Page Up / Page Down scroll one page;
 Home / End jump to the first or last available rows. Escape returns to the
 shell; Ctrl+C exits the viewer with status 130 without touching the capture.
