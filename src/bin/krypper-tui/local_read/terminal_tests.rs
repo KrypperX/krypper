@@ -7,6 +7,11 @@ use std::time::{Duration, Instant};
 
 pub(super) const BLOCKED_CHILD: &str = "KRYPPER_TEST_LOCAL_READ_BLOCKED_CHILD";
 pub(super) const PENDING_PATH: &str = "pending.txt";
+const WARMUP_PATHS: [&str; 2] = ["first.txt", "second.txt"];
+
+pub(super) fn release_path(name: &str) -> Option<String> {
+    (name == PENDING_PATH || WARMUP_PATHS.contains(&name)).then(|| format!("release-{name}"))
+}
 
 #[test]
 fn shutdown_restores_pty_while_local_worker_is_pending() {
@@ -32,11 +37,20 @@ fn resize_keeps_local_activity_and_cancel_hint_while_worker_is_pending() {
     );
 }
 
+#[test]
+fn local_completion_does_not_pull_a_pinned_reader_to_the_tail() {
+    exercise_local_control(
+        "local_read::terminal_tests::local_completion_does_not_pull_a_pinned_reader_to_the_tail",
+        LocalControl::Scrollback,
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LocalControl {
     Signal,
     Cancel,
     Resize,
+    Scrollback,
 }
 
 fn exercise_local_control(name: &str, control: LocalControl) {
@@ -74,7 +88,12 @@ fn exercise_local_control(name: &str, control: LocalControl) {
             0
         );
     }
-    set_pty_size(slave_fd, 24, 80).unwrap();
+    let (rows, cols) = if control == LocalControl::Scrollback {
+        (9, 32)
+    } else {
+        (24, 80)
+    };
+    set_pty_size(slave_fd, rows, cols).unwrap();
     let mode = || {
         let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: tcgetattr writes the initialized termios into writable storage on success.
@@ -89,21 +108,26 @@ fn exercise_local_control(name: &str, control: LocalControl) {
     if cancel {
         std::fs::write(temp.path().join("next.txt"), "not rendered either").unwrap();
     }
+    if control == LocalControl::Scrollback {
+        for name in WARMUP_PATHS {
+            std::fs::write(temp.path().join(name), "not rendered either").unwrap();
+        }
+    }
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--quiet", "--exact", name])
         .current_dir(temp.path())
         .env(
             BLOCKED_CHILD,
-            if cancel {
-                "cancel-before-bind"
-            } else {
-                "after-activity"
+            match control {
+                LocalControl::Cancel => "cancel-before-bind",
+                LocalControl::Scrollback => "release-after-activity",
+                LocalControl::Signal | LocalControl::Resize => "after-activity",
             },
         )
         .env("TERM", "xterm-256color")
         .env(
             "KRYPPER_TUI_REDUCED_MOTION",
-            if control == LocalControl::Resize {
+            if matches!(control, LocalControl::Resize | LocalControl::Scrollback) {
                 "1"
             } else {
                 "0"
@@ -116,8 +140,36 @@ fn exercise_local_control(name: &str, control: LocalControl) {
         .unwrap();
     let result = (|| -> io::Result<()> {
         wait_for_bytes(&mut master, b"local")?;
+        if control == LocalControl::Scrollback {
+            for name in WARMUP_PATHS {
+                write!(master, "{name}\r")?;
+                // Observe a distinct running frame before releasing each
+                // worker. A fast result can otherwise retain succeeded
+                // unchanged, so the renderer would emit no such bytes.
+                wait_for_markers(&mut master, &[name.as_bytes(), b"running"])?;
+                std::fs::write(temp.path().join(release_path(name).unwrap()), b"")?;
+                wait_for_bytes(&mut master, b"succeeded")?;
+            }
+        }
         write!(master, "{PENDING_PATH}\r")?;
-        if cancel {
+        if control == LocalControl::Scrollback {
+            wait_for_markers(&mut master, &[b"running", b"[File"])?;
+            master.write_all(b"\x1b[1;5H")?;
+            wait_for_bytes(&mut master, b"\x1b[1;6Hfirst.txt")?;
+            std::fs::write(temp.path().join(release_path(PENDING_PATH).unwrap()), b"")?;
+            wait_for_bytes(&mut master, b"succeeded")?;
+            // If completion had already jumped to the latest turn, its
+            // transcript would have been drawn before the succeeded status.
+            // Ctrl+End must still produce the pending filename now.
+            master.write_all(b"\x1b[1;5F")?;
+            // Only the changed cells are painted; the shared second
+            // letter 'e' does not appear in the cursor-addressed patch.
+            wait_for_markers(
+                &mut master,
+                &[b"\x1b[1;6Hsecond.txt", b"\x1b[5;6Hp", b"\x1b[5;8Hnding.txt"],
+            )?;
+            master.write_all(b"\x1b")?;
+        } else if cancel {
             // The worker waits before the task starts. Ctrl+C queues one
             // request; the real host handles it when the TaskSession binds.
             wait_for_markers(&mut master, &[b"starting", b"Ctrl+C:"])?;
