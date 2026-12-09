@@ -5,6 +5,7 @@ use krypper::streaming::JsonlEventReader;
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::os::unix::fs::FileTypeExt;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -70,6 +71,10 @@ impl LiveEvents {
 
     pub(super) fn next_poll(&self) -> Option<Instant> {
         self.reader.as_ref().map(|_| Instant::now() + POLL_INTERVAL)
+    }
+
+    pub(super) fn reply_ranges(&self) -> &[Range<usize>] {
+        self.capture.live_reply_ranges()
     }
 
     pub(super) fn presentation(&self) -> (&'static str, EventStatus, &str) {

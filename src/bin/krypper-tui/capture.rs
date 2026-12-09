@@ -9,6 +9,8 @@ use std::io;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::num::NonZeroUsize;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+use std::ops::Range;
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use uuid::Uuid;
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -58,6 +60,8 @@ pub(super) struct EventCapture {
     after_activity: bool,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_text_item: Option<String>,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    live_reply_ranges: Vec<Range<usize>>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_activity: Option<EventStatus>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -169,10 +173,21 @@ impl EventCapture {
                 if separator && !self.after_activity {
                     self.text.push('\n');
                 }
+                let start = self.text.len();
+                let continues_reply = !separator && !self.after_activity;
                 self.after_activity = false;
                 self.last_text_item = Some(item_id);
                 self.text
                     .extend(text.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
+                if self.is_live {
+                    let end = self.text.len();
+                    // One range per contiguous text item or visible boundary,
+                    // never more ranges than the bounded input event count.
+                    match self.live_reply_ranges.last_mut() {
+                        Some(range) if continues_reply && range.end == start => range.end = end,
+                        _ => self.live_reply_ranges.push(start..end),
+                    }
+                }
             }
             StreamEvent::TaskOutcome {
                 task_id, outcome, ..
@@ -273,6 +288,11 @@ impl EventCapture {
                     .unwrap_or(EventStatus::new("Waiting for task activity", "Waiting")),
             },
         }
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    pub(super) fn live_reply_ranges(&self) -> &[Range<usize>] {
+        &self.live_reply_ranges
     }
 
     pub(super) fn text(&self) -> &str {
