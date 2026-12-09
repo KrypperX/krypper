@@ -54,8 +54,7 @@ def linux_usage(pid):
     return ticks, rss_kib
 
 
-def report_linux_measurement(label, binary, pid, start):
-    startup_ms = (time.monotonic() - start) * 1000
+def report_linux_measurement(label, binary, pid, startup_ms):
     ticks_before, _ = linux_usage(pid)
     sample_start = time.monotonic()
     time.sleep(2)
@@ -84,7 +83,9 @@ def measure_idle_live_view(binary):
         )
         # Keep the write end open and empty: EOF would stop the live reader.
         StatusRow(80, rows=(3,)).wait_for(master, b" Waiting for task activity", row=3)
-        report_linux_measurement("Live view, open idle pipe", binary, proc.pid, start)
+        report_linux_measurement(
+            "Live view, open idle pipe", binary, proc.pid, (time.monotonic() - start) * 1000,
+        )
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
         if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -137,7 +138,9 @@ def smoke(binary, measure):
             raise RuntimeError("wide preview did not leave its top and left margin")
         print("Unix PTY 80x24: wide preview starts inside the top and left edge")
         if measure:
-            report_linux_measurement("Scripted preview", binary, proc.pid, start)
+            report_linux_measurement(
+                "Scripted preview", binary, proc.pid, (time.monotonic() - start) * 1000,
+            )
         os.write(master, b"draft\x1b[D\x1b[DZ")
         # Inserting before "ft" changes these three visible cells. A tail-only
         # edit would paint only "Z" and never produce this contiguous update.
@@ -1549,7 +1552,7 @@ def smoke_stalled_stderr(binary):
         os.close(read_fd)
 
 
-def smoke_local_read(binary):
+def smoke_local_read(binary, measure=False):
     with tempfile.TemporaryDirectory() as directory:
         parent = Path(directory).resolve()
         root = parent / "workspace"
@@ -1567,6 +1570,7 @@ def smoke_local_read(binary):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         proc = None
         try:
+            start = time.monotonic() if measure else None
             proc = subprocess.Popen(
                 [str(binary), "--take-terminal", "--read-local", str(root)],
                 stdin=slave,
@@ -1578,7 +1582,14 @@ def smoke_local_read(binary):
             screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 20, 21, 22, 23), track_prompt_marker=True)
             hints = b" Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End"
             screen.wait_for(master, b" Krypper local read", row=2)
-            screen.wait_for(master, hints, row=23)
+            if start is None:
+                screen.wait_for(master, hints, row=23)
+            else:
+                startup_ms = (time.monotonic() - start) * 1000
+                # A split terminal write may expose the title before the
+                # remaining cells and final cursor position have arrived.
+                screen.wait_for(master, hints, row=23, cursor=(22, 4))
+                report_linux_measurement("Local read, idle composer", binary, proc.pid, startup_ms)
             os.write(master, b"ok.txt\x0fextra\r")
             screen.wait_for(master, b" Enter one relative file path.", row=4)
             screen.wait_for(master, b"   extra", row=22)
@@ -1668,7 +1679,7 @@ def main():
     if args.measure_linux:
         measure_idle_live_view(binary)
     smoke_compact(binary)
-    smoke_local_read(binary)
+    smoke_local_read(binary, args.measure_linux)
     smoke_short_preview_resize(binary)
     smoke_event_capture(binary)
     smoke_diff_reply_styles(binary)
