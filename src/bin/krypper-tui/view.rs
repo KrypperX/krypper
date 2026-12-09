@@ -8,6 +8,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+use std::ops::Range;
 
 /// A local viewport over a bounded fixture reply, not a history store.
 #[derive(Default)]
@@ -139,6 +141,37 @@ fn content_area(area: Rect) -> Rect {
 /// original text and line breaks, so wrapping/navigation remain unchanged.
 pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
     let mut presented = Text::raw(text);
+    emphasize_fences(&mut presented.lines, text);
+    presented
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+pub(super) fn live_reply_text<'a>(text: &'a str, replies: &[Range<usize>]) -> Text<'a> {
+    let mut presented = Text::raw(text);
+    let mut offset = 0;
+    let mut first_line = 0;
+    for range in replies {
+        first_line += text[offset..range.start]
+            .bytes()
+            .filter(|&ch| ch == b'\n')
+            .count();
+        let reply = &text[range.clone()];
+        let newlines = reply.bytes().filter(|&ch| ch == b'\n').count();
+        // Withhold the last unfinished line while its text item can still
+        // grow. A typed label or new item closes the previous text range.
+        let complete = if range.end == text.len() && !reply.ends_with('\n') {
+            reply.rsplit_once('\n').map_or("", |(complete, _)| complete)
+        } else {
+            reply
+        };
+        emphasize_fences(&mut presented.lines[first_line..], complete);
+        first_line += newlines;
+        offset = range.end;
+    }
+    presented
+}
+
+fn emphasize_fences(lines: &mut [Line<'_>], text: &str) {
     let mut opening: Option<(usize, u8, usize)> = None;
     for (index, line) in text.lines().enumerate() {
         let Some((kind, width, suffix)) = recorded_fence_prefix(line) else {
@@ -148,9 +181,9 @@ pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
         if let Some((start, open_kind, open_width)) = opening {
             if kind == open_kind && width >= open_width && suffix.is_empty() {
                 let style = Style::default().add_modifier(Modifier::BOLD);
-                presented.lines[start].style = style;
-                presented.lines[index].style = style;
-                for code in &mut presented.lines[start + 1..index] {
+                lines[start].style = style;
+                lines[index].style = style;
+                for code in &mut lines[start + 1..index] {
                     code.style = Style::default().fg(Color::Cyan);
                 }
                 opening = None;
@@ -163,7 +196,6 @@ pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
             opening = Some((index, kind, width));
         }
     }
-    presented
 }
 
 fn recorded_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
@@ -528,6 +560,75 @@ mod tests {
             .lines
             .iter()
             .all(|line| line.style == Style::default()));
+    }
+
+    #[test]
+    fn live_fence_styles_stay_within_one_typed_reply_and_wait_for_the_last_line() {
+        use crate::capture::EventCapture;
+        use krypper::streaming::{StreamEnvelope, StreamEvent};
+        use krypper::task_lifecycle::TaskActivityKind;
+        let task = uuid::Uuid::nil().to_string();
+        let mut capture = EventCapture::live();
+        let reply = |item_id: &str, text: &str| StreamEvent::TextDelta {
+            item_id: item_id.into(),
+            text: text.into(),
+        };
+        let events = [
+            reply("a", "~~~txt\nกา\n~~"),
+            reply("a", "~\n"),
+            reply("b", "```txt\ninterrupted"),
+            StreamEvent::TaskActivityRecorded {
+                task_id: task.clone(),
+                turn_id: task,
+                activity_position: 1,
+                kind: TaskActivityKind::FileRead,
+                tool_call_id: None,
+            },
+            reply("c", "```\n"),
+            reply("d", "```txt\nfinal\n```"),
+        ];
+        for (index, event) in events.into_iter().enumerate() {
+            capture
+                .apply(StreamEnvelope {
+                    version: 1,
+                    sequence: index as u64 + 1,
+                    event,
+                })
+                .unwrap();
+        }
+        let text = capture.text();
+        assert_eq!(capture.live_reply_ranges().len(), 4);
+        assert_eq!(
+            &text[capture.live_reply_ranges()[0].clone()],
+            "~~~txt\nกา\n~~~\n"
+        );
+        let styled = live_reply_text(text, capture.live_reply_ranges());
+        assert_eq!(
+            styled
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            text.lines().collect::<Vec<_>>(),
+        );
+        assert_eq!(styled.lines[1].style.fg, Some(Color::Cyan));
+        for line in styled.lines.iter().skip(3) {
+            assert_eq!(line.style, Style::default(), "{line:?}");
+        }
+        capture
+            .apply(StreamEnvelope {
+                version: 1,
+                sequence: 7,
+                event: reply("d", "\n"),
+            })
+            .unwrap();
+        let styled = live_reply_text(capture.text(), capture.live_reply_ranges());
+        let final_line = styled
+            .lines
+            .iter()
+            .find(|line| line.to_string() == "final")
+            .unwrap();
+        assert_eq!(final_line.style.fg, Some(Color::Cyan));
     }
 
     #[test]

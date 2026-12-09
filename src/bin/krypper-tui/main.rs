@@ -157,9 +157,12 @@ impl EventView {
             ),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Live(source) => {
-                // Live text also includes typed activity labels; keep it plain.
                 let (heading, status, text) = source.presentation();
-                (heading, status, Text::raw(text))
+                (
+                    heading,
+                    status,
+                    view::live_reply_text(text, source.reply_ranges()),
+                )
             }
         }
     }

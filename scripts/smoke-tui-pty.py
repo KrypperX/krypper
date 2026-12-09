@@ -664,6 +664,42 @@ def smoke_live_events(binary, cli):
             os.close(fd)
             os.close(writer)
 
+        fd, writer = os.pipe()
+        try:
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            screen = StatusRow(32, rows=(2, 3, 4, 5, 6))
+            screen.wait_for(master, b"Waiting for task activity")
+            for sequence, fragment, expected, row in (
+                (1, "~~~txt\n  CODE-LINE", b"  CODE-LINE", 4),
+                (2, "\n~~", b"~~", 5),
+                (3, "~\n", b"~~~", 5),
+            ):
+                delta = dict(version=1, sequence=sequence, type="text_delta",
+                             item_id="fence-reply", text=fragment)
+                os.write(writer, (json.dumps(delta) + "\n").encode())
+                screen.wait_for(master, expected, row=row)
+            activity = dict(
+                version=1, sequence=4, type="task_activity_recorded",
+                task_id="00000000-0000-4000-8000-000000000001",
+                turn_id="00000000-0000-4000-8000-000000000002",
+                activity_position=1, kind="file_read",
+            )
+            os.write(writer, (json.dumps(activity) + "\n").encode())
+            screen.wait_for(master, b"Activity: file read", cursor=(9, 32))
+            screen.wait_for(master, b"[File read]", row=6)
+            screen.wait_for(master, b"~~~txt", row=3)
+            screen.wait_for(master, b"  CODE-LINE", row=4)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("live fence view prevented terminal restoration")
+            print("Unix PTY: split live code fence and separate activity keep their literal rows")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+
         for omit_text in (False, True):
             fd, writer = os.pipe()
             try:
