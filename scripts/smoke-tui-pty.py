@@ -1619,6 +1619,28 @@ def smoke_local_read(binary, measure=False):
             screen.wait_for(master, b" failed", row=21, cursor=(22, 4 + 2 + len(suffix)))
             if suffix.encode("ascii") not in screen.rows[22]:
                 raise RuntimeError("pasted local filename did not remain in the draft")
+
+            # Move the caret inside the name, then shrink and expand the
+            # same terminal. Both redraws must retain the unsent name, the
+            # caret and the previous failure, not trigger a second read.
+            os.write(master, b"\x1b[D")
+            wide_caret = 4 + 2 + len(suffix) - 1
+            screen.wait_for(master, b" failed", row=21, cursor=(22, wide_caret))
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            compact = StatusRow(32, rows=(7, 8, 9), track_prompt_marker=True)
+            # The hint row paints after the draft. Do not mistake a partial
+            # write's cursor position for the final composer caret.
+            compact.wait_for(master, b"Enter: read | Esc: exit", row=9, cursor=(8, wide_caret - 1))
+            if compact.rows[7].rstrip() != b"failed" or suffix.encode("ascii") not in compact.rows[8]:
+                raise RuntimeError("compact local composer lost the pasted filename or previous outcome")
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 20, 21, 22, 23), track_prompt_marker=True)
+            screen.wait_for(master, hints, row=23, cursor=(22, wide_caret))
+            if screen.rows[21].rstrip() != b" failed" or suffix.encode("ascii") not in screen.rows[22]:
+                raise RuntimeError("expanded local composer lost the pasted filename or previous outcome")
+
             os.write(master, b"\r")
             screen.wait_for(master, b" succeeded", row=21)
             screen.wait_for(master, b" Krypper: [File read]", row=19)
@@ -1662,7 +1684,7 @@ def smoke_local_read(binary, measure=False):
         "Unix PTY: local read keeps mode-specific key hints through invalid draft and success"
     )
 
-    print("Unix PTY: local read submits a pasted Thai filename only after Enter")
+    print("Unix PTY: local Thai paste keeps its draft and caret across resize until Enter")
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
