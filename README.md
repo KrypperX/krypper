@@ -103,11 +103,18 @@ The examples below assume the executable is on your PATH.
 
 ## Platform support
 
-| Platform | Current support |
-| --- | --- |
-| **Linux** | Workspace operations, MCP stdio, and the opt-in sandboxed Cargo test profile. |
-| **macOS** | Workspace operations and MCP stdio. Sandboxed Cargo tests are unavailable and return a typed `SandboxUnavailable` result. |
-| **Windows** | Compile-checked foundation only. Native workspace containment, MCP stdio, and sandboxed Cargo tests are unavailable; `TaskSession::new_in_workspace` reports `TaskSessionWorkspaceErrorKind::PlatformUnavailable`. Use WSL2 for the Linux workflow. |
+Krypper is in development. This table describes what has been exercised, not
+which platforms have a published installer or full feature parity.
+
+| Platform | Current runtime and terminal evidence | Packaging evidence |
+| --- | --- | --- |
+| **Linux** | Workspace operations, MCP stdio, and the opt-in sandboxed Cargo test profile. The opt-in [TUI preview](docs/tui-spike.md) is exercised in an Ubuntu CI pseudo-terminal. | A [local Linux tarball smoke test](docs/local-cli-binary-smoke.md) runs the extracted CLI and TUI. It does not establish compatibility across distributions. |
+| **macOS** | Workspace operations and MCP stdio. Sandboxed Cargo tests return `SandboxUnavailable`. The TUI preview and read-only event viewers are exercised in a macOS 15 ARM64 CI pseudo-terminal. | The same [native macOS CI job](https://github.com/KrypperX/krypper/actions/runs/48287054417/job/148244442510) runs the extracted CLI/TUI ZIP, including the pseudo-terminal test. |
+| **Native Windows** | The TUI preview is exercised in a Windows CI pseudoconsole. The packaged CLI completes a caller-directed task that makes no workspace changes. Workspace containment, MCP stdio, sandboxed Cargo tests, and the read-only TUI event viewers are unavailable. `TaskSession::new_in_workspace` reports `TaskSessionWorkspaceErrorKind::PlatformUnavailable`. | [Native Windows CI](https://github.com/KrypperX/krypper/actions/runs/48287054417/job/148244442304) runs the extracted CLI/TUI ZIP and verifies that a workspace write is refused without creating a file. |
+
+The bundles above are disposable test artifacts, not signed distributions or
+proof of a clean install or upgrade. Use WSL2 for the Linux workflow on Windows;
+WSL2 is not evidence of native Windows support.
 
 ## Execution and permissions
 
