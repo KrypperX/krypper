@@ -60,8 +60,13 @@ jobs:
         run: cargo test --all-targets --locked
       - name: Verify that TUI dependencies remain opt-in
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check-tui-dependency-boundary.py
+      - name: Preserve the default Linux CLI before enabling the TUI
+        if: runner.os == 'Linux'
+        run: cp target/debug/krypper "$RUNNER_TEMP/krypper-headless"
       - name: Test the opt-in offline TUI adapter and renderer
-        run: cargo test --features tui --bin krypper-tui --test tui_checkpoint --locked
+        env:
+          KRYPPER_TEST_HEADLESS_CLI: ${{ runner.os == 'Linux' && format('{0}/krypper-headless', runner.temp) || '' }}
+        run: cargo test --features tui --bin krypper-tui --test tui_checkpoint --locked -- --show-output
       - name: Build CLI and TUI for native Unix tests
         if: runner.os != 'Windows'
         run: cargo build --features tui --bin krypper --bin krypper-tui --locked
