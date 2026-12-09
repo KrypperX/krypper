@@ -438,6 +438,14 @@ fn view_events(
         }
         match event::read() {
             Ok(Event::Resize(..)) => redraw = true,
+            Ok(Event::Key(key))
+                if key.kind == KeyEventKind::Press
+                    && key.modifiers == KeyModifiers::CONTROL
+                    && matches!(key.code, KeyCode::Char('c' | 'C')) =>
+            {
+                // This terminal owns only the viewer, not the producer.
+                return Ok(ExitCode::from(130));
+            }
             Ok(Event::Key(key)) if key.modifiers.is_empty() => match key.code {
                 KeyCode::Esc if key.kind == KeyEventKind::Press => return Ok(ExitCode::SUCCESS),
                 KeyCode::Up if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {

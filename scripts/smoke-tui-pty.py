@@ -439,10 +439,10 @@ def smoke_event_capture(binary):
                 screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(9, 32))
                 screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
                 screen.wait_for(master, b"CAPTURE-ROW-12", row=8)
-                os.write(master, b"\x1b")
+                os.write(master, b"\x03")
                 wait_for(master, b"\x1b[?1049l")
                 if (
-                    proc.wait(timeout=5) != 0
+                    proc.wait(timeout=5) != 130
                     or termios.tcgetattr(slave) != original
                     or source.tell() != 1
                     or capture.read_text(encoding="utf-8") != payload
@@ -450,6 +450,7 @@ def smoke_event_capture(binary):
                     raise RuntimeError("paging the recorded viewer changed its input or terminal")
                 print("Unix PTY 32x9: recorded viewer starts at the top and End/Home review both ends")
                 print("Unix PTY: recorded viewer keeps its middle page and outcome through height resize")
+                print("Unix PTY: Ctrl+C exits the recorded viewer without changing terminal or capture")
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
@@ -869,7 +870,8 @@ def smoke_live_events(binary, cli):
             os.close(writer)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
 
-        for detach_early in (False, True):
+        for detach_key, viewer_exit in ((None, 0), (b"\x1b", 0), (b"\x03", 130)):
+            detach_early = detach_key is not None
             rows = 9 if detach_early else 11
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 32, 0, 0))
             with tempfile.TemporaryDirectory() as directory:
@@ -910,10 +912,10 @@ def smoke_live_events(binary, cli):
                     screen.wait_for(master, b"[File read]", row=3)
                     if producer.poll() is not None:
                         raise RuntimeError("activity was not displayed before the real CLI finished")
-                    if detach_early:
-                        os.write(master, b"\x1b")
+                    if detach_key is not None:
+                        os.write(master, detach_key)
                         wait_for(master, b"\x1b[?1049l")
-                        if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                        if capture.wait(timeout=5) != viewer_exit or termios.tcgetattr(slave) != original:
                             raise RuntimeError("live view failed to restore terminal on early exit")
                         if producer.poll() is not None:
                             raise RuntimeError("closing the viewer stopped the host-controlled task")
@@ -945,6 +947,8 @@ def smoke_live_events(binary, cli):
                     relay.join(timeout=5)
                     if result != [("succeeded", detach_early)]:
                         raise RuntimeError(f"host did not drain the expected outcome: {result!r}")
+                    if detach_key == b"\x03":
+                        print("Unix PTY: Ctrl+C detaches live viewer and host task still succeeds")
                     if not detach_early:
                         screen.wait_for(master, b"Outcome: succeeded")
                         actual = Path(directory, "SYNTHETIC_ONLY.txt").read_text(encoding="utf-8")
