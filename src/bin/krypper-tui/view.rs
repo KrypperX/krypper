@@ -146,7 +146,11 @@ pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
 }
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-pub(super) fn live_reply_text<'a>(text: &'a str, replies: &[Range<usize>]) -> Text<'a> {
+pub(super) fn live_reply_text<'a>(
+    text: &'a str,
+    replies: &[Range<usize>],
+    finished: bool,
+) -> Text<'a> {
     let mut presented = Text::raw(text);
     let mut offset = 0;
     let mut first_line = 0;
@@ -159,7 +163,7 @@ pub(super) fn live_reply_text<'a>(text: &'a str, replies: &[Range<usize>]) -> Te
         let newlines = reply.bytes().filter(|&ch| ch == b'\n').count();
         // Withhold the last unfinished line while its text item can still
         // grow. A typed label or new item closes the previous text range.
-        let complete = if range.end == text.len() && !reply.ends_with('\n') {
+        let complete = if !finished && range.end == text.len() && !reply.ends_with('\n') {
             reply.rsplit_once('\n').map_or("", |(complete, _)| complete)
         } else {
             reply
@@ -602,7 +606,7 @@ mod tests {
             &text[capture.live_reply_ranges()[0].clone()],
             "~~~txt\nกา\n~~~\n"
         );
-        let styled = live_reply_text(text, capture.live_reply_ranges());
+        let styled = live_reply_text(text, capture.live_reply_ranges(), false);
         assert_eq!(
             styled
                 .lines
@@ -615,6 +619,21 @@ mod tests {
         for line in styled.lines.iter().skip(3) {
             assert_eq!(line.style, Style::default(), "{line:?}");
         }
+        let finalized = live_reply_text(text, capture.live_reply_ranges(), true);
+        let final_line = finalized
+            .lines
+            .iter()
+            .find(|line| line.to_string() == "final")
+            .unwrap();
+        assert_eq!(final_line.style.fg, Some(Color::Cyan));
+        let activity = finalized
+            .lines
+            .iter()
+            .find(|line| line.to_string() == "[File read]")
+            .unwrap();
+        assert_eq!(activity.style, Style::default());
+        assert!(capture.live_reply_finished(true));
+        assert!(!capture.live_reply_finished(false));
         capture
             .apply(StreamEnvelope {
                 version: 1,
@@ -622,13 +641,55 @@ mod tests {
                 event: reply("d", "\n"),
             })
             .unwrap();
-        let styled = live_reply_text(capture.text(), capture.live_reply_ranges());
+        let styled = live_reply_text(capture.text(), capture.live_reply_ranges(), false);
         let final_line = styled
             .lines
             .iter()
             .find(|line| line.to_string() == "final")
             .unwrap();
         assert_eq!(final_line.style.fg, Some(Color::Cyan));
+    }
+
+    #[test]
+    fn live_fence_final_line_settles_when_an_outcome_arrives() {
+        use crate::capture::EventCapture;
+        use krypper::streaming::{StreamEnvelope, StreamEvent, TaskInvocationOutcome};
+        let mut capture = EventCapture::live();
+        capture
+            .apply(StreamEnvelope {
+                version: 1,
+                sequence: 1,
+                event: StreamEvent::TextDelta {
+                    item_id: "reply".into(),
+                    text: "```txt\ncode\n```".into(),
+                },
+            })
+            .unwrap();
+        let render = |capture: &EventCapture| {
+            live_reply_text(
+                capture.text(),
+                capture.live_reply_ranges(),
+                capture.live_reply_finished(false),
+            )
+            .lines[1]
+                .style
+                .fg
+        };
+        assert_eq!(render(&capture), None);
+        let task = uuid::Uuid::nil().to_string();
+        capture
+            .apply(StreamEnvelope {
+                version: 1,
+                sequence: 2,
+                event: StreamEvent::TaskOutcome {
+                    task_id: task.clone(),
+                    turn_id: task,
+                    outcome: TaskInvocationOutcome::Failed,
+                },
+            })
+            .unwrap();
+        assert_eq!(render(&capture), Some(Color::Cyan));
+        assert_eq!(capture.live_status(false).label(32), "Outcome: failed");
     }
 
     #[test]

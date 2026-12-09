@@ -73,6 +73,10 @@ impl LiveEvents {
         self.reader.as_ref().map(|_| Instant::now() + POLL_INTERVAL)
     }
 
+    pub(super) fn reply_finished(&self) -> bool {
+        self.capture.live_reply_finished(self.reader.is_none())
+    }
+
     pub(super) fn reply_ranges(&self) -> &[Range<usize>] {
         self.capture.live_reply_ranges()
     }
@@ -125,7 +129,9 @@ mod tests {
         assert_eq!(view.presentation().1.label(80), "Waiting for task activity");
         assert!(view.update().unwrap());
         assert_eq!(view.presentation().2, "reply");
+        assert!(!view.reply_finished());
         assert!(view.update().unwrap());
+        assert!(view.reply_finished());
         assert_eq!(
             view.presentation().1.label(80),
             "Stream ended; outcome unknown"
