@@ -1138,6 +1138,45 @@ def smoke_live_events(binary, cli):
                 os.close(fd)
                 os.close(writer)
 
+        # A host cancellation is an invocation outcome, unlike a key that
+        # only detaches the read-only viewer.
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory, "SYNTHETIC_ONLY-cancel.txt")
+            fixture.write_text("unchanged", encoding="utf-8")
+            unexpected = Path(directory, "SYNTHETIC_ONLY-unexpected.txt")
+            fd, writer = os.pipe()
+            try:
+                os.set_blocking(fd, False)
+                capture = viewer(fd)
+                screen = StatusRow(32, rows=(2, 3))
+                screen.wait_for(master, b"Waiting for task activity")
+                result = subprocess.run(
+                    [str(cli), "task", "--no-config", "--json", "--task-outcome-events",
+                     "--task-history-events", "--max-actions", "4", "--goal", "host cancellation smoke"],
+                    input=b"read SYNTHETIC_ONLY-cancel.txt\ncancel\n"
+                          b"create SYNTHETIC_ONLY-unexpected.txt should-not-run\n",
+                    stdout=writer, stderr=subprocess.DEVNULL, cwd=directory,
+                    env={"HOME": directory, "PATH": os.defpath}, timeout=5, check=False,
+                )
+                if result.returncode != 130:
+                    raise RuntimeError("the host CLI did not report cancellation")
+                os.close(writer)
+                writer = None
+                screen.wait_for(master, b"[File read]", row=3)
+                screen.wait_for(master, b"Outcome: cancelled", cursor=(9, 32))
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("viewing host cancellation did not restore the terminal")
+                if fixture.read_text(encoding="utf-8") != "unchanged" or unexpected.exists():
+                    raise RuntimeError("unexpected workspace changes after host cancellation")
+                print("Unix PTY: live viewer shows the real host CLI cancellation")
+            finally:
+                reap(capture)
+                os.close(fd)
+                if writer is not None:
+                    os.close(writer)
+
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "SYNTHETIC_ONLY-budget.txt").write_text("fixture", encoding="utf-8")
             fd, writer = os.pipe()
