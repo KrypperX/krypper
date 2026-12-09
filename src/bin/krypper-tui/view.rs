@@ -3,7 +3,7 @@ use crate::editor::{visible_line, visible_line_for_caret};
 use krypper::frontend::FrontendTaskSnapshot;
 use krypper::task_lifecycle::TaskState;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
@@ -135,11 +135,43 @@ fn content_area(area: Rect) -> Rect {
     }
 }
 
-pub(super) fn render_events(
+/// Style only complete, simple fences in recorded reply text. Keep the
+/// original text and line breaks, so wrapping/navigation remain unchanged.
+pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
+    const FENCE: &str = "```";
+    let mut presented = Text::raw(text);
+    let mut opening: Option<usize> = None;
+    for (index, line) in text.lines().enumerate() {
+        if let Some(start) = opening {
+            if line.trim_end_matches([' ', '\t']) == FENCE {
+                let marker = Style::default().add_modifier(Modifier::BOLD);
+                presented.lines[start].style = marker;
+                presented.lines[index].style = marker;
+                for code in &mut presented.lines[start + 1..index] {
+                    code.style = Style::default().fg(Color::Cyan);
+                }
+                opening = None;
+            }
+        } else if let Some(label) = line.strip_prefix(FENCE) {
+            let label = label.trim_matches([' ', '\t']);
+            // Only an optional simple language label, never arbitrary inline
+            // text, a longer delimiter, links, or indentation.
+            if label
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
+            {
+                opening = Some(index);
+            }
+        }
+    }
+    presented
+}
+
+pub(super) fn render_events<'a>(
     frame: &mut Frame<'_>,
     title: &str,
     outcome: EventStatus,
-    text: &str,
+    text: impl Into<Text<'a>>,
     reply: &mut ReplyViewport,
 ) {
     let area = content_area(frame.area());
@@ -428,6 +460,61 @@ mod tests {
     }
 
     #[test]
+    fn recorded_fences_preserve_text_and_style_only_complete_pairs() {
+        let text = "Before\n```rust\n  สวัสดี\n```\nAfter\n  ```\n``````\n```unclosed\nplain";
+        let raw = Text::raw(text);
+        let styled = recorded_reply_text(text);
+        assert_eq!(
+            styled
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            raw.lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        );
+        assert!(styled.lines[1].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(styled.lines[2].style.fg, Some(Color::Cyan));
+        assert!(styled.lines[3].style.add_modifier.contains(Modifier::BOLD));
+        for index in [0, 4, 5, 6, 7, 8] {
+            assert_eq!(styled.lines[index].style, Style::default(), "line {index}");
+        }
+        for width in [7, 12, 32, 80] {
+            let wrap = Wrap { trim: false };
+            assert_eq!(
+                Paragraph::new(styled.clone()).wrap(wrap).line_count(width),
+                Paragraph::new(raw.clone()).wrap(wrap).line_count(width),
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_fence_styles_reach_terminal_cells_without_styling_the_outcome() {
+        let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_events(
+                    frame,
+                    "Recorded",
+                    EventStatus::new("Recorded outcome: succeeded", "Succeeded"),
+                    recorded_reply_text("intro\n```text\nexample\n```\nafter"),
+                    &mut ReplyViewport::start_at_top(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 1)].fg, Color::Reset);
+        assert_eq!(buffer[(0, 2)].fg, Color::Reset);
+        assert!(buffer[(0, 3)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(0, 4)].symbol(), "e");
+        assert_eq!(buffer[(0, 4)].fg, Color::Cyan);
+        assert!(buffer[(0, 5)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(0, 6)].fg, Color::Reset);
+    }
+
+    #[test]
     fn spacious_read_only_views_leave_the_same_inset_and_keep_the_outcome() {
         for (title, status) in [
             ("Captured events (read-only)", "Recorded outcome: succeeded"),
@@ -442,7 +529,7 @@ mod tests {
                         frame,
                         title,
                         label,
-                        &transcript,
+                        transcript.as_str(),
                         &mut ReplyViewport::start_at_top(),
                     )
                 })
@@ -665,7 +752,7 @@ mod tests {
                         frame,
                         "Events",
                         EventStatus::new("Activity", "Activity"),
-                        &message,
+                        message.as_str(),
                         &mut ReplyViewport::start_at_top(),
                     )
                 })

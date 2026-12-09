@@ -20,6 +20,7 @@ use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use editor::Editor;
 use ratatui::backend::CrosstermBackend;
+use ratatui::text::Text;
 use ratatui::Terminal;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
@@ -147,15 +148,19 @@ impl EventView {
         }
     }
 
-    fn presentation(&self) -> (&'static str, EventStatus, &str) {
+    fn presentation(&self) -> (&'static str, EventStatus, Text<'_>) {
         match self {
             Self::Recorded(capture) => (
                 "Captured events (read-only)",
                 capture.recorded_status(),
-                capture.text(),
+                view::recorded_reply_text(capture.text()),
             ),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Live(source) => source.presentation(),
+            Self::Live(source) => {
+                // Live text also includes typed activity labels; keep it plain.
+                let (heading, status, text) = source.presentation();
+                (heading, status, Text::raw(text))
+            }
         }
     }
 }
