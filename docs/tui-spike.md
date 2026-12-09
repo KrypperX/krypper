@@ -402,8 +402,10 @@ unsupported rather than attempting an unconfined read.
 Open the pilot with `krypper-tui --take-terminal --read-local WORKSPACE`,
 where `WORKSPACE` is an absolute path to a directory you choose. Type one
 workspace-relative file path and press Enter. The local UI displays only
-metadata and the actual task outcome, not file contents. A multiline or
-invalid path is not submitted and the draft remains available for editing.
+metadata and the actual task outcome, not file contents. A read or action
+failure can appear in the timeline while the worker is still running, without
+implying a successful or failed invocation. A multiline or invalid path is
+not submitted and the draft remains available for editing.
 Only one local read can run at a time. Esc exits and restores the terminal
 without waiting for an in-flight read to return. This does not claim that a
 blocked filesystem read was cancelled. This pilot does not provide model
