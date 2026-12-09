@@ -39,6 +39,11 @@ already cached.
 )
 ```
 
+Linux repository CI also uses the helper with its already-built debug
+binaries. The existing native PTY test runs once from the extracted archive
+instead of from the build directory. This is a disposable CI smoke, not a
+release build or an uploaded distribution artifact.
+
 Packaging the same input bytes with matching GNU tar and gzip versions gives
 the same archive bytes. The recipe fixes executable bits by bundle path and
 strips special permission bits from archive entries, including setgid inherited
