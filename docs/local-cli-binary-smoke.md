@@ -1,9 +1,10 @@
 # Local Linux CLI and TUI binary bundle smoke test
 
-This dry run builds from one committed source revision, packages the CLI, TUI, and sandbox helper, then checks the CLI and TUI from
-the extracted bundle with an empty home and an empty directory as PATH.
-The final check uses a Linux pseudo-terminal (PTY) to exercise the packaged
-TUI, including real local CLI events from a scripted task. The build host needs Bash, Git,
+This dry run builds from one committed source revision and packages the CLI,
+TUI, and sandbox helper. The standalone version checks and CLI task run from
+the extracted bundle with a fresh home and an empty directory as PATH. A
+Linux pseudo-terminal (PTY) then exercises the packaged TUI and local CLI
+event delivery using the existing fixture. The build host needs Bash, Git,
 Rust/Cargo, Python 3, and standard Linux tools including gzip, GNU tar,
 chmod, and sha256sum. The bundle retains the project's Apache-2.0 license and the
 MIT notices for the embedded models.dev catalog and Crossterm, along with
@@ -103,7 +104,10 @@ The test retains the temporary directory for inspection. It first checks
 version output without an interactive terminal, then runs the existing
 [native PTY smoke](tui-spike.md) against the extracted binaries. The PTY
 checks scripted input, resize, local CLI event delivery to the read-only
-viewer, and terminal restoration. The test does not use provider credentials,
+viewer, and terminal restoration. The PTY driver starts with an empty PATH,
+but its live CLI producer uses Python's platform-default PATH (`os.defpath`).
+That producer check is not evidence of empty-PATH operation; the standalone
+CLI task above is the check for that. The test does not use provider credentials,
 run the sandbox helper, or establish coverage on other terminals or platforms.
 A checksum is not a signature. Before distributing a real release, verify the complete
 third-party notice set (including Rust dependencies), runtime
