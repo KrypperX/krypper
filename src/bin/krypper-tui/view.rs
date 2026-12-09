@@ -139,9 +139,9 @@ fn content_area(area: Rect) -> Rect {
 
 /// Style only complete, simple fences in recorded reply text. Keep the
 /// original text and line breaks, so wrapping/navigation remain unchanged.
-pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
+pub(super) fn recorded_reply_text<'a>(text: &'a str, normalized_tabs: &[usize]) -> Text<'a> {
     let mut presented = Text::raw(text);
-    emphasize_fences(&mut presented.lines, text);
+    emphasize_fences(&mut presented.lines, text, 0, normalized_tabs);
     presented
 }
 
@@ -149,6 +149,7 @@ pub(super) fn recorded_reply_text(text: &str) -> Text<'_> {
 pub(super) fn live_reply_text<'a>(
     text: &'a str,
     replies: &[Range<usize>],
+    normalized_tabs: &[usize],
     finished: bool,
 ) -> Text<'a> {
     let mut presented = Text::raw(text);
@@ -168,19 +169,41 @@ pub(super) fn live_reply_text<'a>(
         } else {
             reply
         };
-        emphasize_fences(&mut presented.lines[first_line..], complete);
+        emphasize_fences(
+            &mut presented.lines[first_line..],
+            complete,
+            range.start,
+            normalized_tabs,
+        );
         first_line += newlines;
         offset = range.end;
     }
     presented
 }
 
-fn emphasize_fences(lines: &mut [Line<'_>], text: &str) {
+fn emphasize_fences(
+    lines: &mut [Line<'_>],
+    text: &str,
+    mut offset: usize,
+    normalized_tabs: &[usize],
+) {
     let mut opening: Option<(usize, u8, usize)> = None;
-    for (index, line) in text.lines().enumerate() {
-        let Some((kind, width, suffix)) = fence_prefix(line) else {
+    for (index, segment) in text.split_inclusive('\n').enumerate() {
+        let line_start = offset;
+        offset += segment.len();
+        let line = segment.lines().next().unwrap_or_default();
+        let Some((indent, kind, width, suffix)) = fence_prefix(line) else {
             continue;
         };
+        if indent != 0 {
+            let first_tab = normalized_tabs.partition_point(|&tab| tab < line_start);
+            if normalized_tabs
+                .get(first_tab)
+                .is_some_and(|&tab| tab < line_start + indent)
+            {
+                continue;
+            }
+        }
         let suffix = suffix.trim_matches([' ', '\t']);
         if let Some((start, open_kind, open_width)) = opening {
             if kind == open_kind && width >= open_width && suffix.is_empty() {
@@ -202,7 +225,7 @@ fn emphasize_fences(lines: &mut [Line<'_>], text: &str) {
     }
 }
 
-fn fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
+fn fence_prefix(line: &str) -> Option<(usize, u8, usize, &str)> {
     let indent = line
         .bytes()
         .take(4)
@@ -218,7 +241,7 @@ fn fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
     }
     let width = line.bytes().take_while(|&byte| byte == kind).count();
     // The counted prefix is ASCII, so width is a valid character boundary.
-    (width >= 3).then(|| (kind, width, &line[width..]))
+    (width >= 3).then(|| (indent, kind, width, &line[width..]))
 }
 
 pub(super) fn render_events<'a>(
@@ -517,7 +540,7 @@ mod tests {
     fn recorded_fences_preserve_text_and_style_only_complete_pairs() {
         let text = "Before\n```rust\n  สวัสดี\n```\nAfter\n    ```\n``````\n```unclosed\nplain";
         let raw = Text::raw(text);
-        let styled = recorded_reply_text(text);
+        let styled = recorded_reply_text(text, &[]);
         assert_eq!(
             styled
                 .lines
@@ -547,7 +570,7 @@ mod tests {
     #[test]
     fn recorded_fences_close_only_with_compatible_delimiters() {
         let text = "~~~~text\n  ```\n~~~\n~~~~bad\ninside\n~~~~~\nnormal\n````rs\n```\n~~~~~\n````\n~~unclosed";
-        let styled = recorded_reply_text(text);
+        let styled = recorded_reply_text(text, &[]);
         assert_eq!(
             styled
                 .lines
@@ -568,7 +591,7 @@ mod tests {
         for row in [6, 11] {
             assert_eq!(styled.lines[row].style, Style::default());
         }
-        let unclosed = recorded_reply_text("~~~~txt\ntext\n~~~\n`````\n~~~~label");
+        let unclosed = recorded_reply_text("~~~~txt\ntext\n~~~\n`````\n~~~~label", &[]);
         assert!(unclosed
             .lines
             .iter()
@@ -578,11 +601,11 @@ mod tests {
     #[test]
     fn moderately_indented_fences_keep_indent_in_recorded_and_live_replies() {
         let text = "intro\n   ~~~~text\n      สวัสดี\n    ~~~~\n \t~~~~\n ~~~~~";
-        let recorded = recorded_reply_text(text);
+        let recorded = recorded_reply_text(text, &[]);
         let raw = Text::raw(text);
         let range = 0..text.len();
-        let live_pending = live_reply_text(text, std::slice::from_ref(&range), false);
-        let live_finished = live_reply_text(text, std::slice::from_ref(&range), true);
+        let live_pending = live_reply_text(text, std::slice::from_ref(&range), &[], false);
+        let live_finished = live_reply_text(text, std::slice::from_ref(&range), &[], true);
         assert_eq!(live_pending, raw);
         assert_eq!(live_finished, recorded);
         assert_eq!(recorded.lines[0], raw.lines[0]);
@@ -604,7 +627,74 @@ mod tests {
             "  ~~~\ncode\n    ~~~",
             "\t~~~\ncode\n ~~~",
         ] {
-            assert_eq!(recorded_reply_text(text), Text::raw(text));
+            assert_eq!(recorded_reply_text(text, &[]), Text::raw(text));
+        }
+    }
+
+    #[test]
+    fn captured_tabs_never_become_fence_indentation_in_either_viewer() {
+        use crate::capture::EventCapture;
+        use krypper::streaming::{StreamEnvelope, StreamEvent};
+
+        for (input, split, has_fence) in [
+            ("前書き\n \t~~~\ncode\n ~~~", "前書き\n \t".len(), false),
+            (
+                "前書き\n   ~~~\ncode\n \t~~~",
+                "前書き\n   ~~~\ncode\n ".len(),
+                false,
+            ),
+            (
+                "前書き\n   ~~~\nco\tde\n ~~~\t",
+                "前書き\n   ~~~\nco\t".len(),
+                true,
+            ),
+        ] {
+            for live in [false, true] {
+                let mut capture = if live {
+                    EventCapture::live()
+                } else {
+                    EventCapture::default()
+                };
+                capture
+                    .apply(StreamEnvelope {
+                        version: 1,
+                        sequence: 1,
+                        event: StreamEvent::TextDelta {
+                            item_id: "previous".into(),
+                            text: "ก่อนหน้า\t".into(),
+                        },
+                    })
+                    .unwrap();
+                for (index, chunk) in [0..split, split..input.len()].into_iter().enumerate() {
+                    capture
+                        .apply(StreamEnvelope {
+                            version: 1,
+                            sequence: (index + 2) as u64,
+                            event: StreamEvent::TextDelta {
+                                item_id: "reply".into(),
+                                text: input[chunk].into(),
+                            },
+                        })
+                        .unwrap();
+                }
+                let displayed = format!("ก่อนหน้า \n{}", input.replace('\t', " "));
+                assert_eq!(capture.text(), displayed);
+                let styled = if live {
+                    live_reply_text(
+                        capture.text(),
+                        capture.live_reply_ranges(),
+                        capture.normalized_tab_offsets(),
+                        true,
+                    )
+                } else {
+                    recorded_reply_text(capture.text(), capture.normalized_tab_offsets())
+                };
+                assert_eq!(styled.lines[3].style.fg, has_fence.then_some(Color::Cyan));
+                assert_eq!(styled.lines.len(), displayed.lines().count());
+                for (line, expected) in styled.lines.iter().zip(displayed.lines()) {
+                    assert_eq!(line.to_string(), expected);
+                }
+            }
         }
     }
 
@@ -648,7 +738,12 @@ mod tests {
             &text[capture.live_reply_ranges()[0].clone()],
             "~~~txt\nกา\n~~~\n"
         );
-        let styled = live_reply_text(text, capture.live_reply_ranges(), false);
+        let styled = live_reply_text(
+            text,
+            capture.live_reply_ranges(),
+            capture.normalized_tab_offsets(),
+            false,
+        );
         assert_eq!(
             styled
                 .lines
@@ -661,7 +756,12 @@ mod tests {
         for line in styled.lines.iter().skip(3) {
             assert_eq!(line.style, Style::default(), "{line:?}");
         }
-        let finalized = live_reply_text(text, capture.live_reply_ranges(), true);
+        let finalized = live_reply_text(
+            text,
+            capture.live_reply_ranges(),
+            capture.normalized_tab_offsets(),
+            true,
+        );
         let final_line = finalized
             .lines
             .iter()
@@ -683,7 +783,12 @@ mod tests {
                 event: reply("d", "\n"),
             })
             .unwrap();
-        let styled = live_reply_text(capture.text(), capture.live_reply_ranges(), false);
+        let styled = live_reply_text(
+            capture.text(),
+            capture.live_reply_ranges(),
+            capture.normalized_tab_offsets(),
+            false,
+        );
         let final_line = styled
             .lines
             .iter()
@@ -711,6 +816,7 @@ mod tests {
             live_reply_text(
                 capture.text(),
                 capture.live_reply_ranges(),
+                capture.normalized_tab_offsets(),
                 capture.live_reply_finished(false),
             )
             .lines[1]
@@ -743,7 +849,7 @@ mod tests {
                     frame,
                     "Recorded",
                     EventStatus::new("Recorded outcome: succeeded", "Succeeded"),
-                    recorded_reply_text("intro\n```text\nexample\n```\nafter"),
+                    recorded_reply_text("intro\n```text\nexample\n```\nafter", &[]),
                     &mut ReplyViewport::start_at_top(),
                 );
             })

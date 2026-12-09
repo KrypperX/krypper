@@ -47,6 +47,7 @@ impl EventStatus {
 #[derive(Default)]
 pub(super) struct EventCapture {
     text: String,
+    normalized_tab_offsets: Vec<usize>,
     outcome: Option<TaskInvocationOutcome>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     task: Option<Uuid>,
@@ -177,6 +178,11 @@ impl EventCapture {
                 let continues_reply = !separator && !self.after_activity;
                 self.after_activity = false;
                 self.last_text_item = Some(item_id);
+                // A tab becomes one ASCII space for display. Keep its byte
+                // offset so that rendering does not mistake it for indentation
+                // written as spaces. Offsets are sorted and bounded by reply bytes.
+                self.normalized_tab_offsets
+                    .extend(text.match_indices('\t').map(|(offset, _)| start + offset));
                 self.text
                     .extend(text.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
                 if self.is_live {
@@ -298,6 +304,10 @@ impl EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(super) fn live_reply_finished(&self, stream_ended: bool) -> bool {
         stream_ended || self.outcome.is_some()
+    }
+
+    pub(super) fn normalized_tab_offsets(&self) -> &[usize] {
+        &self.normalized_tab_offsets
     }
 
     pub(super) fn text(&self) -> &str {
