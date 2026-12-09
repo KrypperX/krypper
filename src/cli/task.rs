@@ -15,7 +15,9 @@ use report::{write_task_report, TaskReport};
 use repository_context::read_repository_context_json;
 #[cfg(test)]
 use repository_context::RepositoryContextReadError;
-use session::{prepare_task_session, PreparedTaskSession, TaskSessionSetupError};
+use session::{
+    prepare_new_task_session, prepare_task_session, PreparedTaskSession, TaskSessionSetupError,
+};
 use turns::{run_task_turns, TaskOutput, TaskTurnOptions, TaskTurnRun, TaskTurnSources};
 
 use super::checkpoint_files::validate_checkpoint_output_path;
@@ -104,6 +106,63 @@ where
         super::model_selection::ConfiguredModelSelectionError,
     >,
 {
+    run_task_impl(
+        arguments,
+        input,
+        output,
+        error,
+        model_endpoint,
+        TaskHost {
+            use_config,
+            pinned_session: None,
+        },
+        load_configured_selection,
+    )
+}
+
+struct TaskHost {
+    use_config: bool,
+    pinned_session: Option<TaskSession>,
+}
+
+#[cfg(feature = "tui")]
+pub(super) fn run_pinned_local_task(
+    arguments: &[OsString],
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+    session: TaskSession,
+) -> io::Result<i32> {
+    run_task_impl(
+        arguments,
+        input,
+        output,
+        &mut io::sink(),
+        OLLAMA_ADDRESS,
+        TaskHost {
+            use_config: false,
+            pinned_session: Some(session),
+        },
+        |_| Ok(None),
+    )
+}
+
+fn run_task_impl<F>(
+    arguments: &[OsString],
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+    model_endpoint: SocketAddr,
+    host: TaskHost,
+    load_configured_selection: F,
+) -> io::Result<i32>
+where
+    F: FnMut(
+        &mut dyn Write,
+    ) -> Result<
+        Option<ModelDefaults>,
+        super::model_selection::ConfiguredModelSelectionError,
+    >,
+{
     if contains_help_before_terminator(arguments) {
         write_task_help(output)?;
         return Ok(0);
@@ -114,7 +173,7 @@ where
         Err(error_message) => return usage_error(error, Some("task"), &error_message),
     };
     let resolved =
-        match resolve_task_options(arguments, use_config, error, load_configured_selection) {
+        match resolve_task_options(arguments, host.use_config, error, load_configured_selection) {
             Ok(options) => options,
             Err(cause) => return report_task_option_error(cause, error),
         };
@@ -244,17 +303,23 @@ where
         }
     }
 
-    let prepared_task_session = match early_task_session {
-        Some(prepared) => prepared,
-        None => match prepare_task_session(
+    let prepared_task_session = match (early_task_session, host.pinned_session) {
+        (Some(prepared), None) => Ok(prepared),
+        (None, Some(session)) if workspace.is_none() && resume.is_none() => match goal {
+            Some(goal) => prepare_new_task_session(session, goal),
+            None => return usage_error(error, Some("task"), "local read needs a goal"),
+        },
+        (None, None) => prepare_task_session(
             goal,
             workspace.as_deref(),
             resume.as_deref(),
             task_history_after.as_deref(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(cause) => return report_task_session_setup_error(cause, cursor_errors_json, error),
-        },
+        ),
+        _ => return usage_error(error, Some("task"), "conflicting task workspace"),
+    };
+    let prepared_task_session = match prepared_task_session {
+        Ok(prepared) => prepared,
+        Err(cause) => return report_task_session_setup_error(cause, cursor_errors_json, error),
     };
     let PreparedTaskSession {
         mut session,

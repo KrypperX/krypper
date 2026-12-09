@@ -1,0 +1,165 @@
+use super::*;
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub(super) const BLOCKED_CHILD: &str = "KRYPPER_TEST_LOCAL_READ_BLOCKED_CHILD";
+
+#[test]
+fn shutdown_restores_pty_while_local_worker_is_pending() {
+    const NAME: &str =
+        "local_read::terminal_tests::shutdown_restores_pty_while_local_worker_is_pending";
+    if std::env::var_os(BLOCKED_CHILD).is_some() {
+        let workspace = LocalReadWorkspace::capture(&std::env::current_dir().unwrap()).unwrap();
+        let code = crate::run_interactive(Some(crate::EventInput::LocalRead(workspace))).unwrap();
+        if code != std::process::ExitCode::from(143) {
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
+    let (mut master_fd, mut slave_fd) = (-1, -1);
+    // SAFETY: the descriptor slots are valid and all optional pointers are null.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
+    // SAFETY: successful openpty returned two distinct, owned descriptors.
+    let (mut master, slave) =
+        unsafe { (File::from_raw_fd(master_fd), File::from_raw_fd(slave_fd)) };
+    for fd in [master_fd, slave_fd] {
+        // SAFETY: both descriptors are live for the duration of the test.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    let size = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: size points to an initialized winsize and slave_fd is a PTY.
+    assert_eq!(unsafe { libc::ioctl(slave_fd, libc::TIOCSWINSZ, &size) }, 0);
+    let mode = || {
+        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr writes the initialized termios into writable storage on success.
+        unsafe {
+            assert_eq!(libc::tcgetattr(slave_fd, t.as_mut_ptr()), 0);
+            t.assume_init()
+        }
+    };
+    let before = mode();
+    let temp = tempfile::tempdir().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .current_dir(temp.path())
+        .env(BLOCKED_CHILD, "1")
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave.try_clone().unwrap()))
+        .spawn()
+        .unwrap();
+    let result = (|| -> io::Result<()> {
+        wait_for_bytes(&mut master, b"local")?;
+        master.write_all(b"pending.txt\r")?;
+        wait_for_bytes(&mut master, b"running")?;
+        // SAFETY: child is still owned by the test and has installed the handler.
+        if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        wait_for_bytes(&mut master, b"\x1b[?1049l")?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("local pilot child failed"))
+                };
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "local pilot waited for the worker on exit",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result.unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        // macOS may set PENDIN until its next empty-input queue inspection.
+        let mut available: libc::c_int = -1;
+        // SAFETY: live PTY; FIONREAD writes one int without consuming input.
+        assert_eq!(
+            unsafe { libc::ioctl(slave_fd, libc::FIONREAD, &raw mut available) },
+            0
+        );
+        assert_eq!(available, 0);
+    }
+    let after = mode();
+    assert_eq!(
+        (
+            after.c_iflag,
+            after.c_oflag,
+            after.c_cflag,
+            after.c_lflag,
+            after.c_cc
+        ),
+        (
+            before.c_iflag,
+            before.c_oflag,
+            before.c_cflag,
+            before.c_lflag,
+            before.c_cc
+        )
+    );
+}
+
+fn wait_for_bytes(master: &mut File, marker: &[u8]) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut collected = Vec::new();
+    let mut buf = [0; 4096];
+    while Instant::now() < deadline && collected.len() < 32768 {
+        let mut fd = libc::pollfd {
+            fd: master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: fd points to a single pollfd for the live master.
+        let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+        if ready < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if ready == 0 {
+            continue;
+        }
+        let received = master.read(&mut buf)?;
+        if received == 0 {
+            break;
+        }
+        collected.extend_from_slice(&buf[..received]);
+        if collected.windows(marker.len()).any(|bytes| bytes == marker) {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other(format!(
+        "timeout waiting for {:?}",
+        String::from_utf8_lossy(marker)
+    )))
+}

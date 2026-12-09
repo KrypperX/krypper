@@ -204,19 +204,13 @@ impl TaskSession {
     ) -> Result<Self, TaskSessionWorkspaceError> {
         let workspace_root = capture_workspace_root_at_with_error(workspace_path.as_ref())
             .map_err(TaskSessionWorkspaceError::from)?;
-        Ok(Self {
-            id: Uuid::new_v4(),
-            history_epoch: Uuid::new_v4(),
-            workspace_root: Some(Arc::new(workspace_root)),
-            tasks: Vec::new(),
-            restored_activity_positions: Default::default(),
-            process_grants: Default::default(),
-            permission_modes: Arc::new(Mutex::default()),
-            #[cfg(test)]
-            test_process_results: Default::default(),
-            #[cfg(test)]
-            test_process_filters: Default::default(),
-        })
+        Ok(Self::with_workspace_root(Arc::new(workspace_root)))
+    }
+
+    pub(crate) fn with_workspace_root(workspace_root: Arc<WorkspaceRoot>) -> Self {
+        let mut session = Self::new();
+        session.workspace_root = Some(workspace_root);
+        session
     }
 
     pub(crate) fn restored_activity_position(&self, task_id: Uuid) -> Option<u64> {
