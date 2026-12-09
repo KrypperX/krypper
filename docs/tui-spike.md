@@ -139,7 +139,11 @@ diff hunks, and leaves the markers visible. This only styles reply text; it does
 or apply changes. The live viewer emphasizes these blocks only within
 one reply item, after the closing line is complete. A typed invocation
 outcome or clean end of the stream settles a valid final closing line even
-without a newline. Activity rows and unfinished blocks stay plain.
+without a newline. Activity rows and unfinished blocks stay plain. In both
+read-only viewers, press `d` to hide or show completed diff example bodies.
+The default is expanded. A hidden body is replaced with `[Diff hidden]`;
+fence markers, other text and the task status stay visible. The toggle is
+local to the viewer and never modifies the source or runs an action.
 Up / Down scroll one displayed row. Page Up / Page Down scroll one page;
 Home / End jump to the first or last available rows. Escape returns to the
 shell; Ctrl+C exits the viewer with status 130 without touching the capture.

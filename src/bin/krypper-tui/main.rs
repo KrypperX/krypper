@@ -148,13 +148,41 @@ impl EventView {
         }
     }
 
-    fn presentation(&self) -> (&'static str, EventStatus, Text<'_>) {
+    fn presentation(&self, fold_diffs: bool) -> (&'static str, EventStatus, Text<'_>) {
         match self {
-            Self::Recorded(capture) => (
-                "Captured events (read-only)",
-                capture.recorded_status(),
-                view::recorded_reply_text(capture.text(), capture.normalized_tab_offsets()),
-            ),
+            Self::Recorded(capture) => {
+                // Use recorded item boundaries before hiding any display rows.
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let text = if fold_diffs {
+                    view::live_reply_text(
+                        capture.text(),
+                        capture.reply_ranges(),
+                        capture.normalized_tab_offsets(),
+                        true,
+                        true,
+                    )
+                } else {
+                    view::recorded_reply_text(
+                        capture.text(),
+                        capture.normalized_tab_offsets(),
+                        false,
+                    )
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let text = {
+                    let _ = fold_diffs;
+                    view::recorded_reply_text(
+                        capture.text(),
+                        capture.normalized_tab_offsets(),
+                        false,
+                    )
+                };
+                (
+                    "Captured events (read-only)",
+                    capture.recorded_status(),
+                    text,
+                )
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Live(source) => {
                 let (heading, status, text) = source.presentation();
@@ -166,6 +194,7 @@ impl EventView {
                         source.reply_ranges(),
                         source.normalized_tab_offsets(),
                         source.reply_finished(),
+                        fold_diffs,
                     ),
                 )
             }
@@ -434,6 +463,7 @@ fn view_events(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         EventView::Live(_) => view::ReplyViewport::default(),
     };
+    let mut fold_diffs = false;
     let mut redraw = true;
     loop {
         if let Some(code) = shutdown.exit_code() {
@@ -441,7 +471,7 @@ fn view_events(
         }
         redraw |= events.update()?;
         if redraw {
-            let (heading, status, text) = events.presentation();
+            let (heading, status, text) = events.presentation(fold_diffs);
             terminal
                 .draw(|frame| view::render_events(frame, heading, status, text, &mut viewport))?;
             redraw = false;
@@ -461,6 +491,10 @@ fn view_events(
             }
             Ok(Event::Key(key)) if key.modifiers.is_empty() => match key.code {
                 KeyCode::Esc if key.kind == KeyEventKind::Press => return Ok(ExitCode::SUCCESS),
+                KeyCode::Char('d') if key.kind == KeyEventKind::Press => {
+                    fold_diffs = !fold_diffs;
+                    redraw = true;
+                }
                 KeyCode::Up if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
                     redraw = viewport.line_up();
                 }
@@ -627,6 +661,43 @@ fn interact(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn recorded_folding_never_hides_text_between_distinct_item_ids() {
+        use krypper::streaming::{StreamEnvelope, StreamEvent};
+        let mut capture = capture::EventCapture::default();
+        for (index, (id, fragment)) in [
+            ("first", "~~~diff\n-not-a-patch"),
+            ("second", "second item\n~~~"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            capture
+                .apply(StreamEnvelope {
+                    version: 1,
+                    sequence: (index + 1) as u64,
+                    event: StreamEvent::TextDelta {
+                        item_id: id.into(),
+                        text: fragment.into(),
+                    },
+                })
+                .unwrap();
+        }
+        let events = EventView::Recorded(capture);
+        let expanded = events.presentation(false).2;
+        let folded = events.presentation(true).2;
+        assert_eq!(expanded.lines.len(), folded.lines.len());
+        for (line, expected) in
+            folded
+                .lines
+                .iter()
+                .zip(["~~~diff", "-not-a-patch", "second item", "~~~"])
+        {
+            assert_eq!(line.to_string(), expected);
+        }
+    }
 
     #[test]
     fn line_break_keys_do_not_capture_bare_enter_or_unrelated_modifiers() {

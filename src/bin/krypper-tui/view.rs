@@ -8,7 +8,6 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::ops::Range;
 
 /// A local viewport over a bounded fixture reply, not a history store.
@@ -138,10 +137,22 @@ fn content_area(area: Rect) -> Rect {
 }
 
 /// Style only complete, simple fences in recorded reply text. Keep the
-/// original text and line breaks, so wrapping/navigation remain unchanged.
-pub(super) fn recorded_reply_text<'a>(text: &'a str, normalized_tabs: &[usize]) -> Text<'a> {
+/// original lines unless the viewer explicitly folds a diff body.
+pub(super) fn recorded_reply_text<'a>(
+    text: &'a str,
+    normalized_tabs: &[usize],
+    fold_diffs: bool,
+) -> Text<'a> {
     let mut presented = Text::raw(text);
-    emphasize_fences(&mut presented.lines, text, 0, normalized_tabs);
+    let mut folded = fold_diffs.then(Vec::new);
+    emphasize_fences(
+        &mut presented.lines,
+        text,
+        0,
+        normalized_tabs,
+        folded.as_mut(),
+    );
+    collapse_diff_bodies(&mut presented, folded);
     presented
 }
 
@@ -151,10 +162,12 @@ pub(super) fn live_reply_text<'a>(
     replies: &[Range<usize>],
     normalized_tabs: &[usize],
     finished: bool,
+    fold_diffs: bool,
 ) -> Text<'a> {
     let mut presented = Text::raw(text);
     let mut offset = 0;
     let mut first_line = 0;
+    let mut folded = fold_diffs.then(Vec::new);
     for range in replies {
         first_line += text[offset..range.start]
             .bytes()
@@ -169,16 +182,34 @@ pub(super) fn live_reply_text<'a>(
         } else {
             reply
         };
+        let previous = folded.as_ref().map_or(0, Vec::len);
         emphasize_fences(
             &mut presented.lines[first_line..],
             complete,
             range.start,
             normalized_tabs,
+            folded.as_mut(),
         );
+        if let Some(ranges) = &mut folded {
+            for range in &mut ranges[previous..] {
+                range.start += first_line;
+                range.end += first_line;
+            }
+        }
         first_line += newlines;
         offset = range.end;
     }
+    collapse_diff_bodies(&mut presented, folded);
     presented
+}
+
+fn collapse_diff_bodies(text: &mut Text<'_>, folded: Option<Vec<Range<usize>>>) {
+    if let Some(ranges) = folded {
+        // Apply back to front so the original line indexes stay valid.
+        for range in ranges.into_iter().rev() {
+            text.lines.splice(range, [Line::raw("[Diff hidden]")]);
+        }
+    }
 }
 
 fn emphasize_fences(
@@ -186,6 +217,7 @@ fn emphasize_fences(
     text: &str,
     mut offset: usize,
     normalized_tabs: &[usize],
+    mut folded: Option<&mut Vec<Range<usize>>>,
 ) {
     let mut opening: Option<(usize, u8, usize, bool)> = None;
     for (index, segment) in text.split_inclusive('\n').enumerate() {
@@ -212,7 +244,13 @@ fn emphasize_fences(
                 lines[index].style = style;
                 let body = &mut lines[start + 1..index];
                 if is_diff {
-                    emphasize_diff_hunks(body);
+                    if let Some(ranges) = &mut folded {
+                        if !body.is_empty() {
+                            ranges.push(start + 1..index);
+                        }
+                    } else {
+                        emphasize_diff_hunks(body);
+                    }
                 } else {
                     for code in body {
                         code.style = Style::default().fg(Color::Cyan);
@@ -378,11 +416,11 @@ pub(super) fn render_events<'a>(
 
 fn event_key_hints(width: u16) -> &'static str {
     [
-        "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc/Ctrl+C: exit",
-        "Up/Down PgUp/Dn Home/End Esc/^C",
-        "Up/Down PgUp/PgDn Home/End Esc",
-        "Home/End | PgUp/PgDn | Esc",
-        "PgUp/PgDn | Esc",
+        "Up/Down: row | PgUp/PgDn: page | Home/End: jump | d: diff | Esc/Ctrl+C: exit",
+        "Up/Down PgUp/Dn d:diff Esc/^C",
+        "PgUp/Dn Home/End d:diff Esc",
+        "PgUp/Dn d:diff Esc/^C",
+        "d:diff Esc/^C",
         "Esc",
         "",
     ]
@@ -634,7 +672,7 @@ mod tests {
     fn recorded_fences_preserve_text_and_style_only_complete_pairs() {
         let text = "Before\n```rust\n  สวัสดี\n```\nAfter\n    ```\n``````\n```unclosed\nplain";
         let raw = Text::raw(text);
-        let styled = recorded_reply_text(text, &[]);
+        let styled = recorded_reply_text(text, &[], false);
         assert_eq!(
             styled
                 .lines
@@ -664,7 +702,7 @@ mod tests {
     #[test]
     fn recorded_fences_close_only_with_compatible_delimiters() {
         let text = "~~~~text\n  ```\n~~~\n~~~~bad\ninside\n~~~~~\nnormal\n````rs\n```\n~~~~~\n````\n~~unclosed";
-        let styled = recorded_reply_text(text, &[]);
+        let styled = recorded_reply_text(text, &[], false);
         assert_eq!(
             styled
                 .lines
@@ -685,7 +723,7 @@ mod tests {
         for row in [6, 11] {
             assert_eq!(styled.lines[row].style, Style::default());
         }
-        let unclosed = recorded_reply_text("~~~~txt\ntext\n~~~\n`````\n~~~~label", &[]);
+        let unclosed = recorded_reply_text("~~~~txt\ntext\n~~~\n`````\n~~~~label", &[], false);
         assert!(unclosed
             .lines
             .iter()
@@ -695,11 +733,11 @@ mod tests {
     #[test]
     fn moderately_indented_fences_keep_indent_in_recorded_and_live_replies() {
         let text = "intro\n   ~~~~text\n      สวัสดี\n    ~~~~\n \t~~~~\n ~~~~~";
-        let recorded = recorded_reply_text(text, &[]);
+        let recorded = recorded_reply_text(text, &[], false);
         let raw = Text::raw(text);
         let range = 0..text.len();
-        let live_pending = live_reply_text(text, std::slice::from_ref(&range), &[], false);
-        let live_finished = live_reply_text(text, std::slice::from_ref(&range), &[], true);
+        let live_pending = live_reply_text(text, std::slice::from_ref(&range), &[], false, false);
+        let live_finished = live_reply_text(text, std::slice::from_ref(&range), &[], true, false);
         assert_eq!(live_pending, raw);
         assert_eq!(live_finished, recorded);
         assert_eq!(recorded.lines[0], raw.lines[0]);
@@ -721,17 +759,44 @@ mod tests {
             "  ~~~\ncode\n    ~~~",
             "\t~~~\ncode\n ~~~",
         ] {
-            assert_eq!(recorded_reply_text(text, &[]), Text::raw(text));
+            assert_eq!(recorded_reply_text(text, &[], false), Text::raw(text));
         }
+    }
+
+    #[test]
+    fn fold_only_completed_reply_diff_bodies_and_leave_other_lines_visible() {
+        let text = "[File read]\n~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~\nafter\n~~~text\nordinary\n~~~\n~~~diff\nunfinished";
+        let expected = "[File read]\n~~~diff\n[Diff hidden]\n~~~\nafter\n~~~text\nordinary\n~~~\n~~~diff\nunfinished";
+        let first = text.find("~~~").unwrap();
+        let second = text.find("~~~text").unwrap();
+        let ranges = [first..second, second..text.len()];
+        for folded in [
+            recorded_reply_text(text, &[], true),
+            live_reply_text(text, &ranges, &[], false, true),
+        ] {
+            assert_eq!(folded.lines.len(), expected.lines().count());
+            for (line, expected) in folded.lines.iter().zip(expected.lines()) {
+                assert_eq!(line.to_string(), expected);
+            }
+        }
+        let expanded = live_reply_text(text, &ranges, &[], false, false);
+        assert_eq!(expanded.lines[3].to_string(), "-old");
+        assert_eq!(expanded.lines[4].to_string(), "+new");
+        let unconfirmed = "~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~";
+        let full = 0..unconfirmed.len();
+        assert_eq!(
+            live_reply_text(unconfirmed, std::slice::from_ref(&full), &[], false, true),
+            Text::raw(unconfirmed)
+        );
     }
 
     #[test]
     fn completed_diff_fences_color_hunks_without_rewriting_reply_text() {
         let text = "~~~diff\n--- a/notes\n+++ b/notes\n@@ -1,2 +1,2 @@\n-古い\n+ใหม่\n line\n--- a/two\n+++ b/two\n@@ -2 +2 @@\n---removed text\n+++added text\n~~~";
         let raw = Text::raw(text);
-        let recorded = recorded_reply_text(text, &[]);
+        let recorded = recorded_reply_text(text, &[], false);
         let range = 0..text.len();
-        let live = |done| live_reply_text(text, std::slice::from_ref(&range), &[], done);
+        let live = |done| live_reply_text(text, std::slice::from_ref(&range), &[], done, false);
         assert_eq!(live(false), raw);
         assert_eq!(live(true), recorded);
         for (i, row) in recorded.lines.iter().enumerate() {
@@ -750,7 +815,7 @@ mod tests {
         ] {
             assert_eq!(recorded.lines[i].style.fg, Some(color), "row {i}");
         }
-        let ordinary = recorded_reply_text("~~~text\n@@ -1 +1 @@\n-old\n+new\n~~~", &[]);
+        let ordinary = recorded_reply_text("~~~text\n@@ -1 +1 @@\n-old\n+new\n~~~", &[], false);
         assert_eq!(ordinary.lines[2].style.fg, Some(Color::Cyan));
         assert_eq!(ordinary.lines[3].style.fg, Some(Color::Cyan));
     }
@@ -758,7 +823,7 @@ mod tests {
     #[test]
     fn diff_hunk_counts_prevent_coloring_headers_and_malformed_ranges() {
         let text = "~~~diff\n@@ -0,0 +1,2 @@\n+added\n\\ No newline at end of file\n+also added\n--- a/next\n+++ b/next\n@@ -1 +2, @@\n+not a hunk\n@@ -1 +0,0 @@ fn\n-removed\nneutral footer\n~~~";
-        let styled = recorded_reply_text(text, &[]);
+        let styled = recorded_reply_text(text, &[], false);
         for row in [2, 4] {
             assert_eq!(styled.lines[row].style.fg, Some(Color::Green));
         }
@@ -771,10 +836,10 @@ mod tests {
     #[test]
     fn truncated_diff_hunks_stay_neutral_and_later_complete_hunks_recover() {
         let truncated = "~~~diff\n@@ -1,2 +1,2 @@\n-old\n+new\n~~~";
-        let recorded = recorded_reply_text(truncated, &[]);
+        let recorded = recorded_reply_text(truncated, &[], false);
         let range = 0..truncated.len();
         assert_eq!(
-            live_reply_text(truncated, std::slice::from_ref(&range), &[], true),
+            live_reply_text(truncated, std::slice::from_ref(&range), &[], true, false),
             recorded
         );
         assert!(recorded.lines[2..4]
@@ -782,14 +847,18 @@ mod tests {
             .all(|line| line.style.fg == Some(Color::Cyan)));
 
         let next_file = "~~~diff\n@@ -1,2 +1,2 @@\n-old\n+new\n--- a/next\n+++ b/next\n@@ -1 +1 @@\n-other\n+replacement\n~~~";
-        let styled = recorded_reply_text(next_file, &[]);
+        let styled = recorded_reply_text(next_file, &[], false);
         assert!(styled.lines[2..6]
             .iter()
             .all(|line| line.style.fg == Some(Color::Cyan)));
         assert_eq!(styled.lines[7].style.fg, Some(Color::Red));
         assert_eq!(styled.lines[8].style.fg, Some(Color::Green));
 
-        let extra = recorded_reply_text("~~~diff\n@@ -1 +1 @@\n-old\n+new\n+unexpected\n~~~", &[]);
+        let extra = recorded_reply_text(
+            "~~~diff\n@@ -1 +1 @@\n-old\n+new\n+unexpected\n~~~",
+            &[],
+            false,
+        );
         assert!(extra.lines[2..5]
             .iter()
             .all(|line| line.style.fg == Some(Color::Cyan)));
@@ -800,7 +869,7 @@ mod tests {
         for header in ["@@ -0 +1 @@", "@@ -1 +0 @@", "@@ -0,1 +1,1 @@"] {
             assert_eq!(diff_hunk_counts(header), None);
             let input = format!("~~~diff\n{header}\n-old\n+new\n~~~");
-            let styled = recorded_reply_text(&input, &[]);
+            let styled = recorded_reply_text(&input, &[], false);
             assert_eq!(styled.lines[2].style.fg, Some(Color::Cyan));
             assert_eq!(styled.lines[3].style.fg, Some(Color::Cyan));
         }
@@ -817,7 +886,7 @@ mod tests {
                     frame,
                     "Captured",
                     EventStatus::new("Recorded outcome: failed", "Failed"),
-                    recorded_reply_text("~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~", &[]),
+                    recorded_reply_text("~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~", &[], false),
                     &mut ReplyViewport::start_at_top(),
                 );
             })
@@ -881,12 +950,13 @@ mod tests {
                 let styled = if live {
                     live_reply_text(
                         capture.text(),
-                        capture.live_reply_ranges(),
+                        capture.reply_ranges(),
                         capture.normalized_tab_offsets(),
                         true,
+                        false,
                     )
                 } else {
-                    recorded_reply_text(capture.text(), capture.normalized_tab_offsets())
+                    recorded_reply_text(capture.text(), capture.normalized_tab_offsets(), false)
                 };
                 assert_eq!(styled.lines[3].style.fg, has_fence.then_some(Color::Cyan));
                 assert_eq!(styled.lines.len(), displayed.lines().count());
@@ -932,15 +1002,16 @@ mod tests {
                 .unwrap();
         }
         let text = capture.text();
-        assert_eq!(capture.live_reply_ranges().len(), 4);
+        assert_eq!(capture.reply_ranges().len(), 4);
         assert_eq!(
-            &text[capture.live_reply_ranges()[0].clone()],
+            &text[capture.reply_ranges()[0].clone()],
             "~~~txt\nกา\n~~~\n"
         );
         let styled = live_reply_text(
             text,
-            capture.live_reply_ranges(),
+            capture.reply_ranges(),
             capture.normalized_tab_offsets(),
+            false,
             false,
         );
         assert_eq!(
@@ -957,9 +1028,10 @@ mod tests {
         }
         let finalized = live_reply_text(
             text,
-            capture.live_reply_ranges(),
+            capture.reply_ranges(),
             capture.normalized_tab_offsets(),
             true,
+            false,
         );
         let final_line = finalized
             .lines
@@ -984,8 +1056,9 @@ mod tests {
             .unwrap();
         let styled = live_reply_text(
             capture.text(),
-            capture.live_reply_ranges(),
+            capture.reply_ranges(),
             capture.normalized_tab_offsets(),
+            false,
             false,
         );
         let final_line = styled
@@ -1014,9 +1087,10 @@ mod tests {
         let render = |capture: &EventCapture| {
             live_reply_text(
                 capture.text(),
-                capture.live_reply_ranges(),
+                capture.reply_ranges(),
                 capture.normalized_tab_offsets(),
                 capture.live_reply_finished(false),
+                false,
             )
             .lines[1]
                 .style
@@ -1048,7 +1122,7 @@ mod tests {
                     frame,
                     "Recorded",
                     EventStatus::new("Recorded outcome: succeeded", "Succeeded"),
-                    recorded_reply_text("intro\n```text\nexample\n```\nafter", &[]),
+                    recorded_reply_text("intro\n```text\nexample\n```\nafter", &[], false),
                     &mut ReplyViewport::start_at_top(),
                 );
             })
@@ -1397,11 +1471,11 @@ mod tests {
 
     #[test]
     fn event_key_hints_fit_whole_labels_as_width_shrinks() {
-        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | Esc/Ctrl+C: exit";
-        let compact = "Up/Down PgUp/Dn Home/End Esc/^C";
-        let no_interrupt = "Up/Down PgUp/PgDn Home/End Esc";
-        let no_rows = "Home/End | PgUp/PgDn | Esc";
-        let paging = "PgUp/PgDn | Esc";
+        let wide = "Up/Down: row | PgUp/PgDn: page | Home/End: jump | d: diff | Esc/Ctrl+C: exit";
+        let compact = "Up/Down PgUp/Dn d:diff Esc/^C";
+        let no_interrupt = "PgUp/Dn Home/End d:diff Esc";
+        let no_rows = "PgUp/Dn d:diff Esc/^C";
+        let paging = "d:diff Esc/^C";
         for (width, expected) in [
             (80, wide),
             (32, compact),
@@ -1494,13 +1568,13 @@ mod tests {
             &[
                 "Outcome: failed",
                 "Reply text",
-                "Up/Down PgUp/Dn Home/End Esc/^C",
+                "Up/Down PgUp/Dn d:diff Esc/^C",
             ],
             &[
                 "Live events",
                 "Outcome: failed",
                 "Reply text",
-                "Up/Down PgUp/Dn Home/End Esc/^C",
+                "Up/Down PgUp/Dn d:diff Esc/^C",
             ],
         ];
         for (i, expected) in cases.iter().enumerate() {
