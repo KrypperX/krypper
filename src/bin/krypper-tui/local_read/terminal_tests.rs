@@ -12,7 +12,7 @@ pub(super) const PENDING_PATH: &str = "pending.txt";
 fn shutdown_restores_pty_while_local_worker_is_pending() {
     exercise_local_control(
         "local_read::terminal_tests::shutdown_restores_pty_while_local_worker_is_pending",
-        false,
+        LocalControl::Signal,
     );
 }
 
@@ -20,18 +20,34 @@ fn shutdown_restores_pty_while_local_worker_is_pending() {
 fn ctrl_c_cancels_one_local_task_and_allows_the_next() {
     exercise_local_control(
         "local_read::terminal_tests::ctrl_c_cancels_one_local_task_and_allows_the_next",
-        true,
+        LocalControl::Cancel,
     );
 }
 
-fn exercise_local_control(name: &str, cancel: bool) {
+#[test]
+fn resize_keeps_local_activity_and_cancel_hint_while_worker_is_pending() {
+    exercise_local_control(
+        "local_read::terminal_tests::resize_keeps_local_activity_and_cancel_hint_while_worker_is_pending",
+        LocalControl::Resize,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalControl {
+    Signal,
+    Cancel,
+    Resize,
+}
+
+fn exercise_local_control(name: &str, control: LocalControl) {
+    let cancel = control == LocalControl::Cancel;
     if std::env::var_os(BLOCKED_CHILD).is_some() {
         let workspace = LocalReadWorkspace::capture(&std::env::current_dir().unwrap()).unwrap();
         let code = crate::run_interactive(Some(crate::EventInput::LocalRead(workspace))).unwrap();
-        let expected = if cancel {
-            std::process::ExitCode::SUCCESS
-        } else {
+        let expected = if control == LocalControl::Signal {
             std::process::ExitCode::from(143)
+        } else {
+            std::process::ExitCode::SUCCESS
         };
         std::process::exit(if code == expected { 0 } else { 1 });
     }
@@ -58,14 +74,7 @@ fn exercise_local_control(name: &str, cancel: bool) {
             0
         );
     }
-    let size = libc::winsize {
-        ws_row: 24,
-        ws_col: 80,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: size points to an initialized winsize and slave_fd is a PTY.
-    assert_eq!(unsafe { libc::ioctl(slave_fd, libc::TIOCSWINSZ, &size) }, 0);
+    set_pty_size(slave_fd, 24, 80).unwrap();
     let mode = || {
         let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: tcgetattr writes the initialized termios into writable storage on success.
@@ -92,7 +101,14 @@ fn exercise_local_control(name: &str, cancel: bool) {
             },
         )
         .env("TERM", "xterm-256color")
-        .env_remove("KRYPPER_TUI_REDUCED_MOTION")
+        .env(
+            "KRYPPER_TUI_REDUCED_MOTION",
+            if control == LocalControl::Resize {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave.try_clone().unwrap()))
@@ -111,6 +127,44 @@ fn exercise_local_control(name: &str, cancel: bool) {
             // submit a real new read, without the first task's cancel flag.
             master.write_all(b"next.txt\r")?;
             wait_for_markers(&mut master, &[b"[Cancelled]", b"[File", b"succeeded"])?;
+            master.write_all(b"\x1b")?;
+        } else if control == LocalControl::Resize {
+            wait_for_markers(&mut master, &[b"[File", b"running"])?;
+            for (rows, cols, cancel_hint, exit_hint) in [
+                (
+                    9,
+                    32,
+                    b"\x1b[9;9Hcancel".as_slice(),
+                    b"\x1b[9;18HEsc:".as_slice(),
+                ),
+                (
+                    24,
+                    80,
+                    b"\x1b[23;10Hcancel".as_slice(),
+                    b"\x1b[23;19HEsc:".as_slice(),
+                ),
+            ] {
+                set_pty_size(slave_fd, rows, cols)?;
+                // The test child does not own the PTY's foreground process group.
+                // SAFETY: the child is live and owned by this test.
+                if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGWINCH) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Spaces can be cursor jumps in the backend's output.
+                // Require a fresh clear and both hints at the new row,
+                // not just words left over in bytes from the prior frame.
+                wait_for_markers(
+                    &mut master,
+                    &[
+                        b"\x1b[2J",
+                        b"[File",
+                        b"read]",
+                        b"running",
+                        cancel_hint,
+                        exit_hint,
+                    ],
+                )?;
+            }
             master.write_all(b"\x1b")?;
         } else {
             // The real task host read a file, but its sink has not returned.
@@ -175,6 +229,21 @@ fn exercise_local_control(name: &str, cancel: bool) {
             before.c_cc
         )
     );
+}
+
+fn set_pty_size(slave_fd: libc::c_int, ws_row: u16, ws_col: u16) -> io::Result<()> {
+    let size = libc::winsize {
+        ws_row,
+        ws_col,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: size points to an initialized winsize and slave_fd is a live PTY.
+    if unsafe { libc::ioctl(slave_fd, libc::TIOCSWINSZ, &size) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn wait_for_bytes(master: &mut File, marker: &[u8]) -> io::Result<()> {
