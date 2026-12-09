@@ -80,6 +80,13 @@ fn collapse_diff_bodies(text: &mut Text<'_>, folded: Option<Vec<Range<usize>>>) 
     }
 }
 
+#[derive(Clone, Copy)]
+enum FencePresentation {
+    Code,
+    Diff,
+    Literal,
+}
+
 fn emphasize_reply_lines(
     lines: &mut [Line<'_>],
     text: &str,
@@ -87,16 +94,13 @@ fn emphasize_reply_lines(
     normalized_tabs: &[usize],
     mut folded: Option<&mut Vec<Range<usize>>>,
 ) {
-    let mut opening: Option<(usize, u8, usize, bool)> = None;
-    // A code fence with a richer info string can remain visually plain. It
-    // still protects literal source lines from heading emphasis.
-    let mut literal_fence: Option<(u8, usize)> = None;
+    let mut opening: Option<(usize, u8, usize, FencePresentation)> = None;
     for (index, segment) in text.split_inclusive('\n').enumerate() {
         let line_start = offset;
         offset += segment.len();
         let line = segment.lines().next().unwrap_or_default();
         let Some((indent, kind, width, suffix)) = fence_prefix(line) else {
-            if literal_fence.is_none() && simple_heading(line) {
+            if opening.is_none() && simple_heading(line) {
                 lines[index].style = Style::default().add_modifier(Modifier::BOLD);
             }
             continue;
@@ -111,40 +115,45 @@ fn emphasize_reply_lines(
             }
         }
         let suffix = suffix.trim_matches([' ', '\t']);
-        if let Some((open_kind, open_width)) = literal_fence {
-            if kind == open_kind && width >= open_width && suffix.is_empty() {
-                literal_fence = None;
+        if let Some((start, open_kind, open_width, presentation)) = opening {
+            if kind != open_kind || width < open_width || !suffix.is_empty() {
+                continue;
             }
-        } else if kind == b'~' || !suffix.contains('`') {
-            literal_fence = Some((kind, width));
-        }
-        if let Some((start, open_kind, open_width, is_diff)) = opening {
-            if kind == open_kind && width >= open_width && suffix.is_empty() {
-                let style = Style::default().add_modifier(Modifier::BOLD);
-                lines[start].style = style;
-                lines[index].style = style;
-                let body = &mut lines[start + 1..index];
-                if is_diff {
-                    if let Some(ranges) = &mut folded {
-                        if !body.is_empty() {
-                            ranges.push(start + 1..index);
-                        }
-                    } else {
-                        emphasize_diff_hunks(body);
+            opening = None;
+            // One boundary tracker handles literal and styled blocks. A
+            // closing or interior fence cannot open a second block.
+            if matches!(presentation, FencePresentation::Literal) {
+                continue;
+            }
+            let style = Style::default().add_modifier(Modifier::BOLD);
+            lines[start].style = style;
+            lines[index].style = style;
+            let body = &mut lines[start + 1..index];
+            if matches!(presentation, FencePresentation::Diff) {
+                if let Some(ranges) = &mut folded {
+                    if !body.is_empty() {
+                        ranges.push(start + 1..index);
                     }
                 } else {
-                    for code in body {
-                        code.style = Style::default().fg(Color::Cyan);
-                    }
+                    emphasize_diff_hunks(body);
                 }
-                opening = None;
+            } else {
+                for code in body {
+                    code.style = Style::default().fg(Color::Cyan);
+                }
             }
-        } else if suffix
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
-        {
-            // The optional suffix is a simple language label, not markup.
-            opening = Some((index, kind, width, suffix.eq_ignore_ascii_case("diff")));
+        } else if kind == b'~' || !suffix.contains('`') {
+            let presentation = if suffix.eq_ignore_ascii_case("diff") {
+                FencePresentation::Diff
+            } else if suffix
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
+            {
+                FencePresentation::Code
+            } else {
+                FencePresentation::Literal
+            };
+            opening = Some((index, kind, width, presentation));
         }
     }
 }
@@ -293,6 +302,31 @@ mod tests {
         }
         assert_eq!(styled.lines[7].style.fg, Some(Color::Cyan));
         assert_eq!(styled.lines[10].style, Style::default());
+    }
+
+    #[test]
+    fn rich_literal_fence_does_not_steal_a_later_heading_or_code_block() {
+        for body in ["# literal", "```rust\n# literal\n```"] {
+            let input = format!("~~~text other-info\n{body}\n~~~\n# Overview\n~~~rust\ncode\n~~~");
+            let range = 0..input.len();
+            let overview = input.lines().position(|line| line == "# Overview").unwrap();
+            let literal = input.lines().position(|line| line == "# literal").unwrap();
+            for styled in [
+                recorded_reply_text(&input, &[], false),
+                live_reply_text(&input, std::slice::from_ref(&range), &[], true, false),
+            ] {
+                assert_eq!(styled.lines[literal].style, Style::default());
+                assert!(
+                    styled.lines[overview]
+                        .style
+                        .add_modifier
+                        .contains(Modifier::BOLD),
+                    "heading after literal fence must stay bold"
+                );
+                assert_eq!(styled.lines[overview].style.fg, None);
+                assert_eq!(styled.lines[overview + 2].style.fg, Some(Color::Cyan));
+            }
+        }
     }
 
     #[test]
