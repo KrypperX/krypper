@@ -413,7 +413,9 @@ after the task host reports that it started. Set
 `KRYPPER_TUI_REDUCED_MOTION=1` to keep the status static. The dot is not
 shown while starting, after a cancellation request, or after completion.
 Ctrl+C requests cancellation at the next safe task boundary; it does not interrupt a filesystem call that is
-already blocked. The UI reports cancellation only after the host records it.
+already blocked. The status row shows `cancelling` while the request is
+pending, even when the transcript is scrolled back. It reports `cancelled`
+only after the host records that outcome.
 Esc exits and restores the terminal without waiting for an in-flight read to
 return and is not a cancellation request. This pilot does not provide model
 requests or checkpoint resume. The scripted preview and read-only viewers do

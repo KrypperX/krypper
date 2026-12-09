@@ -165,6 +165,12 @@ fn exercise_local_control(name: &str, control: LocalControl) {
                     ],
                 )?;
             }
+            // The worker is still held before reporting a terminal result.
+            // The request belongs on the status row even if its transcript
+            // line is not visible, and Escape remains available.
+            master.write_all(b"\x03")?;
+            // The unchanged 'n' in column 4 is not emitted in a diff.
+            wait_for_markers(&mut master, &[b"\x1b[21;2H", b"\x1b[21;5Hcelling"])?;
             master.write_all(b"\x1b")?;
         } else {
             // The real task host read a file, but its sink has not returned.

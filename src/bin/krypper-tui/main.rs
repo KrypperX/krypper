@@ -663,25 +663,19 @@ fn interact(
                         || local_activity.map_or("", local_read::ReadActivity::label),
                         |result| result.text.as_str(),
                     );
-                    let conversation = local_read::conversation(
-                        &history,
-                        &prompt,
-                        previous,
-                        if pending_local
-                            .as_ref()
-                            .is_some_and(local_read::RunningRead::cancellation_requested)
-                        {
-                            Some("Cancellation requested.")
-                        } else {
-                            local_warning
-                        },
-                    );
+                    let conversation =
+                        local_read::conversation(&history, &prompt, previous, local_warning);
+                    let cancelling = pending_local
+                        .as_ref()
+                        .is_some_and(local_read::RunningRead::cancellation_requested);
                     view::render_state(
                         frame,
                         input.text(),
                         input.cursor(),
                         conversation,
-                        if local_busy && !local_started {
+                        if cancelling {
+                            view::ComposerStatus::LocalCancellationPending
+                        } else if local_busy && !local_started {
                             view::ComposerStatus::Starting
                         } else if let Some(bright) = working_pulse.bright() {
                             view::ComposerStatus::LocalWorking { bright }
