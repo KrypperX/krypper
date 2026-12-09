@@ -1037,14 +1037,17 @@ def smoke_live_events(binary, cli):
             )
             activity = dict(
                 version=1, sequence=1, type="task_activity_recorded",
-                activity_position=1, kind="action_failed", **identity,
+                activity_position=1, kind="offline_cargo_test_finished", **identity,
             )
             os.write(writer, (json.dumps(activity) + "\n").encode())
+            screen.wait_for(master, b"Test ended", row=1)
+            warning = dict(activity, sequence=2, activity_position=2, kind="action_failed")
+            os.write(writer, (json.dumps(warning) + "\n").encode())
             screen.wait_for(master, b"Action error", row=1)
-            budget = dict(activity, sequence=2, activity_position=2, kind="budget_exhausted")
+            budget = dict(activity, sequence=3, activity_position=3, kind="budget_exhausted")
             os.write(writer, (json.dumps(budget) + "\n").encode())
             screen.wait_for(master, b"Budget limit", row=1)
-            outcome = dict(version=1, sequence=3, type="task_outcome", outcome="failed", **identity)
+            outcome = dict(version=1, sequence=4, type="task_outcome", outcome="failed", **identity)
             os.write(writer, (json.dumps(outcome) + "\n").encode())
             screen.wait_for(master, b"Failed", row=1)
             os.write(master, b"\x1b")
@@ -1052,6 +1055,7 @@ def smoke_live_events(binary, cli):
             if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
                 raise RuntimeError("the compact warning view did not restore the terminal")
             print("Unix PTY: 12-column warnings differ from the final outcome")
+            print("Unix PTY: Cargo test completion stays distinct from the failed invocation")
         finally:
             reap(capture)
             os.close(fd)

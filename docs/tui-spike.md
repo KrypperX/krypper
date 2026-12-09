@@ -187,7 +187,9 @@ or whether any matches were found. Directory creation and listing add fixed
 `[Directory created]` and `[Directory listed]` lines without showing a path or
 entries. Process completion and offline read-only
 execution completion add a fixed `[Process finished]` line, not an exit code,
-a success statement or raw output. A failed action adds a fixed `[Action failed]`
+a success statement or raw output. A completed Cargo test adds
+`[Cargo test finished]` without showing test output or implying that the test
+passed. A failed action adds a fixed `[Action failed]`
 line without revealing its diagnostic or implying the final task outcome.
 The fixed `[Action budget exhausted]` line likewise describes activity, not
 the final outcome. While the task is still in progress, the latest action warning
