@@ -25,10 +25,36 @@ def version(binary, name, cwd):
     return value
 
 
+def scripted_cli_task(binary, work):
+    workspace = work / "task"
+    home = work / "task-home"
+    runtime_path = work / "task-path"
+    for directory in (workspace, home, runtime_path):
+        directory.mkdir()
+    # Keep Windows system-directory settings while excluding provider keys
+    # and replacing the home, temp directories and runtime PATH.
+    env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR") if name in os.environ}
+    env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(runtime_path),
+               TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+    result = subprocess.run(
+        [str(binary), "task", "--no-config", "--goal", "Check the local ZIP",
+         "--max-actions", "2"],
+        cwd=workspace, env=env, input="create smoke.txt installed bundle\ncomplete done\n",
+        capture_output=True, timeout=15, text=True, encoding="utf-8",
+    )
+    if result.returncode != 0 or "Task outcome: succeeded" not in result.stdout.splitlines():
+        raise RuntimeError(f"extracted scripted CLI task failed: {result.stderr}")
+    output = workspace / "smoke.txt"
+    if not output.is_file() or output.read_bytes() != b"installed bundle":
+        raise RuntimeError("extracted scripted CLI task did not write the expected file")
+    print("Extracted CLI completed a scripted task and verified its output file")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("tui", type=Path)
+    parser.add_argument("--scripted-cli", action="store_true", help="run a no-model CLI task after extraction")
     args = parser.parse_args()
     suffix = ".exe" if os.name == "nt" else ""
     cli_name = f"bin/krypper{suffix}"
@@ -79,6 +105,8 @@ def main():
         if version(tui, "krypper-tui", work) != cli_version:
             raise RuntimeError("extracted CLI and TUI package versions differ")
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
+        if args.scripted_cli:
+            scripted_cli_task(cli, work)
 
 
 if __name__ == "__main__":

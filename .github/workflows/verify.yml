@@ -79,7 +79,7 @@ jobs:
       - name: Smoke-test an extracted CLI/TUI ZIP on Windows
         if: runner.os == 'Windows'
         timeout-minutes: 1
-        run: python scripts/smoke-portable-bundle.py target/debug/krypper.exe target/debug/krypper-tui.exe
+        run: python scripts/smoke-portable-bundle.py target/debug/krypper.exe target/debug/krypper-tui.exe --scripted-cli
       - name: Smoke-test an extracted CLI/TUI ZIP on macOS
         if: runner.os == 'macOS'
         timeout-minutes: 1
