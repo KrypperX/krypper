@@ -60,10 +60,11 @@ fn shutdown_restores_pty_while_local_worker_is_pending() {
     };
     let before = mode();
     let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("pending.txt"), "not rendered").unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", NAME])
         .current_dir(temp.path())
-        .env(BLOCKED_CHILD, "1")
+        .env(BLOCKED_CHILD, "after-activity")
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -73,7 +74,9 @@ fn shutdown_restores_pty_while_local_worker_is_pending() {
     let result = (|| -> io::Result<()> {
         wait_for_bytes(&mut master, b"local")?;
         master.write_all(b"pending.txt\r")?;
-        wait_for_bytes(&mut master, b"running")?;
+        // The real task host has read a file; the sink then stalls before the
+        // final outcome. The UI must display the activity and remain exitable.
+        wait_for_bytes(&mut master, b"[File")?;
         // SAFETY: child is still owned by the test and has installed the handler.
         if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
             return Err(io::Error::last_os_error());

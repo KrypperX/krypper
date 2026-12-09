@@ -587,6 +587,8 @@ fn interact(
     let mut local_warning = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut pending_local: Option<local_read::RunningRead> = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut local_activity = None;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = local_workspace;
     let mut next_step = None;
@@ -608,11 +610,20 @@ fn interact(
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(activity) = pending_local
+            .as_ref()
+            .and_then(local_read::RunningRead::poll_activity)
+        {
+            local_activity = Some(activity);
+            redraw = true;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(result) = pending_local
             .as_ref()
             .and_then(local_read::RunningRead::poll)
         {
             pending_local = None;
+            local_activity = None;
             local_result = Some(result);
             redraw = true;
         }
@@ -628,9 +639,10 @@ fn interact(
             terminal.draw(|frame| {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if local_workspace.is_some() {
-                    let previous = local_result
-                        .as_ref()
-                        .map_or("", |result| result.text.as_str());
+                    let previous = local_result.as_ref().map_or_else(
+                        || local_activity.map_or("", local_read::ReadActivity::label),
+                        |result| result.text.as_str(),
+                    );
                     let conversation =
                         local_read::conversation(&history, &prompt, previous, local_warning);
                     view::render_state(
