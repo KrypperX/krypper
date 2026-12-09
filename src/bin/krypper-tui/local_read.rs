@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 const OUTPUT_BUDGET: usize = 16 * 1024;
 const RECORD_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
@@ -89,6 +90,35 @@ impl Write for Frames {
             }
         }
         Ok(())
+    }
+}
+
+const PULSE_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Default)]
+pub(super) struct WorkingPulse {
+    frame: Option<(Instant, bool)>,
+}
+
+impl WorkingPulse {
+    // Use the existing local worker poll. An inactive pulse schedules nothing,
+    // and delayed polls advance at most one frame instead of replaying ticks.
+    pub(super) fn update(&mut self, now: Instant, active: bool) -> bool {
+        if !active {
+            return self.frame.take().is_some();
+        }
+        match self.frame {
+            Some((due, _)) if now < due => false,
+            frame => {
+                let bright = frame.is_none_or(|(_, bright)| !bright);
+                self.frame = Some((now + PULSE_INTERVAL, bright));
+                true
+            }
+        }
+    }
+
+    pub(super) fn bright(&self) -> Option<bool> {
+        self.frame.map(|(_, bright)| bright)
     }
 }
 
@@ -274,6 +304,26 @@ mod terminal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn working_pulse_only_requests_bounded_updates_while_running() {
+        let mut pulse = WorkingPulse::default();
+        let start = Instant::now();
+        assert!(!pulse.update(start, false));
+        assert_eq!(pulse.bright(), None);
+        assert!(pulse.update(start, true));
+        assert_eq!(pulse.bright(), Some(true));
+        assert!(!pulse.update(start + PULSE_INTERVAL - Duration::from_millis(1), true));
+        let later = start + PULSE_INTERVAL * 9;
+        assert!(pulse.update(later, true));
+        assert_eq!(pulse.bright(), Some(false));
+        assert!(!pulse.update(later, true));
+        assert!(pulse.update(later, false));
+        assert_eq!(pulse.bright(), None);
+        assert!(!pulse.update(later + PULSE_INTERVAL, false));
+        assert!(pulse.update(later + PULSE_INTERVAL, true));
+        assert_eq!(pulse.bright(), Some(true));
+    }
+
     #[test]
     fn pending_worker_does_not_block_poll_or_drop() {
         let (release, wait) = mpsc::channel();

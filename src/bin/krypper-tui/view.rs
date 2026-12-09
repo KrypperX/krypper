@@ -93,6 +93,10 @@ impl ReplyViewport {
 pub(super) enum ComposerStatus {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     Starting,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    LocalWorking {
+        bright: bool,
+    },
     Task(Option<TaskState>),
 }
 
@@ -356,9 +360,20 @@ pub(super) fn render_state(
     // Keep the composer and caret usable on a one-row terminal. Allocate the
     // real task state (or draft line count) next, then the transcript and hints.
     let input_height = u16::from(height > 0) + extra_rows;
-    let (label, color, cancellable) = match status_state {
+    let (label, color, cancellable, pulse_color) = match status_state {
         #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-        ComposerStatus::Starting => ("starting", Color::Yellow, true),
+        ComposerStatus::Starting => ("starting", Color::Yellow, true, None),
+        #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+        ComposerStatus::LocalWorking { bright } => (
+            "running",
+            Color::Yellow,
+            true,
+            Some(if bright {
+                Color::LightYellow
+            } else {
+                Color::Yellow
+            }),
+        ),
         ComposerStatus::Task(state) => {
             let color = match state {
                 Some(TaskState::Running) => Color::Yellow,
@@ -370,6 +385,7 @@ pub(super) fn render_state(
                 state.map_or("", TaskState::as_str),
                 color,
                 state == Some(TaskState::Running),
+                None,
             )
         }
     };
@@ -382,13 +398,15 @@ pub(super) fn render_state(
         Constraint::Length(keys_height),
     ])
     .areas(area);
-    frame.render_widget(
-        Line::styled(
-            status_text(label, line_count, status.width),
-            Style::default().fg(color),
-        ),
-        status,
-    );
+    let text = status_text(label, line_count, status.width);
+    let keep_marker = text.len() + 2 <= usize::from(status.width);
+    let mut status_line = Line::styled(text, Style::default().fg(color));
+    if let Some(pulse_color) = pulse_color.filter(|_| keep_marker) {
+        status_line
+            .spans
+            .push(Span::styled(" ●", Style::default().fg(pulse_color)));
+    }
+    frame.render_widget(status_line, status);
     if body.is_empty() {
         reply.measure(0, 0);
     } else {
@@ -1136,6 +1154,62 @@ mod tests {
                     .map(|cell| cell.symbol())
                     .collect::<String>();
                 assert_eq!(line.trim(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn local_working_marker_changes_only_color_and_preserves_static_states() {
+        for (width, height, row, inset) in [(80, 24, 20, 1), (32, 9, 6, 0), (7, 9, 6, 0)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for (status, label, marker) in [
+                (ComposerStatus::Starting, "starting", None),
+                (
+                    ComposerStatus::LocalWorking { bright: true },
+                    "running",
+                    Some(Color::LightYellow),
+                ),
+                (
+                    ComposerStatus::LocalWorking { bright: false },
+                    "running",
+                    Some(Color::Yellow),
+                ),
+                (
+                    ComposerStatus::Task(Some(TaskState::Running)),
+                    "running",
+                    None,
+                ),
+                (
+                    ComposerStatus::Task(Some(TaskState::Cancelled)),
+                    "cancelled",
+                    None,
+                ),
+            ] {
+                terminal
+                    .draw(|frame| {
+                        render_state(
+                            frame,
+                            "",
+                            0,
+                            Text::from("Local read"),
+                            status,
+                            ComposerMode::LocalRead,
+                            &mut ReplyViewport::default(),
+                        );
+                    })
+                    .unwrap();
+                let width = usize::from(width);
+                let cells = &terminal.backend().buffer().content()[row * width..(row + 1) * width];
+                let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+                // A tiny terminal can clip the text but never replaces it
+                // with a decoration or moves the marker to another line.
+                assert!(text.trim().starts_with(&label[..label.len().min(width)]));
+                if let Some(color) = marker.filter(|_| width >= 9) {
+                    assert_eq!(cells[inset + 8].symbol(), "●");
+                    assert_eq!(cells[inset + 8].fg, color);
+                } else {
+                    assert!(!text.contains('●'));
+                }
             }
         }
     }

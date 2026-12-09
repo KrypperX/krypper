@@ -92,6 +92,7 @@ fn exercise_local_control(name: &str, cancel: bool) {
             },
         )
         .env("TERM", "xterm-256color")
+        .env_remove("KRYPPER_TUI_REDUCED_MOTION")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave.try_clone().unwrap()))
@@ -114,7 +115,10 @@ fn exercise_local_control(name: &str, cancel: bool) {
         } else {
             // The real task host read a file, but its sink has not returned.
             // The pilot must still show the activity and remain exitable.
-            wait_for_markers(&mut master, &[b"running", b"[File"])?;
+            wait_for_markers(&mut master, &[b"running", b"[File", "●".as_bytes()])?;
+            // A later repaint while the same host task is still running
+            // changes the dot's appearance without rewriting its label.
+            wait_for_bytes(&mut master, "●".as_bytes())?;
             // SAFETY: child is still owned by the test and has installed the handler.
             if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
                 return Err(io::Error::last_os_error());
