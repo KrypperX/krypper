@@ -1555,6 +1555,7 @@ def smoke_local_read(binary):
         root = parent / "workspace"
         root.mkdir()
         (root / "ok.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+        (root / "last.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
         suffix = "thai-clipboard.txt"
         pasted_path = f"ก้ {suffix}"
         (root / pasted_path).write_text("SYNTHETIC_ONLY", encoding="utf-8")
@@ -1574,7 +1575,7 @@ def smoke_local_read(binary):
                 start_new_session=True,
                 env={**os.environ, "TERM": "xterm-256color"},
             )
-            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 21, 22, 23), track_prompt_marker=True)
+            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 20, 21, 22, 23), track_prompt_marker=True)
             hints = b" Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End"
             screen.wait_for(master, b" Krypper local read", row=2)
             screen.wait_for(master, hints, row=23)
@@ -1610,6 +1611,28 @@ def smoke_local_read(binary):
             os.write(master, b"\r")
             screen.wait_for(master, b" succeeded", row=21)
             screen.wait_for(master, b" Krypper: [File read]", row=19)
+            # One more real read fills the visible transcript. Editing an
+            # unsent path and browsing the transcript are separate controls.
+            os.write(master, b"last.txt\r")
+            screen.wait_for(master, b" You: last.txt", row=19)
+            screen.wait_for(master, b" Krypper: [File read]", row=20)
+            screen.wait_for(master, b" succeeded", row=21)
+            os.write(master, b"draft.txt\x1b[D\x1b[D")
+            caret = (22, 11)
+            screen.wait_for(master, b" > draft.txt", row=22, cursor=caret)
+            if screen.rows[2].rstrip() == b" You: ok.txt":
+                raise RuntimeError("the first local read should be above the visible tail")
+            os.write(master, b"\x1b[1;5H")
+            screen.wait_for(master, b" You: ok.txt", row=2, cursor=caret)
+            screen.wait_for(master, b" Krypper: [Action failed]", row=7)
+            screen.wait_for(master, b" [Failed]", row=8)
+            screen.wait_for(master, b" > draft.txt", row=22, cursor=caret)
+            screen.wait_for(master, b" succeeded", row=21)
+            os.write(master, b"\x1b[1;5F")
+            screen.wait_for(master, b" You: last.txt", row=19, cursor=caret)
+            screen.wait_for(master, b" Krypper: [File read]", row=20)
+            screen.wait_for(master, b" > draft.txt", row=22, cursor=caret)
+            screen.wait_for(master, b" succeeded", row=21)
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
@@ -1629,6 +1652,7 @@ def smoke_local_read(binary):
     )
 
     print("Unix PTY: local read submits a pasted Thai filename only after Enter")
+    print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
 def main():
