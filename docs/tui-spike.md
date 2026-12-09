@@ -385,3 +385,17 @@ and consumed no measurable CPU ticks in a two-second idle sample. The
 unstripped release binary was 1,074,440 bytes.
 These measurements describe the fixture on that host, not performance
 guarantees or results on macOS or Windows.
+
+## Local read host seam (not a TUI mode yet)
+
+With the `tui` feature, the internal frontend integration can call
+`krypper::cli::run_tui_local_read` on Linux and macOS with an absolute workspace
+and a bounded, workspace-relative UTF-8 path. The adapter runs one workspace
+read through the usual CLI task owner and permission boundary. It passes only
+metadata-only task history and the terminal outcome over the existing event
+format, not file contents, CLI logs, or provider calls. Validation failures
+before a task starts may produce no events. On Windows the host seam reports
+unsupported rather than attempting an unconfined read.
+
+This is an integration seam, not an interactive submission feature. The
+scripted preview and read-only viewers do not call it.
