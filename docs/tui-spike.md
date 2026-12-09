@@ -133,7 +133,10 @@ and at least as many markers. Either marker line may start with up to three
 spaces; the viewer preserves the original indentation. These are a subset of the
 [CommonMark fence rules](https://spec.commonmark.org/0.31.2/#fenced-code-blocks).
 Markers and code stay visible and unchanged; this is not a Markdown parser
-or syntax highlighter. The live viewer emphasizes these blocks only within
+or a full syntax highlighter. In a complete block labeled `diff`, unified
+hunk lines beginning with `+` or `-` are colored while those markers stay
+visible. This only styles reply text; it does not retrieve a workspace diff
+or apply changes. The live viewer emphasizes these blocks only within
 one reply item, after the closing line is complete. A typed invocation
 outcome or clean end of the stream settles a valid final closing line even
 without a newline. Activity rows and unfinished blocks stay plain.

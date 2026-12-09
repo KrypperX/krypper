@@ -187,7 +187,7 @@ fn emphasize_fences(
     mut offset: usize,
     normalized_tabs: &[usize],
 ) {
-    let mut opening: Option<(usize, u8, usize)> = None;
+    let mut opening: Option<(usize, u8, usize, bool)> = None;
     for (index, segment) in text.split_inclusive('\n').enumerate() {
         let line_start = offset;
         offset += segment.len();
@@ -205,13 +205,18 @@ fn emphasize_fences(
             }
         }
         let suffix = suffix.trim_matches([' ', '\t']);
-        if let Some((start, open_kind, open_width)) = opening {
+        if let Some((start, open_kind, open_width, is_diff)) = opening {
             if kind == open_kind && width >= open_width && suffix.is_empty() {
                 let style = Style::default().add_modifier(Modifier::BOLD);
                 lines[start].style = style;
                 lines[index].style = style;
-                for code in &mut lines[start + 1..index] {
-                    code.style = Style::default().fg(Color::Cyan);
+                let body = &mut lines[start + 1..index];
+                if is_diff {
+                    emphasize_diff_hunks(body);
+                } else {
+                    for code in body {
+                        code.style = Style::default().fg(Color::Cyan);
+                    }
                 }
                 opening = None;
             }
@@ -220,9 +225,64 @@ fn emphasize_fences(
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
         {
             // The optional suffix is a simple language label, not markup.
-            opening = Some((index, kind, width));
+            opening = Some((index, kind, width, suffix.eq_ignore_ascii_case("diff")));
         }
     }
+}
+
+/// Color only the existing line prefixes of explicitly labeled diff
+/// examples. This does not read, validate or apply a workspace patch.
+fn emphasize_diff_hunks(lines: &mut [Line<'_>]) {
+    let (mut old, mut new) = (0, 0);
+    for line in lines {
+        // These lines came directly from Text::raw, one span per line.
+        let text = line.spans.first().map_or("", |span| span.content.as_ref());
+        let color = match text.as_bytes().first() {
+            Some(b'@') => {
+                (old, new) = diff_hunk_counts(text).unwrap_or_default();
+                Color::Cyan
+            }
+            Some(b'+') if new > 0 => {
+                new -= 1;
+                Color::Green
+            }
+            Some(b'-') if old > 0 => {
+                old -= 1;
+                Color::Red
+            }
+            Some(b' ') if old > 0 && new > 0 => {
+                old -= 1;
+                new -= 1;
+                Color::Cyan
+            }
+            _ => {
+                if text != "\\ No newline at end of file" {
+                    (old, new) = (0, 0);
+                }
+                Color::Cyan
+            }
+        };
+        line.style = Style::default().fg(color);
+    }
+}
+
+fn diff_hunk_counts(text: &str) -> Option<(usize, usize)> {
+    let (ranges, _) = text.strip_prefix("@@ ")?.split_once(" @@")?;
+    let (old, new) = ranges.split_once(' ')?;
+    let count = |range: &str| -> Option<usize> {
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        if start.is_empty()
+            || !start.bytes().all(|b| b.is_ascii_digit())
+            || !count.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        count.parse().ok()
+    };
+    Some((
+        count(old.strip_prefix('-')?)?,
+        count(new.strip_prefix('+')?)?,
+    ))
 }
 
 fn fence_prefix(line: &str) -> Option<(usize, u8, usize, &str)> {
@@ -629,6 +689,71 @@ mod tests {
         ] {
             assert_eq!(recorded_reply_text(text, &[]), Text::raw(text));
         }
+    }
+
+    #[test]
+    fn completed_diff_fences_color_hunks_without_rewriting_reply_text() {
+        let text = "~~~diff\n--- a/notes\n+++ b/notes\n@@ -1 +1 @@\n-古い\n+ใหม่\n line\n--- a/two\n+++ b/two\n@@ -2 +2 @@\n--- removed text\n+++ added text\n~~~";
+        let raw = Text::raw(text);
+        let recorded = recorded_reply_text(text, &[]);
+        let range = 0..text.len();
+        let live = |done| live_reply_text(text, std::slice::from_ref(&range), &[], done);
+        assert_eq!(live(false), raw);
+        assert_eq!(live(true), recorded);
+        for (i, row) in recorded.lines.iter().enumerate() {
+            assert_eq!(row.to_string(), raw.lines[i].to_string());
+        }
+        for (i, color) in [
+            (1, Color::Cyan),
+            (2, Color::Cyan),
+            (4, Color::Red),
+            (5, Color::Green),
+            (6, Color::Cyan),
+            (7, Color::Cyan),
+            (8, Color::Cyan),
+            (10, Color::Red),
+            (11, Color::Green),
+        ] {
+            assert_eq!(recorded.lines[i].style.fg, Some(color), "row {i}");
+        }
+        let ordinary = recorded_reply_text("~~~text\n@@ -1 +1 @@\n-old\n+new\n~~~", &[]);
+        assert_eq!(ordinary.lines[2].style.fg, Some(Color::Cyan));
+        assert_eq!(ordinary.lines[3].style.fg, Some(Color::Cyan));
+    }
+
+    #[test]
+    fn diff_hunk_counts_prevent_coloring_headers_and_malformed_ranges() {
+        let text = "~~~diff\n@@ -0,0 +1,2 @@\n+added\n\\ No newline at end of file\n+also added\n+++ b/next\n@@ -1 +2, @@\n+not a hunk\n@@ -1 +0,0 @@ fn\n-removed\n-no more\n~~~";
+        let styled = recorded_reply_text(text, &[]);
+        for row in [2, 4] {
+            assert_eq!(styled.lines[row].style.fg, Some(Color::Green));
+        }
+        assert_eq!(styled.lines[9].style.fg, Some(Color::Red));
+        for row in [3, 5, 6, 7, 10] {
+            assert_eq!(styled.lines[row].style.fg, Some(Color::Cyan));
+        }
+    }
+
+    #[test]
+    fn diff_colors_reach_terminal_cells_and_status_does_not_inherit_them() {
+        let mut terminal = Terminal::new(TestBackend::new(32, 9)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_events(
+                    frame,
+                    "Captured",
+                    EventStatus::new("Recorded outcome: failed", "Failed"),
+                    recorded_reply_text("~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~", &[]),
+                    &mut ReplyViewport::start_at_top(),
+                );
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(0, 1)].fg, Color::Reset);
+        assert_eq!(buf[(0, 4)].symbol(), "-");
+        assert_eq!(buf[(0, 4)].fg, Color::Red);
+        assert_eq!(buf[(0, 5)].symbol(), "+");
+        assert_eq!(buf[(0, 5)].fg, Color::Green);
     }
 
     #[test]
