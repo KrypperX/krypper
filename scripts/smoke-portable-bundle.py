@@ -121,15 +121,21 @@ def main():
     }
 
     revision = checkout_revision()
-    revision_bytes = (revision + "\n").encode("ascii")
-    expected_members = sorted([*inputs, "SOURCE_COMMIT"])
 
     with tempfile.TemporaryDirectory(prefix="krypper-bundle-") as temporary:
         work = Path(temporary)
+        # Match the Linux tarball's standalone CLI version line. Query the
+        # trusted input only after checking which checkout is being packaged.
+        expected_version = version(args.cli.resolve(strict=True), "krypper", work)
+        metadata = {
+            "SOURCE_COMMIT": (revision + "\n").encode("ascii"),
+            "VERSION": f"krypper {expected_version}\n".encode("utf-8"),
+        }
+        expected_members = sorted([*inputs, *metadata])
         artifact = work / "krypper-cli-tui-smoke.zip"
         with ZipFile(artifact, "w") as bundle:
             for name in expected_members:
-                data = revision_bytes if name == "SOURCE_COMMIT" else inputs[name].read_bytes()
+                data = metadata[name] if name in metadata else inputs[name].read_bytes()
                 bundle.writestr(ZipInfo(name), data)
 
         subprocess.run(
@@ -148,7 +154,7 @@ def main():
                 raise RuntimeError("unexpected bundle members")
             for name in expected_members:
                 content = bundle.read(name)
-                source = revision_bytes if name == "SOURCE_COMMIT" else inputs[name].read_bytes()
+                source = metadata[name] if name in metadata else inputs[name].read_bytes()
                 if content != source:
                     raise RuntimeError(f"bundle member differs from source: {name}")
                 output = extracted / name
@@ -160,9 +166,13 @@ def main():
             cli.chmod(0o755)
             tui.chmod(0o755)
         cli_version = version(cli, "krypper", work)
-        if version(tui, "krypper-tui", work) != cli_version:
-            raise RuntimeError("extracted CLI and TUI package versions differ")
+        if (
+            f"krypper {cli_version}\n".encode("utf-8") != (extracted / "VERSION").read_bytes()
+            or version(tui, "krypper-tui", work) != cli_version
+        ):
+            raise RuntimeError("ZIP VERSION does not match extracted CLI and TUI package versions")
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
+        print(f"ZIP VERSION matches extracted CLI and TUI: {cli_version}")
         print(f"ZIP source checkout verified: {revision}")
         if args.check_workspace_unavailable:
             check_workspace_unavailable(cli, work)

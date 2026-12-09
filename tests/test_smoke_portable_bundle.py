@@ -1,10 +1,11 @@
-"""Exercise checkout identity in the disposable bundle smoke helper."""
+"""Exercise checkout and version identity in the disposable bundle smoke helper."""
 
 import importlib.util
 from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -32,6 +33,35 @@ class BundleSourceTest(unittest.TestCase):
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
             "-c", "commit.gpgSign=false", "commit", "--quiet", "--allow-empty", "-m", label)
         return git("rev-parse", "HEAD")
+
+    @unittest.skipUnless(os.name == "posix", "version fixture uses /bin/sh")
+    def test_zip_rejects_matching_extracted_versions_that_disagree_with_version_member(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cli, tui = root / "cli", root / "tui"
+            # Simulate a version difference between the trusted input and
+            # the extracted binaries. The extracted versions agree with
+            # each other, so a binary-to-binary comparison alone is insufficient.
+            cli.write_text(
+                "#!/bin/sh\n"
+                "case \"$0\" in\n"
+                "  */extracted/bin/krypper) echo 'krypper 0.2.0' ;;\n"
+                "  *) echo 'krypper 0.1.0' ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            tui.write_text("#!/bin/sh\necho 'krypper-tui 0.2.0'\n", encoding="utf-8")
+            for binary in (cli, tui):
+                binary.chmod(0o700)
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(cli), str(tui)],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "ZIP VERSION does not match extracted CLI and TUI package versions", result.stderr,
+        )
+        self.assertNotIn("ZIP VERSION matches", result.stdout)
 
     def test_foreign_git_dir_cannot_replace_the_own_checkout_sha(self):
         with tempfile.TemporaryDirectory() as directory:
