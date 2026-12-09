@@ -412,7 +412,7 @@ def smoke_event_capture(binary):
                 )
                 screen = StatusRow(32, rows=(2, 3, 4, 8, 9))
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
-                screen.wait_for(master, b"Up/Down PgUp/Dn d:hide Esc/^C", row=9)
+                screen.wait_for(master, b"End: latest d:hide Esc/^C", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[B")
                 screen.wait_for(master, b"CAPTURE-ROW-02", row=3)
@@ -424,6 +424,7 @@ def smoke_event_capture(binary):
                 os.write(master, b"\x1b[F")
                 screen.wait_for(master, b"CAPTURE-ROW-11", row=3)
                 screen.wait_for(master, b"CAPTURE-ROW-16", row=8)
+                screen.wait_for(master, b"Up/Down PgUp/Dn d:hide Esc/^C", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[H")
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
@@ -439,7 +440,7 @@ def smoke_event_capture(binary):
                 proc.send_signal(signal.SIGWINCH)
                 screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(4, 32))
                 screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
-                screen.wait_for(master, b"Up/Down PgUp/Dn d:hide Esc/^C", row=4)
+                screen.wait_for(master, b"End: latest d:hide Esc/^C", row=4)
 
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
                 proc.send_signal(signal.SIGWINCH)
@@ -873,7 +874,7 @@ def smoke_live_events(binary, cli):
         try:
             os.set_blocking(fd, False)
             capture = viewer(fd)
-            screen = StatusRow(32, rows=(2, 3, 7, 8))
+            screen = StatusRow(32, rows=(2, 3, 7, 8, 9))
             screen.feed(wait_for(master, b"read-only"))
             reply = dict(
                 version=1, sequence=1, type="text_delta", item_id="fixture",
@@ -885,6 +886,7 @@ def smoke_live_events(binary, cli):
             os.write(master, b"\x1b[5~")
             screen.wait_for(master, b"Reply 01", row=3)
             screen.wait_for(master, b"Reply 06", row=8)
+            screen.wait_for(master, b"End: latest d:hide Esc/^C", row=9)
 
             # The separate status row acknowledges receipt while the timeline
             # remains pinned to the same earlier rows.
@@ -906,15 +908,18 @@ def smoke_live_events(binary, cli):
             os.write(master, b"\x1b[H")
             screen.wait_for(master, b"Reply 01", row=3)
             screen.wait_for(master, b"Reply 06", row=8)
+            screen.wait_for(master, b"End: latest d:hide Esc/^C", row=9)
             os.write(master, b"\x1b[F")
             screen.wait_for(master, b"Reply 04", row=3)
             screen.wait_for(master, b"[File read]", row=8)
+            screen.wait_for(master, b"Up/Down PgUp/Dn d:hide Esc/^C", row=9)
 
             tail = dict(reply, sequence=3, item_id="next", text="New reply")
             os.write(writer, (json.dumps(tail) + "\n").encode())
             screen.wait_for(master, b"Reply 05", row=3)
             screen.wait_for(master, b"New reply", row=8)
             print("Unix PTY: Home jumps to the start and End follows new live events")
+            print("Unix PTY: pinned live scrolling shows End: latest and clears it at the tail")
             os.write(master, b"\x1b[A")
             screen.wait_for(master, b"Reply 04", row=3)
             screen.wait_for(master, b"[File read]", row=8)
