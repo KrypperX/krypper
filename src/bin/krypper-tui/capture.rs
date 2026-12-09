@@ -71,6 +71,14 @@ pub(super) struct EventCapture {
     reported_task_state: Option<TaskState>,
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn unsupported_capture_view() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "event capture view is available only on Linux and macOS",
+    )
+}
+
 impl EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(super) fn live() -> Self {
@@ -84,10 +92,7 @@ impl EventCapture {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fd;
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "event capture view is available only on Linux and macOS",
-            ))
+            Err(unsupported_capture_view())
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
