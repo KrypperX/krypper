@@ -372,12 +372,12 @@ cargo build --release --locked --features tui --bin krypper-tui
 python3 scripts/smoke-tui-pty.py target/release/krypper-tui --measure-linux
 ```
 
-The opt-in run reports the scripted preview and the live viewer separately
-at 80×24. In the live sample the pipe stays open without sending events, and
-no CLI producer or model is started. First draw is the time from process
-launch until the first expected screen text. The two-second CPU/RSS sample
-uses Linux `/proc`; reported ticks are coarse observations, not proof that
-no CPU work occurred. Normal CI smoke does not run the measurement.
+The opt-in run reports three separate 80×24 samples: the scripted preview,
+the open live viewer with no events or CLI producer, and the local-read pilot
+before any path is submitted. No model is started. First draw is the time
+from process launch until the first expected screen text. The two-second
+CPU/RSS sample uses Linux `/proc`; reported ticks are coarse observations,
+not proof that no CPU work occurred. Normal CI smoke does not run the measurement.
 
 On Debian x86_64 with Rust 1.89, a local run of the scripted preview drew
 its first frame in 2.1 ms, used about 1.8 MiB of resident memory while idle,

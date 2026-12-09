@@ -1549,7 +1549,7 @@ def smoke_stalled_stderr(binary):
         os.close(read_fd)
 
 
-def smoke_local_read(binary):
+def smoke_local_read(binary, measure=False):
     with tempfile.TemporaryDirectory() as directory:
         parent = Path(directory).resolve()
         root = parent / "workspace"
@@ -1567,6 +1567,7 @@ def smoke_local_read(binary):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         proc = None
         try:
+            start = time.monotonic() if measure else None
             proc = subprocess.Popen(
                 [str(binary), "--take-terminal", "--read-local", str(root)],
                 stdin=slave,
@@ -1578,6 +1579,9 @@ def smoke_local_read(binary):
             screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 20, 21, 22, 23), track_prompt_marker=True)
             hints = b" Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End"
             screen.wait_for(master, b" Krypper local read", row=2)
+            if start is not None:
+                # Sample the real pilot before typing or starting a worker.
+                report_linux_measurement("Local read, idle composer", binary, proc.pid, start)
             screen.wait_for(master, hints, row=23)
             os.write(master, b"ok.txt\x0fextra\r")
             screen.wait_for(master, b" Enter one relative file path.", row=4)
@@ -1668,7 +1672,7 @@ def main():
     if args.measure_linux:
         measure_idle_live_view(binary)
     smoke_compact(binary)
-    smoke_local_read(binary)
+    smoke_local_read(binary, args.measure_linux)
     smoke_short_preview_resize(binary)
     smoke_event_capture(binary)
     smoke_diff_reply_styles(binary)
