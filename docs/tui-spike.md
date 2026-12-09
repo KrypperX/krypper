@@ -386,16 +386,26 @@ unstripped release binary was 1,074,440 bytes.
 These measurements describe the fixture on that host, not performance
 guarantees or results on macOS or Windows.
 
-## Local read host seam (not a TUI mode yet)
+## Local read pilot
 
 With the `tui` feature, the internal frontend integration can call
 `krypper::cli::run_tui_local_read` on Linux and macOS with an absolute workspace
-and a bounded, workspace-relative UTF-8 path. The adapter runs one workspace
+selected before entering the terminal, and a bounded, relative UTF-8 path. The
+captured directory identity is reused instead of reopening a replacement path.
+The adapter runs one workspace
 read through the usual CLI task owner and permission boundary. It passes only
 metadata-only task history and the terminal outcome over the existing event
 format, not file contents, CLI logs, or provider calls. Validation failures
 before a task starts may produce no events. On Windows the host seam reports
 unsupported rather than attempting an unconfined read.
 
-This is an integration seam, not an interactive submission feature. The
-scripted preview and read-only viewers do not call it.
+Open the pilot with `krypper-tui --take-terminal --read-local WORKSPACE`,
+where `WORKSPACE` is an absolute path to a directory you choose. Type one
+workspace-relative file path and press Enter. The local UI displays only
+metadata and the actual task outcome, not file contents. A multiline or
+invalid path is not submitted and the draft remains available for editing.
+Only one local read can run at a time. Esc exits and restores the terminal
+without waiting for an in-flight read to return. This does not claim that a
+blocked filesystem read was cancelled. This pilot does not provide model
+requests or checkpoint resume. The scripted preview and read-only viewers do
+not submit work.

@@ -305,12 +305,31 @@ pub(super) fn render(
     snapshot: Option<FrontendTaskSnapshot>,
     reply: &mut ReplyViewport,
 ) {
+    render_state(
+        frame,
+        input,
+        input_cursor,
+        conversation,
+        snapshot.map(|view| view.state),
+        true,
+        reply,
+    );
+}
+
+pub(super) fn render_state(
+    frame: &mut Frame<'_>,
+    input: &str,
+    input_cursor: usize,
+    conversation: Text<'_>,
+    state: Option<TaskState>,
+    cancellable: bool,
+    reply: &mut ReplyViewport,
+) {
     let area = content_area(frame.area());
     let line_count = input.split('\n').count();
     let extra_rows = (line_count - 1)
         .min(2)
         .min(usize::from(area.height.saturating_sub(12))) as u16;
-    let state = snapshot.map(|view| view.state);
     let height = area.height;
     // Keep the composer and caret usable on a one-row terminal. Allocate the
     // real task state (or draft line count) next, then the transcript and hints.
@@ -385,7 +404,15 @@ pub(super) fn render(
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
     frame.render_widget(
-        Line::from(key_hints(state == Some(TaskState::Running), keys.width)),
+        Line::from(if state == Some(TaskState::Running) && !cancellable {
+            if keys.width >= 9 {
+                "Esc: exit"
+            } else {
+                "Esc"
+            }
+        } else {
+            key_hints(state == Some(TaskState::Running), keys.width)
+        }),
         keys,
     );
 }
