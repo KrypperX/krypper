@@ -1,7 +1,9 @@
 # Local Linux CLI and TUI binary bundle smoke test
 
 This dry run builds from one committed source revision, packages the CLI, TUI, and sandbox helper, then checks the CLI and TUI from
-the extracted bundle with an empty home and an empty directory as PATH. The build host needs Bash, Git,
+the extracted bundle with an empty home and an empty directory as PATH.
+The final check uses a Linux pseudo-terminal (PTY) to exercise the packaged
+TUI, including real local CLI events from a scripted task. The build host needs Bash, Git,
 Rust/Cargo, Python 3, and standard Linux tools including gzip, GNU tar,
 chmod, and sha256sum. The bundle retains the project's Apache-2.0 license and the
 MIT notices for the embedded models.dev catalog and Crossterm, along with
@@ -21,6 +23,7 @@ already cached.
       exit 1
     fi
   done
+  python3_path="$(command -v python3)"
   checkout="$PWD"
   revision="$(git rev-parse --verify HEAD)"
   epoch="$(git --no-replace-objects show -s --format=%ct "$revision")"
@@ -82,6 +85,11 @@ already cached.
     run_krypper task --no-config --goal "Check the local bundle" --max-actions 2 > "$work/outcome"
   grep -Fx 'Task outcome: succeeded' "$work/outcome"
   test "$(cat smoke.txt)" = 'installed bundle'
+
+  mkdir -p "$work/terminal-home"
+  env -i HOME="$work/terminal-home" PATH="$work/runtime-path" \
+    "$python3_path" "$work/krypper-$revision/scripts/smoke-tui-pty.py" \
+    "$work/extracted/bin/krypper-tui" --cli-binary "$work/extracted/bin/krypper"
 )
 ```
 
@@ -91,9 +99,12 @@ strips special permission bits from archive entries, including setgid inherited
 by staging directories. Entry order, ownership, commit timestamps, and the gzip
 header are normalized. This does not demonstrate reproducible binary builds.
 
-The test retains the temporary directory for inspection. It checks that the
-extracted TUI reports the same version without an interactive terminal; it does
-not exercise full-screen TUI interaction (see [the native PTY smoke](tui-spike.md))
-or run the sandbox helper. A checksum is not a signature. Before distributing a real release, verify the complete
+The test retains the temporary directory for inspection. It first checks
+version output without an interactive terminal, then runs the existing
+[native PTY smoke](tui-spike.md) against the extracted binaries. The PTY
+checks scripted input, resize, local CLI event delivery to the read-only
+viewer, and terminal restoration. The test does not use provider credentials,
+run the sandbox helper, or establish coverage on other terminals or platforms.
+A checksum is not a signature. Before distributing a real release, verify the complete
 third-party notice set (including Rust dependencies), runtime
 prerequisites, and target coverage.
