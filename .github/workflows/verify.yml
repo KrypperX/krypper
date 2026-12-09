@@ -71,11 +71,15 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 3
         run: |
-          cargo build --features tui --bin krypper-tui --locked
+          cargo build --features tui --bin krypper --bin krypper-tui --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --features tui --example tui_windows_key_probe --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe --keyboard-probe target/debug/examples/tui_windows_key_probe.exe
+      - name: Smoke-test an extracted CLI/TUI ZIP on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 1
+        run: python scripts/smoke-portable-bundle.py target/debug/krypper.exe target/debug/krypper-tui.exe
       - name: Test Linux sandbox crate
         if: runner.os == 'Linux'
         run: cargo test -p krypper-sandbox --all-targets --locked
