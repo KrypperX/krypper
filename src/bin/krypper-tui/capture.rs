@@ -66,6 +66,8 @@ pub(super) struct EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_activity: Option<EventStatus>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    last_visible_activity_turn: Option<Uuid>,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     reported_task_state: Option<TaskState>,
 }
 
@@ -199,7 +201,12 @@ impl EventCapture {
                 bind_task(&mut self.task, &task_id)?;
                 self.outcome = Some(outcome);
             }
-            StreamEvent::TaskActivityRecorded { task_id, kind, .. } => {
+            StreamEvent::TaskActivityRecorded {
+                task_id,
+                turn_id,
+                kind,
+                ..
+            } => {
                 bind_task(&mut self.task, &task_id)?;
                 // Only use fixed labels for authoritative metadata. Never show a
                 // path, argument, tool-call identifier, or raw process output.
@@ -221,8 +228,19 @@ impl EventCapture {
                     _ => None,
                 };
                 if let Some(label) = label.filter(|_| self.is_live) {
-                    // At most one fixed label per bounded input event.
-                    // Labels do not consume the reply-text allowance.
+                    // A turn divider describes a visible activity boundary,
+                    // not the start, completion or outcome of an invocation.
+                    if let Ok(turn) = Uuid::parse_str(&turn_id) {
+                        if self
+                            .last_visible_activity_turn
+                            .replace(turn)
+                            .is_some_and(|old| old != turn)
+                        {
+                            self.append_label("[Turn changed]\n");
+                        }
+                    }
+                    // At most two fixed labels per bounded event, without
+                    // consuming the reply-text allowance or exposing IDs.
                     self.append_label(label);
                 }
                 let generic = EventStatus::new("Activity received", "Activity");
@@ -458,11 +476,54 @@ mod tests {
     }
 
     #[test]
+    fn live_turn_divider_only_follows_a_change_between_visible_activity_turns() {
+        let task = Uuid::new_v4();
+        let before = Uuid::new_v4().to_string();
+        let after = Uuid::new_v4().to_string();
+        let activity = |position, turn_id: &str, kind| StreamEvent::TaskActivityRecorded {
+            task_id: task.to_string(),
+            turn_id: turn_id.to_owned(),
+            activity_position: position,
+            kind,
+            tool_call_id: None,
+        };
+        let bytes = encode([
+            activity(1, &before, TaskActivityKind::FileCreated),
+            activity(2, &before, TaskActivityKind::Continued),
+            activity(3, &after, TaskActivityKind::Continued),
+            activity(4, "invalid-turn", TaskActivityKind::FileRead),
+            activity(5, &after, TaskActivityKind::FileRead),
+            activity(6, &after, TaskActivityKind::FileCreated),
+        ]);
+        let mut reader = JsonlEventReader::new(
+            bytes.as_slice(),
+            NonZeroUsize::new(MAX_CAPTURE_BYTES).unwrap(),
+        );
+        let mut live = EventCapture::live();
+        while let Some(event) = reader.next_event().unwrap() {
+            live.apply(event).unwrap();
+        }
+        assert_eq!(
+            live.text(),
+            "[File created]\n[File read]\n[Turn changed]\n[File read]\n[File created]\n"
+        );
+        assert_eq!(
+            live.live_status(true).label(32),
+            "Stream ended; outcome unknown"
+        );
+        assert_eq!(
+            EventCapture::decode(&bytes).unwrap().text(),
+            "No reply text recorded."
+        );
+    }
+
+    #[test]
     fn live_file_reads_stay_between_replies_without_leaking_metadata() {
         let task = Uuid::new_v4();
+        let turn = Uuid::new_v4();
         let activity = |position, kind| StreamEvent::TaskActivityRecorded {
             task_id: task.to_string(),
-            turn_id: Uuid::new_v4().to_string(),
+            turn_id: turn.to_string(),
             activity_position: position,
             kind,
             tool_call_id: Some("hidden-tool-id".into()),
@@ -503,12 +564,13 @@ mod tests {
     fn live_file_changes_and_failed_actions_do_not_infer_an_outcome() {
         let mut live = EventCapture::live();
         let task = Uuid::new_v4();
+        let turn = Uuid::new_v4();
         let activity = |sequence, kind| StreamEnvelope {
             version: 1,
             sequence,
             event: StreamEvent::TaskActivityRecorded {
                 task_id: task.to_string(),
-                turn_id: Uuid::new_v4().to_string(),
+                turn_id: turn.to_string(),
                 activity_position: sequence,
                 kind,
                 tool_call_id: Some("hidden-change-tool-id".into()),
