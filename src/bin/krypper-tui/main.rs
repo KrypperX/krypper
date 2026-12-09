@@ -54,6 +54,12 @@ fn run() -> io::Result<ExitCode> {
             write_help(io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }
+        (Some(option), None, None, None) if option == "--version" => {
+            let mut output = io::stdout().lock();
+            writeln!(output, "krypper-tui {}", env!("CARGO_PKG_VERSION"))?;
+            output.flush()?;
+            Ok(ExitCode::SUCCESS)
+        }
         (Some(option), Some(path), None, None) if option == "--inspect-checkpoint" => {
             let saved = krypper::cli::inspect_local_saved_task(Path::new(&path))?;
             let mut output = io::stdout().lock();
@@ -103,6 +109,7 @@ fn write_help(mut output: impl Write) -> io::Result<()> {
         "Krypper TUI\n\n\
          Usage:\n  \
          krypper-tui --help\n  \
+         krypper-tui --version\n  \
          krypper-tui --take-terminal\n\n\
          The interactive preview uses scripted replies and does not connect a model.\n\
          Use --take-terminal only in a standalone terminal you control."
