@@ -413,3 +413,52 @@ Esc exits and restores the terminal without waiting for an in-flight read to
 return and is not a cancellation request. This pilot does not provide model
 requests or checkpoint resume. The scripted preview and read-only viewers do
 not submit work.
+
+### Try the local pilot in a disposable workspace
+
+Use a Linux or macOS terminal and a development build with the `tui`
+feature. From the repository root with Cargo's default target directory:
+
+```sh
+cargo build --locked --features tui --bin krypper --bin krypper-tui
+bin_dir="$(pwd -P)/target/debug"
+pilot="$(mktemp -d)"
+pilot="$(cd "$pilot" && pwd -P)"
+printf '%s\n' 'Synthetic pilot text' > "$pilot/sample.txt"
+"$bin_dir/krypper-tui" --take-terminal --read-local "$pilot"
+```
+
+1. Submit `sample.txt`. Check for `[File read]` and `succeeded`, not the
+   contents of the file.
+2. Submit `missing.txt`. Check for `[Action failed]` and `failed`. Submit
+   `sample.txt` again: the new read should succeed and the earlier failure
+   should remain in the conversation.
+3. Shrink the terminal until earlier turns scroll off, then use **Page Up /
+   Page Down** to review them. Press **Esc** and confirm the shell accepts
+   typing again. These steps exercise real local work, not the scripted
+   preview or a model.
+
+The local read pilot does not create a checkpoint. To try a **separate**
+caller-directed CLI task and its checkpoint handoff, run the following in the
+same shell. This uses the temporary workspace, does not load user
+configuration, and does not select a model:
+
+```sh
+(
+  set -e
+  cd "$pilot"
+  printf '%s\n' 'read sample.txt' 'continue' |
+    "$bin_dir/krypper" task --no-config --permission-mode ask \
+      --goal 'Verify a saved local turn' --max-actions 3 --checkpoint-out saved.json
+  "$bin_dir/krypper-tui" --inspect-checkpoint saved.json
+  printf '%s\n' 'complete' |
+    "$bin_dir/krypper" task --no-config --permission-mode ask \
+      --resume saved.json --max-actions 2
+)
+```
+
+Expect a saved pause from the first CLI command, a recorded session/task
+summary from the read-only inspection, and completion only after the explicit
+CLI resume. Resume starts a new turn; it does not rerun the earlier read.
+The file, not the displayed ID, is the resume argument. This drill does not
+verify a live model, interactive approvals, or Windows local workspace access.
