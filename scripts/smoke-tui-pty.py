@@ -1551,8 +1551,13 @@ def smoke_stalled_stderr(binary):
 
 def smoke_local_read(binary):
     with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory).resolve()
+        parent = Path(directory).resolve()
+        root = parent / "workspace"
+        root.mkdir()
         (root / "ok.txt").write_text("SYNTHETIC_ONLY", encoding="utf-8")
+        outside = parent / "outside.txt"
+        outside.write_text("SYNTHETIC_ONLY", encoding="utf-8")
+        (root / "link.txt").symlink_to(outside)
         master, slave = pty.openpty()
         before = termios.tcgetattr(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -1566,7 +1571,7 @@ def smoke_local_read(binary):
                 start_new_session=True,
                 env={**os.environ, "TERM": "xterm-256color"},
             )
-            screen = StatusRow(80, rows=(2, 3, 4, 21, 22), track_prompt_marker=True)
+            screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 21, 22), track_prompt_marker=True)
             screen.wait_for(master, b" Krypper local read", row=2)
             os.write(master, b"ok.txt\x0fextra\r")
             screen.wait_for(master, b" Enter one relative file path.", row=4)
@@ -1575,6 +1580,17 @@ def smoke_local_read(binary):
             os.write(master, b"\x7f" * len(b"ok.txt\nextra") + b"ok.txt\r")
             screen.wait_for(master, b" succeeded", row=21)
             screen.wait_for(master, b" Krypper: [File read]", row=3)
+            # A real file exists, but outside the selected workspace. The
+            # terminal must show the task host's failure, not a file read.
+            os.write(master, b"link.txt\r")
+            screen.wait_for(master, b" failed", row=21)
+            screen.wait_for(master, b" Krypper: [Action failed]", row=7)
+            # The denied read must not block a subsequent in-scope read or
+            # rewrite the denied turn's outcome in the visible history.
+            os.write(master, b"ok.txt\r")
+            screen.wait_for(master, b" succeeded", row=21)
+            screen.wait_for(master, b" [Failed]", row=8)
+            screen.wait_for(master, b" Krypper: [File read]", row=11)
             os.write(master, b"missing.txt\r")
             screen.wait_for(master, b" failed", row=21)
             os.write(master, b"\x1b")
@@ -1587,7 +1603,10 @@ def smoke_local_read(binary):
                 proc.wait(timeout=5)
             os.close(master)
             os.close(slave)
-    print("Unix PTY: local read submits a real successful and failed task, rejects multiline paths, restores terminal")
+    print(
+        "Unix PTY: local read rejects multiline and outside-symlink reads, "
+        "recovers for an in-workspace read, restores terminal"
+    )
 
 
 def main():
