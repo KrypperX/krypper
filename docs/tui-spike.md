@@ -417,14 +417,16 @@ not submit work.
 ### Try the local pilot in a disposable workspace
 
 Use a Linux or macOS terminal and a development build with the `tui`
-feature. From the repository root with Cargo's default target directory:
+feature. Run this block from the repository root with Cargo's default target directory.
+If any setup step fails, stop and fix the error before continuing:
 
 ```sh
-cargo build --locked --features tui --bin krypper --bin krypper-tui
-bin_dir="$(pwd -P)/target/debug"
-pilot="$(mktemp -d)"
-pilot="$(cd "$pilot" && pwd -P)"
-printf '%s\n' 'Synthetic pilot text' > "$pilot/sample.txt"
+cargo build --locked --features tui --bin krypper --bin krypper-tui &&
+bin_dir="$(pwd -P)/target/debug" &&
+pilot="$(mktemp -d)" &&
+test -n "$pilot" &&
+pilot="$(cd "$pilot" && pwd -P)" &&
+printf '%s\n' 'Synthetic pilot text' > "$pilot/sample.txt" &&
 "$bin_dir/krypper-tui" --take-terminal --read-local "$pilot"
 ```
 
@@ -440,12 +442,13 @@ printf '%s\n' 'Synthetic pilot text' > "$pilot/sample.txt"
 
 The local read pilot does not create a checkpoint. To try a **separate**
 caller-directed CLI task and its checkpoint handoff, run the following in the
-same shell. This uses the temporary workspace, does not load user
-configuration, and does not select a model:
+same shell after the pilot exits successfully. This uses the temporary
+workspace without loading user configuration or selecting a model:
 
 ```sh
 (
   set -e
+  test -n "$pilot"
   cd "$pilot"
   printf '%s\n' 'read sample.txt' 'continue' |
     "$bin_dir/krypper" task --no-config --permission-mode ask \
