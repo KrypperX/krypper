@@ -233,37 +233,68 @@ fn emphasize_fences(
 /// Color only the existing line prefixes of explicitly labeled diff
 /// examples. This does not read, validate or apply a workspace patch.
 fn emphasize_diff_hunks(lines: &mut [Line<'_>]) {
-    let (mut old, mut new) = (0, 0);
-    for line in lines {
-        // These lines came directly from Text::raw, one span per line.
-        let text = line.spans.first().map_or("", |span| span.content.as_ref());
-        let color = match text.as_bytes().first() {
-            Some(b'@') => {
-                (old, new) = diff_hunk_counts(text).unwrap_or_default();
-                Color::Cyan
-            }
-            Some(b'+') if new > 0 => {
-                new -= 1;
-                Color::Green
-            }
-            Some(b'-') if old > 0 => {
-                old -= 1;
-                Color::Red
-            }
+    for line in &mut *lines {
+        line.style = Style::default().fg(Color::Cyan);
+    }
+    let mut index = 0;
+    while index < lines.len() {
+        let Some((old, new)) = diff_hunk_counts(diff_line_text(&lines[index])) else {
+            index += 1;
+            continue;
+        };
+        let body = &mut lines[index + 1..];
+        let Some(end) = complete_diff_hunk(body, old, new) else {
+            index += 1;
+            continue;
+        };
+        for line in &mut body[..end] {
+            let color = match diff_line_text(line).as_bytes().first() {
+                Some(b'+') => Color::Green,
+                Some(b'-') => Color::Red,
+                _ => continue,
+            };
+            line.style = Style::default().fg(color);
+        }
+        index += end + 1;
+    }
+}
+
+fn diff_line_text<'a>(line: &'a Line<'_>) -> &'a str {
+    // These lines came directly from Text::raw, one span per line.
+    line.spans.first().map_or("", |span| span.content.as_ref())
+}
+
+fn looks_like_diff_file_headers(lines: &[Line<'_>]) -> bool {
+    matches!(lines, [old, new, ..]
+        if diff_line_text(old).starts_with("--- ") && diff_line_text(new).starts_with("+++ "))
+}
+
+fn complete_diff_hunk(lines: &[Line<'_>], mut old: usize, mut new: usize) -> Option<usize> {
+    let mut end = 0;
+    while let Some(line) = lines.get(end) {
+        let text = diff_line_text(line);
+        if end > 0 && text == "\\ No newline at end of file" {
+            end += 1;
+            continue;
+        }
+        // A pair of plausible file headers is an ambiguous boundary, not
+        // evidence of a change, even if a malformed hunk still expects rows.
+        if looks_like_diff_file_headers(&lines[end..]) {
+            break;
+        }
+        match text.as_bytes().first() {
+            Some(b'+') if new > 0 => new -= 1,
+            Some(b'-') if old > 0 => old -= 1,
             Some(b' ') if old > 0 && new > 0 => {
                 old -= 1;
                 new -= 1;
-                Color::Cyan
             }
-            _ => {
-                if text != "\\ No newline at end of file" {
-                    (old, new) = (0, 0);
-                }
-                Color::Cyan
-            }
-        };
-        line.style = Style::default().fg(color);
+            Some(b'+' | b'-' | b' ') => return None,
+            _ => break,
+        }
+        end += 1;
     }
+    (old == 0 && new == 0).then_some(end)
 }
 
 fn diff_hunk_counts(text: &str) -> Option<(usize, usize)> {
@@ -696,7 +727,7 @@ mod tests {
 
     #[test]
     fn completed_diff_fences_color_hunks_without_rewriting_reply_text() {
-        let text = "~~~diff\n--- a/notes\n+++ b/notes\n@@ -1 +1 @@\n-古い\n+ใหม่\n line\n--- a/two\n+++ b/two\n@@ -2 +2 @@\n--- removed text\n+++ added text\n~~~";
+        let text = "~~~diff\n--- a/notes\n+++ b/notes\n@@ -1,2 +1,2 @@\n-古い\n+ใหม่\n line\n--- a/two\n+++ b/two\n@@ -2 +2 @@\n---removed text\n+++added text\n~~~";
         let raw = Text::raw(text);
         let recorded = recorded_reply_text(text, &[]);
         let range = 0..text.len();
@@ -726,15 +757,42 @@ mod tests {
 
     #[test]
     fn diff_hunk_counts_prevent_coloring_headers_and_malformed_ranges() {
-        let text = "~~~diff\n@@ -0,0 +1,2 @@\n+added\n\\ No newline at end of file\n+also added\n+++ b/next\n@@ -1 +2, @@\n+not a hunk\n@@ -1 +0,0 @@ fn\n-removed\n-no more\n~~~";
+        let text = "~~~diff\n@@ -0,0 +1,2 @@\n+added\n\\ No newline at end of file\n+also added\n--- a/next\n+++ b/next\n@@ -1 +2, @@\n+not a hunk\n@@ -1 +0,0 @@ fn\n-removed\nneutral footer\n~~~";
         let styled = recorded_reply_text(text, &[]);
         for row in [2, 4] {
             assert_eq!(styled.lines[row].style.fg, Some(Color::Green));
         }
-        assert_eq!(styled.lines[9].style.fg, Some(Color::Red));
-        for row in [3, 5, 6, 7, 10] {
+        assert_eq!(styled.lines[10].style.fg, Some(Color::Red));
+        for row in [3, 5, 6, 7, 8, 11] {
             assert_eq!(styled.lines[row].style.fg, Some(Color::Cyan));
         }
+    }
+
+    #[test]
+    fn truncated_diff_hunks_stay_neutral_and_later_complete_hunks_recover() {
+        let truncated = "~~~diff\n@@ -1,2 +1,2 @@\n-old\n+new\n~~~";
+        let recorded = recorded_reply_text(truncated, &[]);
+        let range = 0..truncated.len();
+        assert_eq!(
+            live_reply_text(truncated, std::slice::from_ref(&range), &[], true),
+            recorded
+        );
+        assert!(recorded.lines[2..4]
+            .iter()
+            .all(|line| line.style.fg == Some(Color::Cyan)));
+
+        let next_file = "~~~diff\n@@ -1,2 +1,2 @@\n-old\n+new\n--- a/next\n+++ b/next\n@@ -1 +1 @@\n-other\n+replacement\n~~~";
+        let styled = recorded_reply_text(next_file, &[]);
+        assert!(styled.lines[2..6]
+            .iter()
+            .all(|line| line.style.fg == Some(Color::Cyan)));
+        assert_eq!(styled.lines[7].style.fg, Some(Color::Red));
+        assert_eq!(styled.lines[8].style.fg, Some(Color::Green));
+
+        let extra = recorded_reply_text("~~~diff\n@@ -1 +1 @@\n-old\n+new\n+unexpected\n~~~", &[]);
+        assert!(extra.lines[2..5]
+            .iter()
+            .all(|line| line.style.fg == Some(Color::Cyan)));
     }
 
     #[test]
