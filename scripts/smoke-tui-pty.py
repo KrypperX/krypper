@@ -1024,6 +1024,40 @@ def smoke_live_events(binary, cli):
             os.close(writer)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
 
+        fd, writer = os.pipe()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 1, 12, 0, 0))
+            os.set_blocking(fd, False)
+            capture = viewer(fd)
+            screen = StatusRow(12, rows=(1,))
+            screen.wait_for(master, b"Waiting", row=1)
+            identity = dict(
+                task_id="00000000-0000-4000-8000-000000000001",
+                turn_id="00000000-0000-4000-8000-000000000002",
+            )
+            activity = dict(
+                version=1, sequence=1, type="task_activity_recorded",
+                activity_position=1, kind="action_failed", **identity,
+            )
+            os.write(writer, (json.dumps(activity) + "\n").encode())
+            screen.wait_for(master, b"Action error", row=1)
+            budget = dict(activity, sequence=2, activity_position=2, kind="budget_exhausted")
+            os.write(writer, (json.dumps(budget) + "\n").encode())
+            screen.wait_for(master, b"Budget limit", row=1)
+            outcome = dict(version=1, sequence=3, type="task_outcome", outcome="failed", **identity)
+            os.write(writer, (json.dumps(outcome) + "\n").encode())
+            screen.wait_for(master, b"Failed", row=1)
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                raise RuntimeError("the compact warning view did not restore the terminal")
+            print("Unix PTY: 12-column warnings differ from the final outcome")
+        finally:
+            reap(capture)
+            os.close(fd)
+            os.close(writer)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+
         for detach_key, viewer_exit in ((None, 0), (b"\x1b", 0), (b"\x03", 130)):
             detach_early = detach_key is not None
             rows = 9 if detach_early else 11

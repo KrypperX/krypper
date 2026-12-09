@@ -249,7 +249,7 @@ impl EventCapture {
                         EventStatus::new("Activity: file read", "File read")
                     }
                     TaskActivityKind::ActionFailed if self.is_live => {
-                        EventStatus::new("Activity: action failed", "Action failed")
+                        EventStatus::new("Activity: action failed", "Action error")
                     }
                     TaskActivityKind::BudgetExhausted if self.is_live => {
                         EventStatus::new("Activity: action budget exhausted", "Budget limit")
@@ -505,19 +505,19 @@ mod tests {
         let mut live = EventCapture::live();
         live.apply(reader.next_event().unwrap().unwrap()).unwrap();
         assert_eq!(live.live_status(false).label(40), "Activity: action failed");
-        assert_eq!(live.live_status(false).label(14), "Action failed");
+        assert_eq!(live.live_status(false).label(12), "Action error");
         assert_eq!(
             live.live_status(true).label(32),
             "Stream ended; outcome unknown"
         );
         live.apply(reader.next_event().unwrap().unwrap()).unwrap();
-        assert_eq!(live.live_status(false).label(14), "Action failed");
+        assert_eq!(live.live_status(false).label(12), "Action error");
         live.apply(reader.next_event().unwrap().unwrap()).unwrap();
         assert_eq!(
             live.live_status(false).label(40),
             "Activity: action budget exhausted"
         );
-        assert_eq!(live.live_status(false).label(14), "Budget limit");
+        assert_eq!(live.live_status(false).label(12), "Budget limit");
         assert_eq!(live.text(), "[Action failed]\n[Action budget exhausted]\n");
         live.apply(reader.next_event().unwrap().unwrap()).unwrap();
         assert_eq!(live.live_status(false).label(32), "Outcome: succeeded");
