@@ -80,6 +80,10 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 1
         run: python scripts/smoke-portable-bundle.py target/debug/krypper.exe target/debug/krypper-tui.exe
+      - name: Smoke-test an extracted CLI/TUI ZIP on macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 1
+        run: python3 scripts/smoke-portable-bundle.py target/debug/krypper target/debug/krypper-tui
       - name: Test Linux sandbox crate
         if: runner.os == 'Linux'
         run: cargo test -p krypper-sandbox --all-targets --locked
