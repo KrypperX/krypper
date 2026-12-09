@@ -62,7 +62,7 @@ pub(super) struct EventCapture {
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_text_item: Option<String>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-    live_reply_ranges: Vec<Range<usize>>,
+    reply_ranges: Vec<Range<usize>>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     last_activity: Option<EventStatus>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -185,14 +185,12 @@ impl EventCapture {
                     .extend(text.match_indices('\t').map(|(offset, _)| start + offset));
                 self.text
                     .extend(text.chars().map(|ch| if ch == '\t' { ' ' } else { ch }));
-                if self.is_live {
-                    let end = self.text.len();
-                    // One range per contiguous text item or visible boundary,
-                    // never more ranges than the bounded input event count.
-                    match self.live_reply_ranges.last_mut() {
-                        Some(range) if continues_reply && range.end == start => range.end = end,
-                        _ => self.live_reply_ranges.push(start..end),
-                    }
+                let end = self.text.len();
+                // One range per contiguous text item or visible boundary,
+                // never more ranges than the bounded input event count.
+                match self.reply_ranges.last_mut() {
+                    Some(range) if continues_reply && range.end == start => range.end = end,
+                    _ => self.reply_ranges.push(start..end),
                 }
             }
             StreamEvent::TaskOutcome {
@@ -297,8 +295,8 @@ impl EventCapture {
     }
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-    pub(super) fn live_reply_ranges(&self) -> &[Range<usize>] {
-        &self.live_reply_ranges
+    pub(super) fn reply_ranges(&self) -> &[Range<usize>] {
+        &self.reply_ranges
     }
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]

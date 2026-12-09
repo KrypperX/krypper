@@ -412,7 +412,7 @@ def smoke_event_capture(binary):
                 )
                 screen = StatusRow(32, rows=(2, 3, 4, 8, 9))
                 screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
-                screen.wait_for(master, b"Up/Down PgUp/Dn Home/End Esc/^C", row=9)
+                screen.wait_for(master, b"Up/Down PgUp/Dn d:diff Esc/^C", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[B")
                 screen.wait_for(master, b"CAPTURE-ROW-02", row=3)
@@ -439,7 +439,7 @@ def smoke_event_capture(binary):
                 proc.send_signal(signal.SIGWINCH)
                 screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(4, 32))
                 screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
-                screen.wait_for(master, b"Up/Down PgUp/Dn Home/End Esc/^C", row=4)
+                screen.wait_for(master, b"Up/Down PgUp/Dn d:diff Esc/^C", row=4)
 
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
                 proc.send_signal(signal.SIGWINCH)
@@ -598,7 +598,7 @@ def smoke_diff_reply_styles(binary):
                             stdin=slave, stdout=slave, stderr=slave, pass_fds=(fd,),
                             start_new_session=True, env=env,
                         )
-                        screen = StatusRow(32, rows=(2, 5, 6), track_foreground=True)
+                        screen = StatusRow(32, rows=(2, 4, 5, 6), track_foreground=True)
                         if mode == "live":
                             screen.wait_for(master, b"Waiting for task activity")
                             os.write(writer, body)
@@ -607,6 +607,14 @@ def smoke_diff_reply_styles(binary):
                             os.write(writer, outcome)
                         status = b"Recorded outcome: failed" if mode == "recorded" else b"Outcome: failed"
                         screen.wait_for(master, status, first_cell_colors=[None] * len(status))
+                        screen.wait_for(master, b"-old", row=5, first_cell_colors=[1] * 4)
+                        screen.wait_for(master, b"+new", row=6, first_cell_colors=[2] * 4)
+                        os.write(master, b"d")
+                        screen.wait_for(master, b"[Diff hidden]", row=4)
+                        screen.wait_for(master, b"~~~", row=5)
+                        screen.wait_for(master, b"", row=6)
+                        screen.wait_for(master, status)
+                        os.write(master, b"d")
                         screen.wait_for(master, b"-old", row=5, first_cell_colors=[1] * 4)
                         screen.wait_for(master, b"+new", row=6, first_cell_colors=[2] * 4)
                         os.write(master, b"\x1b")
@@ -979,7 +987,7 @@ def smoke_live_events(binary, cli):
             screen.wait_for(master, b"Live events (read-only)", row=1, cursor=(4, 32))
             screen.wait_for(master, b"Outcome: failed", row=2)
             screen.wait_for(master, b"Two-row reply", row=3)
-            screen.wait_for(master, b"Up/Down PgUp/Dn Home/End Esc/^C", row=4)
+            screen.wait_for(master, b"Up/Down PgUp/Dn d:diff Esc/^C", row=4)
 
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 2, 32, 0, 0))
             capture.send_signal(signal.SIGWINCH)

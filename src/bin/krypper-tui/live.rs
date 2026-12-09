@@ -82,7 +82,7 @@ impl LiveEvents {
     }
 
     pub(super) fn reply_ranges(&self) -> &[Range<usize>] {
-        self.capture.live_reply_ranges()
+        self.capture.reply_ranges()
     }
 
     pub(super) fn presentation(&self) -> (&'static str, EventStatus, &str) {
