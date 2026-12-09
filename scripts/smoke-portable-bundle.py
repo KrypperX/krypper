@@ -15,9 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def checkout_revision():
+    # Resolve this checkout, not a repository or object store selected by the caller.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     result = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, capture_output=True,
-        check=True, timeout=10, text=True, encoding="ascii",
+        ["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+        cwd=ROOT, env=env, capture_output=True, check=True, timeout=10,
+        text=True, encoding="ascii",
     )
     revision = result.stdout.strip()
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
