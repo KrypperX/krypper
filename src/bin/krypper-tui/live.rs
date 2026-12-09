@@ -11,6 +11,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 const MAX_FRAME: NonZeroUsize = NonZeroUsize::new(16 * 1024).unwrap();
+const MAX_EVENTS_PER_DRAIN: usize = 8;
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 pub(super) struct LiveEvents {
@@ -42,7 +43,7 @@ impl LiveEvents {
             return Ok(false);
         };
         // Bound each drain so input and shutdown still get a chance to run.
-        for _ in 0..8 {
+        for _ in 0..MAX_EVENTS_PER_DRAIN {
             match reader
                 .poll_event()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?
@@ -101,6 +102,69 @@ mod tests {
     use super::*;
     use krypper::streaming::{JsonlSink, StreamEmitter, StreamEvent};
     use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn native_pipe_keeps_a_ready_burst_bounded_without_losing_the_final_outcome() {
+        use std::os::fd::AsRawFd;
+
+        let (read, mut write) = io::pipe().unwrap();
+        for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+            // SAFETY: both descriptors are owned pipe ends created for this
+            // fixture. No other caller can have its flags changed here.
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) },
+                0
+            );
+        }
+        let mut view = LiveEvents::from_fd(read.as_raw_fd()).unwrap();
+        drop(read);
+
+        let count = MAX_EVENTS_PER_DRAIN * 3;
+        let fragments: Vec<_> = (0..count).map(|i| format!("{i:02} ")).collect();
+        let mut sink = StreamEmitter::new(JsonlSink::new(Vec::new()));
+        for fragment in &fragments {
+            sink.emit(StreamEvent::TextDelta {
+                item_id: "burst".into(),
+                text: fragment.clone(),
+            })
+            .unwrap();
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        sink.emit(StreamEvent::TaskOutcome {
+            task_id: id.clone(),
+            turn_id: id,
+            outcome: krypper::streaming::TaskInvocationOutcome::Succeeded,
+        })
+        .unwrap();
+        let burst = sink.into_inner().into_inner();
+        // The fixture uses a small burst and a nonblocking writer: failure
+        // to queue the whole burst cannot hang on a small pipe.
+        assert!(burst.len() <= 4096);
+        write
+            .write_all(&burst)
+            .expect("queue the complete bounded fixture burst");
+
+        for end in (MAX_EVENTS_PER_DRAIN..=count).step_by(MAX_EVENTS_PER_DRAIN) {
+            assert!(view.update().unwrap());
+            let (_, status, text) = view.presentation();
+            assert_eq!(text, fragments[..end].concat());
+            assert_ne!(status.label(32), "Outcome: succeeded");
+            assert!(!view.reply_finished());
+        }
+        assert!(
+            view.update().unwrap(),
+            "the last queued event must invalidate"
+        );
+        assert_eq!(view.presentation().1.label(32), "Outcome: succeeded");
+        assert!(view.reply_finished());
+        assert!(!view.update().unwrap(), "empty open pipe must not repaint");
+        drop(write);
+        assert!(
+            !view.update().unwrap(),
+            "EOF may not replace an observed outcome"
+        );
+        assert!(view.next_poll().is_none());
+    }
 
     #[test]
     fn invalidates_only_visible_changes_and_unknown_eof() {
