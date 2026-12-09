@@ -30,6 +30,10 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
     ] {
         assert_eq!(text.contains(option), offers_read_only_modes, "{option}");
     }
+    assert_eq!(
+        text.contains("--read-local WORKSPACE"),
+        offers_read_only_modes
+    );
     let short = invoke(&["-h"]);
     assert!(short.status.success());
     assert!(short.stderr.is_empty());
@@ -52,6 +56,38 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
         assert!(!diagnostic.contains('\x1b'));
     }
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_local_read_rejects_before_takeover_and_names_the_scripted_preview() {
+    let workspace = tempfile::tempdir().unwrap();
+    let present = workspace.path().join("available");
+    let absent = workspace.path().join("not-created");
+    std::fs::create_dir(&present).unwrap();
+    let sentinel = present.join("sentinel.txt");
+    std::fs::write(&sentinel, b"unchanged").unwrap();
+
+    // Neither an existing nor a missing path should reach workspace
+    // capture or the interactive terminal check on an unsupported host.
+    for root in [&present, &absent] {
+        let result = Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+            .current_dir(workspace.path())
+            .args(["--take-terminal", "--read-local"])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let diagnostic = String::from_utf8(result.stderr).unwrap();
+        assert!(diagnostic.contains("local read is available only on Linux and macOS"));
+        assert!(diagnostic.contains("krypper-tui --take-terminal in a standalone terminal"));
+        assert!(diagnostic.contains("scripted preview (no model or workspace access)"));
+        assert!(!diagnostic.contains('\x1b'));
+    }
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"unchanged");
+    assert_eq!(std::fs::read_dir(&present).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 1);
 }
 
 #[test]

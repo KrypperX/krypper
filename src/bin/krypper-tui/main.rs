@@ -86,7 +86,11 @@ fn run() -> io::Result<ExitCode> {
                 let _ = root;
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "local read is available only on Linux and macOS",
+                    concat!(
+                        "local read is available only on Linux and macOS; ",
+                        "use krypper-tui --take-terminal in a standalone terminal ",
+                        "for the scripted preview (no model or workspace access)",
+                    ),
                 ))
             }
         }
