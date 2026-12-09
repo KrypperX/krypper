@@ -42,6 +42,8 @@ struct Frames {
     progress: mpsc::SyncSender<ReadProgress>,
     sent_started: bool,
     sent_activity: bool,
+    #[cfg(test)]
+    wait_for_release: bool,
 }
 
 impl Frames {
@@ -51,6 +53,8 @@ impl Frames {
             progress,
             sent_started: false,
             sent_activity: false,
+            #[cfg(test)]
+            wait_for_release: false,
         }
     }
 }
@@ -80,6 +84,19 @@ impl Write for Frames {
         if let Some(activity) = prefix.activity.filter(|_| !self.sent_activity) {
             self.sent_activity = true;
             let _ = self.progress.try_send(ReadProgress::Activity(activity));
+            #[cfg(test)]
+            if self.wait_for_release {
+                let deadline = Instant::now() + Duration::from_secs(12);
+                while !std::path::Path::new(terminal_tests::RELEASE_FILE).exists() {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "test release timed out",
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
             #[cfg(test)]
             if std::env::var_os(terminal_tests::BLOCKED_CHILD).as_deref()
                 == Some(std::ffi::OsStr::new("after-activity"))
@@ -201,6 +218,12 @@ fn submit(
         }
     }
     let mut frames = Frames::new(progress);
+    #[cfg(test)]
+    {
+        frames.wait_for_release = path == terminal_tests::PENDING_PATH
+            && std::env::var_os(terminal_tests::BLOCKED_CHILD).as_deref()
+                == Some(std::ffi::OsStr::new("release-after-activity"));
+    }
     let Ok(code) =
         krypper::cli::run_tui_local_read_cancellable(workspace, path, &mut frames, cancellation)
     else {
