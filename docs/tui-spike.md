@@ -126,9 +126,12 @@ that might already be readable by others.
 
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
-outcome independently, if one exists. Complete left-aligned triple-backtick
-code blocks with an optional simple language label get visual emphasis. The
-markers and code remain visible and unchanged; this is not a Markdown parser
+outcome independently, if one exists. Complete left-aligned code blocks get
+visual emphasis when they use at least three backticks or tildes and an
+optional simple language label. The closing line uses the same character
+and at least as many markers. These are a subset of the
+[CommonMark fence rules](https://spec.commonmark.org/0.31.2/#fenced-code-blocks).
+Markers and code stay visible and unchanged; this is not a Markdown parser
 or syntax highlighter. Live event text remains plain.
 Up / Down scroll one displayed row. Page Up / Page Down scroll one page;
 Home / End jump to the first or last available rows. Escape returns to the
