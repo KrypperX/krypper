@@ -6,6 +6,8 @@ mod editor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod live;
 mod terminal_output;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod terminal_panic_tests;
 mod view;
 #[cfg(windows)]
 mod windows_input;

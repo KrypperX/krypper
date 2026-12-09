@@ -1,0 +1,167 @@
+//! Native Unix regression for cleanup during a Rust unwind. Not linked into the CLI.
+
+use super::*;
+use std::fs::File;
+use std::io::Read;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const CHILD: &str = "KRYPPER_TUI_TEST_UNWIND_CHILD";
+const PANIC: &str = "synthetic terminal unwind";
+
+fn terminal_mode(fd: RawFd) -> libc::termios {
+    let mut mode = MaybeUninit::uninit();
+    // SAFETY: fd is an open terminal and mode points at writable termios storage.
+    assert_eq!(unsafe { libc::tcgetattr(fd, mode.as_mut_ptr()) }, 0);
+    // SAFETY: the successful tcgetattr call initialized mode.
+    unsafe { mode.assume_init() }
+}
+
+fn unwind_on_slave() {
+    let (mut display, cleanup) = terminal_output::open().unwrap();
+    let mut guard = TerminalGuard::enable_raw_mode(cleanup).unwrap();
+    assert_eq!(
+        terminal_mode(io::stdin().as_raw_fd()).c_lflag & libc::ICANON,
+        0
+    );
+    execute!(display, EnterAlternateScreen).unwrap();
+    guard.paste_mode = true;
+    execute!(display, EnableBracketedPaste).unwrap();
+
+    let caught = std::panic::catch_unwind(move || {
+        run_terminal_session::<()>(
+            || Ok(()),
+            || std::panic::panic_any(PANIC),
+            || guard.finish(),
+        )
+    });
+    let payload = caught.expect_err("fixture must unwind while the terminal guard is active");
+    assert_eq!(payload.downcast_ref::<&str>().copied(), Some(PANIC));
+}
+
+#[test]
+fn native_terminal_guard_restores_after_unwind() {
+    if std::env::var_os(CHILD).is_some() {
+        unwind_on_slave();
+        return;
+    }
+
+    let (mut master_fd, mut slave_fd) = (-1, -1);
+    // SAFETY: the pointers refer to writable fd slots; null optional arguments
+    // request the native default terminal mode and size, and no device name.
+    let result = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0, "openpty: {}", io::Error::last_os_error());
+    // SAFETY: successful openpty returns two distinct owned descriptors.
+    let (mut master, slave) =
+        unsafe { (File::from_raw_fd(master_fd), File::from_raw_fd(slave_fd)) };
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        // SAFETY: both descriptors are owned by this test and still open.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    let original = terminal_mode(slave.as_raw_fd());
+    assert_ne!(original.c_lflag & libc::ICANON, 0);
+
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "terminal_panic_tests::native_terminal_guard_restores_after_unwind",
+        ])
+        .env(CHILD, "1")
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave.try_clone().unwrap()));
+    // SAFETY: the post-fork closure only calls setsid and captures its OS error.
+    // It detaches from the test runner's terminal so Crossterm uses this slave.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("terminal unwind fixture timed out");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let restored = terminal_mode(slave.as_raw_fd());
+    drop(slave);
+
+    // SAFETY: master owns a live descriptor; only this test uses its flags.
+    assert_eq!(
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+        0
+    );
+    let mut output = Vec::new();
+    if let Err(error) = master.read_to_end(&mut output) {
+        // Linux may return EIO rather than EOF when its last slave has closed.
+        assert!(
+            error.raw_os_error() == Some(libc::EIO) || error.kind() == io::ErrorKind::WouldBlock
+        );
+    }
+    assert!(
+        status.success(),
+        "fixture failed: {}",
+        String::from_utf8_lossy(&output)
+    );
+    assert_eq!(restored.c_iflag, original.c_iflag);
+    assert_eq!(restored.c_oflag, original.c_oflag);
+    assert_eq!(restored.c_cflag, original.c_cflag);
+    assert_eq!(restored.c_lflag, original.c_lflag);
+    assert_eq!(restored.c_cc, original.c_cc);
+    let speeds = |mode: &libc::termios| {
+        // SAFETY: both functions only read the initialized terminal settings.
+        unsafe { (libc::cfgetispeed(mode), libc::cfgetospeed(mode)) }
+    };
+    assert_eq!(speeds(&restored), speeds(&original));
+    #[cfg(target_os = "linux")]
+    assert_eq!(restored.c_line, original.c_line);
+
+    let mut remaining = output.as_slice();
+    for marker in [
+        b"\x1b[?1049h".as_slice(),
+        b"\x1b[?2004h",
+        b"\x1b[?2004l",
+        b"\x1b[?1049l",
+        b"\x1b[?25h",
+    ] {
+        let pos = remaining
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {:?} in {}",
+                    marker,
+                    String::from_utf8_lossy(&output)
+                )
+            });
+        remaining = &remaining[pos + marker.len()..];
+    }
+}
