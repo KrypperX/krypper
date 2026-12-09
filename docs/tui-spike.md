@@ -136,7 +136,9 @@ optional simple language label. The closing line uses the same character
 and at least as many markers. Either marker line may start with up to three
 spaces; the viewer preserves the original indentation. These are a subset of the
 [CommonMark fence rules](https://spec.commonmark.org/0.31.2/#fenced-code-blocks).
-Markers and code stay visible and unchanged; this is not a Markdown parser
+Left-aligned reply headings with one to six `#` characters plus a space
+get bold emphasis once the line is complete, except inside fenced code.
+Markers and text stay visible and unchanged; this is not a Markdown parser
 or a full syntax highlighter. In a completed block labeled `diff`, the viewer
 colors lines beginning with `+` or `-` only in complete, unambiguous unified
 diff hunks, and leaves the markers visible. This only styles reply text; it does not retrieve a workspace diff

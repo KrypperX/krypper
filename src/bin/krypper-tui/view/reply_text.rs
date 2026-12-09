@@ -1,11 +1,11 @@
-//! Presentation of fenced code and diff examples for the read-only viewers.
+//! Presentation of headings, fenced code, and diff examples for read-only viewers.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Text};
 use std::ops::Range;
 
-/// Style only complete, simple fences in recorded reply text. Keep the
-/// original lines unless the viewer explicitly folds a diff body.
+/// Style simple headings and complete fences in recorded reply text. Keep
+/// the original lines unless the viewer explicitly folds a diff body.
 pub(crate) fn recorded_reply_text<'a>(
     text: &'a str,
     normalized_tabs: &[usize],
@@ -13,7 +13,7 @@ pub(crate) fn recorded_reply_text<'a>(
 ) -> Text<'a> {
     let mut presented = Text::raw(text);
     let mut folded = fold_diffs.then(Vec::new);
-    emphasize_fences(
+    emphasize_reply_lines(
         &mut presented.lines,
         text,
         0,
@@ -51,7 +51,7 @@ pub(crate) fn live_reply_text<'a>(
             reply
         };
         let previous = folded.as_ref().map_or(0, Vec::len);
-        emphasize_fences(
+        emphasize_reply_lines(
             &mut presented.lines[first_line..],
             complete,
             range.start,
@@ -80,19 +80,29 @@ fn collapse_diff_bodies(text: &mut Text<'_>, folded: Option<Vec<Range<usize>>>) 
     }
 }
 
-fn emphasize_fences(
+#[derive(Clone, Copy)]
+enum FencePresentation {
+    Code,
+    Diff,
+    Literal,
+}
+
+fn emphasize_reply_lines(
     lines: &mut [Line<'_>],
     text: &str,
     mut offset: usize,
     normalized_tabs: &[usize],
     mut folded: Option<&mut Vec<Range<usize>>>,
 ) {
-    let mut opening: Option<(usize, u8, usize, bool)> = None;
+    let mut opening: Option<(usize, u8, usize, FencePresentation)> = None;
     for (index, segment) in text.split_inclusive('\n').enumerate() {
         let line_start = offset;
         offset += segment.len();
         let line = segment.lines().next().unwrap_or_default();
         let Some((indent, kind, width, suffix)) = fence_prefix(line) else {
+            if opening.is_none() && simple_heading(line) {
+                lines[index].style = Style::default().add_modifier(Modifier::BOLD);
+            }
             continue;
         };
         if indent != 0 {
@@ -105,35 +115,57 @@ fn emphasize_fences(
             }
         }
         let suffix = suffix.trim_matches([' ', '\t']);
-        if let Some((start, open_kind, open_width, is_diff)) = opening {
-            if kind == open_kind && width >= open_width && suffix.is_empty() {
-                let style = Style::default().add_modifier(Modifier::BOLD);
-                lines[start].style = style;
-                lines[index].style = style;
-                let body = &mut lines[start + 1..index];
-                if is_diff {
-                    if let Some(ranges) = &mut folded {
-                        if !body.is_empty() {
-                            ranges.push(start + 1..index);
-                        }
-                    } else {
-                        emphasize_diff_hunks(body);
+        if let Some((start, open_kind, open_width, presentation)) = opening {
+            if kind != open_kind || width < open_width || !suffix.is_empty() {
+                continue;
+            }
+            opening = None;
+            // One boundary tracker handles literal and styled blocks. A
+            // closing or interior fence cannot open a second block.
+            if matches!(presentation, FencePresentation::Literal) {
+                continue;
+            }
+            let style = Style::default().add_modifier(Modifier::BOLD);
+            lines[start].style = style;
+            lines[index].style = style;
+            let body = &mut lines[start + 1..index];
+            if matches!(presentation, FencePresentation::Diff) {
+                if let Some(ranges) = &mut folded {
+                    if !body.is_empty() {
+                        ranges.push(start + 1..index);
                     }
                 } else {
-                    for code in body {
-                        code.style = Style::default().fg(Color::Cyan);
-                    }
+                    emphasize_diff_hunks(body);
                 }
-                opening = None;
+            } else {
+                for code in body {
+                    code.style = Style::default().fg(Color::Cyan);
+                }
             }
-        } else if suffix
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
-        {
-            // The optional suffix is a simple language label, not markup.
-            opening = Some((index, kind, width, suffix.eq_ignore_ascii_case("diff")));
+        } else if kind == b'~' || !suffix.contains('`') {
+            let presentation = if suffix.eq_ignore_ascii_case("diff") {
+                FencePresentation::Diff
+            } else if suffix
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'+' | b'-'))
+            {
+                FencePresentation::Code
+            } else {
+                FencePresentation::Literal
+            };
+            opening = Some((index, kind, width, presentation));
         }
     }
+}
+
+/// The deliberately small subset uses a left-aligned opening marker and
+/// a space. The source markers, whitespace, and heading text are not edited.
+fn simple_heading(line: &str) -> bool {
+    let width = line.bytes().take_while(|byte| *byte == b'#').count();
+    (1..=6).contains(&width)
+        && line[width..]
+            .strip_prefix(' ')
+            .is_some_and(|title| !title.trim().is_empty())
 }
 
 /// Color only the existing line prefixes of explicitly labeled diff
@@ -248,6 +280,67 @@ fn fence_prefix(line: &str) -> Option<(usize, u8, usize, &str)> {
 mod tests {
     use super::*;
     use ratatui::widgets::{Paragraph, Wrap};
+
+    #[test]
+    fn recorded_headings_keep_markers_and_never_style_fenced_source_as_a_heading() {
+        let input = "# Overview\n## ข้อความ\n#tag\n ## Indented\n####### Long\n# \n```rust\n# source\n```\n~~~text other-info\n# literal\n~~~\n###### Done";
+        let styled = recorded_reply_text(input, &[], false);
+        for (i, source) in input.lines().enumerate() {
+            assert_eq!(diff_line_text(&styled.lines[i]), source);
+        }
+        for index in [0, 1, 12] {
+            assert!(styled.lines[index]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD));
+        }
+        for index in [2, 3, 4, 5, 7, 10] {
+            assert!(!styled.lines[index]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD));
+        }
+        assert_eq!(styled.lines[7].style.fg, Some(Color::Cyan));
+        assert_eq!(styled.lines[10].style, Style::default());
+    }
+
+    #[test]
+    fn rich_literal_fence_does_not_steal_a_later_heading_or_code_block() {
+        for body in ["# literal", "```rust\n# literal\n```"] {
+            let input = format!("~~~text other-info\n{body}\n~~~\n# Overview\n~~~rust\ncode\n~~~");
+            let range = 0..input.len();
+            let overview = input.lines().position(|line| line == "# Overview").unwrap();
+            let literal = input.lines().position(|line| line == "# literal").unwrap();
+            for styled in [
+                recorded_reply_text(&input, &[], false),
+                live_reply_text(&input, std::slice::from_ref(&range), &[], true, false),
+            ] {
+                assert_eq!(styled.lines[literal].style, Style::default());
+                assert!(
+                    styled.lines[overview]
+                        .style
+                        .add_modifier
+                        .contains(Modifier::BOLD),
+                    "heading after literal fence must stay bold"
+                );
+                assert_eq!(styled.lines[overview].style.fg, None);
+                assert_eq!(styled.lines[overview + 2].style.fg, Some(Color::Cyan));
+            }
+        }
+    }
+
+    #[test]
+    fn live_waits_for_a_complete_heading_line_and_never_styles_activity() {
+        let input = "## First\n[File read]\n# Last";
+        let replies = [0..8, 21..input.len()];
+        let open = live_reply_text(input, &replies, &[], false, false);
+        let closed = live_reply_text(input, &replies, &[], true, false);
+        assert!(open.lines[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(open.lines[1].style, Style::default());
+        assert_eq!(open.lines[2].style, Style::default());
+        assert!(closed.lines[2].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(diff_line_text(&closed.lines[2]), "# Last");
+    }
 
     #[test]
     fn recorded_fences_preserve_text_and_style_only_complete_pairs() {
