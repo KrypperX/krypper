@@ -49,9 +49,15 @@ See the [CLI and runtime reference](docs/CLI_REFERENCE.md) for scope, prerequisi
 
 ## Quick start
 
-### 1. Build from source
+### 1. Get Krypper CLI
 
-Requires Rust and Cargo. The [contributing guide](CONTRIBUTING.md) describes the supported toolchain. Build from a source checkout; the Cargo package is not configured for registry publication. Use the same Git revision and the checked-in lockfile when repeating a build.
+Krypper is in development. No official installer or package-manager release is
+available yet. If you already have a locally built CLI/TUI test bundle, use its
+`krypper` executable (or `krypper.exe` on Windows) and keep any bundled
+companion executables beside it. Otherwise build from source.
+
+Install the Rust toolchain described in [CONTRIBUTING.md](CONTRIBUTING.md), then
+run:
 
 ```sh
 git clone https://github.com/KrypperX/krypper.git
@@ -59,33 +65,56 @@ cd krypper
 cargo build --release --locked
 ```
 
-The executable is `target/release/krypper`. To work in another directory, change to that workspace and invoke the executable using its absolute path, or add its directory to your PATH.
+### 2. Open the CLI
 
-### 2. Explore a workspace
+From the directory where you extracted the test bundle, without changing `PATH`:
 
-Run these commands from the cloned repository:
+| Platform | Command |
+| --- | --- |
+| Linux or macOS | `./bin/krypper --version` |
+| Windows PowerShell | `.\bin\krypper.exe --version` |
 
-```sh
-./target/release/krypper list
-./target/release/krypper show README.md
-```
+From a source checkout after building:
 
-### 3. Run your first task
+| Platform | Command |
+| --- | --- |
+| Linux or macOS | `./target/release/krypper --version` |
+| Windows PowerShell | `.\target\release\krypper.exe --version` |
 
-```sh
-./target/release/krypper task --no-config --goal "Inspect this workspace" --max-actions 3
-```
+If Krypper is already on your `PATH`, run `krypper --version`.
 
-This is a caller-directed task: `--no-config` ignores saved model and permission settings, so the example makes no model request. When prompted, enter an action such as `list`, `read README.md`, or `complete Workspace inspected`. The goal is not automatically executed by a model in caller-directed mode.
+### 3. Run your first task without an API key
+
+Use the command that matches how you opened Krypper above:
+
+| How you opened Krypper | Command |
+| --- | --- |
+| On `PATH` | `krypper task --no-config --goal "Try Krypper" --max-actions 1` |
+| Linux or macOS test bundle | `./bin/krypper task --no-config --goal "Try Krypper" --max-actions 1` |
+| Windows test bundle (PowerShell) | `.\bin\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1` |
+| Linux or macOS source build | `./target/release/krypper task --no-config --goal "Try Krypper" --max-actions 1` |
+| Windows source build (PowerShell) | `.\target\release\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1` |
+
+At the action prompt, enter `complete Hello from Krypper`. You should see
+`Task outcome: succeeded`. This example makes no model request and does not edit
+the workspace. The caller supplies the action; Krypper does not interpret the
+goal as a model prompt in this mode.
 
 ### 4. Connect a model (optional)
 
-```sh
-./target/release/krypper models
-./target/release/krypper setup
-```
+Native Windows can run the caller-directed example above, but its workspace
+backend cannot run model-directed tasks. On Windows, use the Linux workflow
+inside WSL2 for the model-directed task.
 
-Choose a supported provider and model, then follow the [model-backed task instructions](docs/CLI_REFERENCE.md) to run with a configured model. Keep credentials local and review the provider's data handling before sending workspace context.
+Use the same executable to run `setup` (for example, `./bin/krypper setup` from
+an extracted Linux or macOS bundle). Select a supported provider and model.
+Then follow the [model-backed task instructions](docs/CLI_REFERENCE.md).
+If you are using a bundle, replace `cargo run -- task` in the linked examples
+with `./bin/krypper task` from the bundle directory, or `krypper task` if it is on
+`PATH`. Keep all task arguments and provider environment settings. When working
+from a different directory, use the absolute path to the bundle executable
+(or use `PATH`). Keep credentials local and check the provider's data handling
+before sending workspace context.
 
 ## Commands at a glance
 
