@@ -192,6 +192,97 @@ CLI invocation, and removal of both binaries from the temporary root. The
 normal Cargo install directory, PATH, and user configuration are not changed
 by the installed binaries. The temporary directory is left for inspection.
 
+### Rehearse replacing both installed binaries without losing a saved task
+
+This Linux dry run replaces an older trusted source build with a newer one
+in a disposable install root. Set `OLD_REV` and `NEW_REV` to two different
+commits already present in the trusted checkout. Use revisions with the
+opt-in TUI and checkpoint support: the older CLI must save a task using
+`--checkpoint-out`, and the newer TUI and CLI must support
+`--inspect-checkpoint` and `--resume`, respectively. A tested pair is
+`407c268d71ba906bb04933c2243b1246751b1685` (old) and
+`790cff0c3e146102b287f9b5976194d903846ac7` (new). Both report version
+`0.1.0`. Run from the repository root. This does not test a published
+upgrade, an automatic update, signature verification or compatibility across
+releases.
+
+```sh
+(
+  set -eu
+  old="$(git --no-replace-objects rev-parse --verify --end-of-options "${OLD_REV:?Set OLD_REV}^{commit}")"
+  new="$(git --no-replace-objects rev-parse --verify --end-of-options "${NEW_REV:?Set NEW_REV}^{commit}")"
+  test "$old" != "$new"
+  pilot="$(mktemp -d /tmp/krypper-replacement.XXXXXXXX)"
+  printf 'Replacement dry run: %s\n' "$pilot"
+  mkdir "$pilot/home" "$pilot/workspace"
+  for rev in "$old" "$new"; do
+    name="krypper-$rev.tar.gz"
+    bash scripts/build-source-archive.sh "$rev" > "$pilot/$name.partial"
+    mv "$pilot/$name.partial" "$pilot/$name"
+  done
+  python3 scripts/release_checksums.py --write "$pilot" \
+    "krypper-$old.tar.gz" "krypper-$new.tar.gz"
+  (cd "$pilot" && sha256sum --check SHA256SUMS)
+  for rev in "$old" "$new"; do
+    tar -xzf "$pilot/krypper-$rev.tar.gz" -C "$pilot"
+  done
+
+  install_pair() {
+    source_dir="$1"
+    shift
+    cargo install --path "$source_dir" --root "$pilot/install" --locked \
+      --debug --features tui --bin krypper --bin krypper-tui "$@"
+  }
+  run_installed() {
+    binary="$1"
+    shift
+    env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/$binary" "$@"
+  }
+  install_pair "$pilot/krypper-$old"
+  cd "$pilot/workspace"
+  printf '%s\n' 'create first.txt before pause' 'continue' |
+    run_installed krypper task --no-config --goal "Rehearse replacement" \
+      --max-actions 3 --checkpoint-out "$pilot/checkpoint.json" > "$pilot/pause.log"
+  grep -Fx 'Task outcome: paused (still running)' "$pilot/pause.log"
+  test "$(cat first.txt)" = 'before pause'
+  printf '%s' 'edited between builds' > first.txt
+  cp "$pilot/checkpoint.json" "$pilot/original.json"
+
+  install_pair "$pilot/krypper-$new" --force
+  run_installed krypper-tui --inspect-checkpoint "$pilot/checkpoint.json" > "$pilot/inspect.log"
+  grep -Fx 'Recorded state: running (saved; not resumed)' "$pilot/inspect.log"
+  cmp "$pilot/original.json" "$pilot/checkpoint.json"
+  test "$(cat first.txt)" = 'edited between builds'
+  test ! -e second.txt
+  printf '%s\n' 'create second.txt after resume' 'complete replacement check' |
+    run_installed krypper task --no-config --resume "$pilot/checkpoint.json" \
+      --max-actions 2 > "$pilot/resume.log"
+  grep -Fx 'Task outcome: succeeded' "$pilot/resume.log"
+  test "$(cat first.txt)" = 'edited between builds'
+  test "$(cat second.txt)" = 'after resume'
+)
+```
+
+The TUI inspects the checkpoint without resuming; only the explicit CLI command
+continues it. The earlier file edit staying in place checks that the first
+action was not replayed. Never use this recipe's `--force` on your normal
+Cargo root. When you are done inspecting, remove the **exact** directory
+printed by this dry run, including its archives, binaries and checkpoint.
+Replace the example path below with that printed path. Unlike
+`cargo uninstall`, this removes the entire disposable directory:
+
+```sh
+pilot='/tmp/krypper-replacement.abcdefgh'
+case "$pilot" in
+  /tmp/krypper-replacement.????????)
+    test "$(dirname -- "$pilot")" = /tmp &&
+      test -d "$pilot" && test ! -L "$pilot" && rm -r -- "$pilot"
+    ;;
+  *) printf '%s
+' 'Use only the printed replacement dry-run directory.' >&2 ;;
+esac
+```
+
 ## CI queue and recovery
 
 Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
