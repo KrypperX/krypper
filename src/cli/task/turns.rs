@@ -7,7 +7,7 @@ use super::MAX_TASK_ACTION_LINE_BYTES;
 use crate::agent_loop::{
     BoundedDecisionSource, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use crate::brain::ModelDecisionSource;
+use crate::brain::{ModelDecisionSource, ModelTokenUsage};
 use crate::contracts::goal_turn::{task_cancellation_requested, DecisionSelection};
 use crate::harness::execution::{
     run_goal_turn_with_budget_and_permission_gate, workspace_action_name, ActionPermissionGate,
@@ -24,6 +24,58 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
+
+fn model_usage_diagnostic(
+    decision: usize,
+    elapsed_ms: u64,
+    usage: Option<ModelTokenUsage>,
+) -> serde_json::Value {
+    let usage = usage.unwrap_or_default();
+    let mut event = serde_json::json!({
+        "type": "model_token_usage",
+        "decision": decision,
+        "elapsed_ms": elapsed_ms,
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "total_tokens": usage.total_tokens,
+    });
+    if let Some(count) = usage.cached_prompt_tokens {
+        event["cached_prompt_tokens"] = count.into();
+    }
+    if let Some(count) = usage.reasoning_completion_tokens {
+        event["reasoning_completion_tokens"] = count.into();
+    }
+    event
+}
+
+#[cfg(test)]
+#[test]
+fn model_usage_diagnostic_preserves_legacy_aggregates_and_omits_unknown_details() {
+    let base = model_usage_diagnostic(1, 17, None);
+    assert_eq!(
+        base,
+        serde_json::json!({
+            "type": "model_token_usage", "decision": 1, "elapsed_ms": 17,
+            "prompt_tokens": null, "completion_tokens": null, "total_tokens": null,
+        })
+    );
+    let details = model_usage_diagnostic(
+        1,
+        17,
+        Some(ModelTokenUsage {
+            prompt_tokens: Some(4),
+            completion_tokens: Some(3),
+            total_tokens: Some(7),
+            cached_prompt_tokens: Some(0),
+            reasoning_completion_tokens: Some(2),
+        }),
+    );
+    assert_eq!(details["cached_prompt_tokens"], 0);
+    assert_eq!(details["reasoning_completion_tokens"], 2);
+    assert_eq!(details["prompt_tokens"], 4);
+    assert_eq!(details["completion_tokens"], 3);
+    assert_eq!(details["total_tokens"], 7);
+}
 
 pub(super) struct TaskOutput<'a> {
     stdout: &'a mut dyn Write,
@@ -327,14 +379,7 @@ pub(super) fn run_task_turns(
                             if model_usage_jsonl {
                                 let elapsed_ms = model_started.elapsed().as_millis() as u64;
                                 let usage = decision_source.take_token_usage();
-                                let event = serde_json::json!({
-                                    "type": "model_token_usage",
-                                    "decision": decisions,
-                                    "elapsed_ms": elapsed_ms,
-                                    "prompt_tokens": usage.and_then(|value| value.prompt_tokens),
-                                    "completion_tokens": usage.and_then(|value| value.completion_tokens),
-                                    "total_tokens": usage.and_then(|value| value.total_tokens),
-                                });
+                                let event = model_usage_diagnostic(decisions, elapsed_ms, usage);
                                 if let Err(cause) =
                                     writeln!(writers.diagnostic(), "KRYPPER_MODEL_USAGE {event}")
                                         .and_then(|()| writers.diagnostic().flush())

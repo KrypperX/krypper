@@ -728,6 +728,8 @@ mod tests {
             prompt_tokens: Some(10),
             completion_tokens: Some(2),
             total_tokens: Some(12),
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
         };
 
         impl ProviderDecisionSource for CancellationProbe {
