@@ -7,6 +7,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import time
 
 
 def executable(value):
@@ -24,6 +25,7 @@ def action_budget(value):
 
 
 _POLL_SECONDS = 0.1
+_READY_SECONDS = 5
 
 
 class Shutdown:
@@ -84,16 +86,43 @@ def wait_child(process, shutdown):
             pass
 
 
+def await_viewer(fd, shutdown):
+    deadline = time.monotonic() + _READY_SECONDS
+    with selectors.DefaultSelector() as ready:
+        ready.register(fd, selectors.EVENT_READ)
+        while True:
+            shutdown.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if ready.select(min(_POLL_SECONDS, remaining)):
+                return os.read(fd, 1) == b"R"
+
+
 def run(args, shutdown):
     shutdown.check()
     fd, sink = os.pipe()
     producer = viewer = None
+    ready_read = ready_write = None
     try:
         os.set_blocking(fd, False)
         os.set_blocking(sink, False)
+        ready_read, ready_write = os.pipe()
+        os.set_blocking(ready_write, False)
         viewer = subprocess.Popen(
-            [args.tui, "--take-terminal", "--follow-events-fd", str(fd)], pass_fds=(fd,),
+            [args.tui, "--take-terminal", "--follow-events-fd", str(fd),
+             "--ready-fd", str(ready_write)],
+            pass_fds=(fd, ready_write),
         )
+        os.close(ready_write)
+        ready_write = None
+        if not await_viewer(ready_read, shutdown):
+            shutdown.check()
+            print("Krypper viewer did not become ready; no CLI task was started.",
+                  file=sys.stderr)
+            return 1
+        os.close(ready_read)
+        ready_read = None
         shutdown.check()
         producer = subprocess.Popen(
             [args.cli, "task", "--json", "--task-start-event", "--task-history-events",
@@ -121,7 +150,7 @@ def run(args, shutdown):
             return 1
         return 0
     finally:
-        for descriptor in (fd, sink):
+        for descriptor in (fd, sink, ready_read, ready_write):
             if descriptor is not None:
                 os.close(descriptor)
         for process in (viewer, producer):

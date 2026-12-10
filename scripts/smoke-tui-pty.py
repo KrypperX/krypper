@@ -1783,6 +1783,47 @@ def smoke_local_read(binary, measure=False):
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
+def smoke_launcher_requires_viewer(binary):
+    script = Path(__file__).with_name("follow-cli-task.py")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cli = root / "cli-sentinel"
+        marker = root / "started"
+        cli.write_text('#!/bin/sh\nprintf started > "$HOME/started"\n')
+        cli.chmod(0o700)
+        master, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            before = termios.tcgetattr(slave)
+            # The actual viewer refuses takeover when SIGQUIT is blocked.
+            # The harmless CLI sentinel records whether it was ever started.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGQUIT})
+            try:
+                refused = subprocess.run(
+                    [sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
+                     "--provider", "unused", "--model", "unused", "--workspace", directory,
+                     "--goal", "This task must not start"],
+                    stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True,
+                    env={"HOME": directory, "PATH": os.defpath, "TERM": "xterm-256color"},
+                    timeout=10, check=False,
+                )
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            if (
+                refused.returncode != 1
+                or b"launcher blocks required shutdown signal" not in refused.stderr
+                or b"no CLI task was started" not in refused.stderr
+                or marker.exists()
+                or select.select([master], [], [], 0)[0]
+                or termios.tcgetattr(slave) != before
+            ):
+                raise RuntimeError("launcher did not refuse an unready viewer without starting a CLI")
+        finally:
+            os.close(slave)
+            os.close(master)
+    print("Unix PTY: task launcher requires a ready viewer before starting the CLI")
+
+
 def smoke_follow_launcher(binary, cli, *, hangup=False):
     script = Path(__file__).with_name("follow-cli-task.py")
     replies = [("complete_task", {"result": "fixture completed"})]
@@ -1877,6 +1918,7 @@ def main():
         check_fragmented_status_row()
         cli = args.cli_binary.resolve(strict=True)
         smoke_live_events(binary, cli)
+        smoke_launcher_requires_viewer(binary)
         smoke_follow_launcher(binary, cli)
         smoke_follow_launcher(binary, cli, hangup=True)
     smoke_blocked_shutdown_signals(binary)

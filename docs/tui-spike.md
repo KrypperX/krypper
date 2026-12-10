@@ -259,9 +259,11 @@ python3 scripts/follow-cli-task.py \
   --goal "Finish with a short reply without editing any files."
 ```
 
-The helper starts a normal model-backed CLI task in its existing Ask permission
-mode. It does not feed interactive approvals, grant extra permissions, accept
-manual input or add credentials. The viewer is read-only; the CLI task is not.
+The helper waits up to five seconds for a compatible viewer to draw its first
+frame. If the viewer fails to initialize or does not confirm readiness, the CLI
+task does not start. Once ready, the helper starts a normal model-backed CLI
+task in its existing Ask permission mode. It does not feed interactive
+approvals, grant extra permissions, accept manual input or add credentials. The viewer is read-only; the CLI task is not.
 Escape or Ctrl+C in the viewer restores the terminal and detaches the display.
 A terminal hangup sent to the launcher instead stops its child processes.
 The helper keeps draining a detached task and waits for its exit; use the normal CLI
@@ -272,7 +274,8 @@ the CLI. This helper uses Python 3 and does not change installed binaries.
 With both binaries built as above, the native smoke uses a real local CLI
 and proves both that the view displays activity before the CLI finishes and
 that the host can keep draining through a successful outcome after the view
-closes. A separate case uses a credential-free loopback Ollama protocol
+closes. It also confirms no task starts if terminal setup is refused. A separate
+case uses a credential-free loopback Ollama protocol
 fixture: the CLI invokes a read and completes, and the viewer shows the fixed
 read label and explicit task outcome without showing the file path or contents.
 When the fixture instead returns an HTTP error after that read, the viewer

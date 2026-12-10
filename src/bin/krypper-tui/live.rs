@@ -14,6 +14,20 @@ const MAX_FRAME: NonZeroUsize = NonZeroUsize::new(16 * 1024).unwrap();
 const MAX_EVENTS_PER_DRAIN: usize = 8;
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
+pub(super) fn readiness_pipe(fd: i32) -> io::Result<File> {
+    let (file, flags) = duplicate_input(fd)?;
+    if !file.metadata()?.file_type().is_fifo()
+        || flags & libc::O_ACCMODE != libc::O_WRONLY
+        || flags & libc::O_NONBLOCK == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "viewer readiness requires a caller-owned nonblocking write end of a pipe",
+        ));
+    }
+    Ok(file)
+}
+
 pub(super) struct LiveEvents {
     reader: Option<JsonlEventReader<BufReader<File>>>,
     capture: EventCapture,
