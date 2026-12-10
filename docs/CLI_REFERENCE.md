@@ -985,6 +985,10 @@ by a secure environment, use `--provider nvidia_nim --model <model-id>`.
 Browse the bundled NVIDIA records with `krypper providers --provider nvidia`.
 The underscore in the built-in selector keeps any existing custom profile
 called `nvidia` distinct; its credentials and destination are unchanged.
+When saved by setup, the built-in key uses a separate encrypted credential
+file so older Krypper builds can still read their original credentials. Use
+the current build's `krypper setup --reset` to remove both stores; an older
+build does not know about the NVIDIA NIM credential file.
 This route uses non-streaming compatible chat decisions. Directory entries
 are not evidence of account entitlement, tool support, or live streaming.
 See the [NVIDIA hosted API reference](https://docs.api.nvidia.com/nim/reference/llm-apis).

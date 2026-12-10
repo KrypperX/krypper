@@ -466,7 +466,7 @@ fn setup_status_does_not_render_saved_credential_values() {
     write_status(
         &mut output,
         Some(&defaults),
-        credentials.len(),
+        [credentials.len(), 0],
         0,
         &paths,
         false,
@@ -523,7 +523,60 @@ fn setup_status_preserves_writer_errors() {
 
     let directory = crate::test_support::TempDir::new();
     let paths = settings_paths(&directory);
-    let error = write_status(&mut ClosedOutput, None, 0, 0, &paths, false).unwrap_err();
+    let error = write_status(&mut ClosedOutput, None, [0, 0], 0, &paths, false).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     assert_eq!(error.to_string(), "status output closed");
+}
+
+#[test]
+fn nvidia_builtin_setup_preserves_the_original_encrypted_credential_generation() {
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    let mut existing = CredentialStore::empty();
+    existing.insert("OPENAI_API_KEY", "synthetic-existing-openai-key".to_owned());
+    save_credentials(&paths.credentials, &mut existing).unwrap();
+    let before = fs::read(&paths.credentials).unwrap();
+
+    // Reuse a preconfigured NVIDIA key to drive the real setup routine without a
+    // real terminal's masked prompt or any network request.
+    let mut settings = CredentialStore::empty();
+    settings.insert(NVIDIA_NIM_API_KEY, "synthetic-nvidia-key".to_owned());
+    let isolated = paths.nvidia_nim_credentials();
+    save_credentials(&isolated, &mut settings).unwrap();
+
+    let mut input = &b"y\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n\ny\nn\n"[..];
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+    assert_eq!(
+        configure(&paths, &mut input, &mut output, &mut error).unwrap(),
+        0
+    );
+    assert!(String::from_utf8_lossy(&output).contains("Saved NVIDIA NIM"));
+    assert!(!String::from_utf8_lossy(&output).contains("synthetic-nvidia-key"));
+    // Old binaries must be able to read their original bytes while the new
+    // provider remains configured.
+    assert!(
+        fs::read(&paths.credentials).unwrap() == before,
+        "NVIDIA NIM setup changed the shared credential generation"
+    );
+    assert!(load_credentials(&paths.credentials)
+        .unwrap()
+        .unwrap()
+        .get(NVIDIA_NIM_API_KEY)
+        .is_none());
+    let saved = load_credentials(&isolated).unwrap().unwrap();
+    assert!(saved.get(NVIDIA_NIM_API_KEY) == Some("synthetic-nvidia-key"));
+    assert_eq!(saved.len(), 1);
+    assert!(
+        !String::from_utf8_lossy(&fs::read(&isolated).unwrap()).contains("synthetic-nvidia-key")
+    );
+    let mut status = Vec::new();
+    write_status(&mut status, None, [0, 1], 0, &paths, false).unwrap();
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("Encrypted NVIDIA NIM credential file:"));
+    assert!(!status.contains("Encrypted credential file:"));
+    assert!(!status.contains("synthetic-nvidia-key"));
+    super::super::settings::remove_settings(&paths).unwrap();
+    assert!(!isolated.exists());
+    assert!(!paths.credentials.exists());
 }

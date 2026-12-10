@@ -452,6 +452,17 @@ pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     })
 }
 
+// Keep newer NVIDIA credentials separate so previous Krypper builds can
+// still decrypt, validate, use and reset their original credential file.
+pub(super) const NVIDIA_NIM_API_KEY: &str = "NVIDIA_API_KEY";
+
+impl UserSettingsPaths {
+    pub(super) fn nvidia_nim_credentials(&self) -> PathBuf {
+        self.credentials
+            .with_file_name("nvidia-nim-credentials.json")
+    }
+}
+
 pub(super) fn load_credentials(
     path: &Path,
 ) -> Result<Option<CredentialStore>, CredentialStoreError> {
@@ -871,6 +882,12 @@ impl std::error::Error for SettingsResetError {
 
 pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
     remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials)?;
+    let nvidia_credentials = paths.nvidia_nim_credentials();
+    if credential_file_or_journal_exists(&nvidia_credentials)
+        .map_err(SettingsResetError::Credentials)?
+    {
+        remove_credentials(&nvidia_credentials).map_err(SettingsResetError::Credentials)?;
+    }
     for (path, description) in [
         (paths.provider_profiles.as_path(), "provider profiles"),
         (&paths.model_evidence, "provider evidence"),

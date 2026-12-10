@@ -24,7 +24,7 @@ use super::help::{usage_error, write_setup_help};
 use super::settings::{
     load_credentials, load_legacy_credentials, save_credentials,
     save_credentials_after_approved_migration, save_model_configuration, user_settings_paths,
-    CredentialStore, CredentialStoreError, UserSettingsPaths,
+    CredentialStore, CredentialStoreError, UserSettingsPaths, NVIDIA_NIM_API_KEY,
 };
 use super::setup_probe::test_connection;
 use crate::brain::ProviderDescriptor;
@@ -177,16 +177,39 @@ fn configure(
         write_cancelled_setup(output, migration_approved)?;
         return Ok(0);
     };
-    if let Err(message) = collect_credentials(input, output, provider, &mut credentials) {
+    let nvidia_nim = provider
+        .auth_fields
+        .iter()
+        .any(|field| field.name == NVIDIA_NIM_API_KEY);
+    let isolated_path = paths.nvidia_nim_credentials();
+    let mut isolated = if nvidia_nim {
+        match load_credentials(&isolated_path) {
+            Ok(store) => store,
+            Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+        }
+        .unwrap_or_else(CredentialStore::empty)
+    } else {
+        CredentialStore::empty()
+    };
+    let selected = if nvidia_nim {
+        &mut isolated
+    } else {
+        &mut credentials
+    };
+    if let Err(message) = collect_credentials(input, output, provider, selected) {
         return usage_error(error, Some("setup"), &message.to_string());
     }
 
     let selected_credential_count = provider
         .auth_fields
         .iter()
-        .filter(|field| credentials.get(field.name).is_some())
+        .filter(|field| selected.get(field.name).is_some())
         .count();
-    let retained_credential_count = credentials.len().saturating_sub(selected_credential_count);
+    let retained_credential_count = if nvidia_nim {
+        credentials.len()
+    } else {
+        credentials.len().saturating_sub(selected_credential_count)
+    };
     write_review(
         output,
         paths,
@@ -205,11 +228,17 @@ fn configure(
         return Ok(0);
     }
 
-    let save_result = if migration_approved {
-        save_credentials_after_approved_migration(&paths.credentials, &mut credentials)
-    } else {
-        save_credentials(&paths.credentials, &mut credentials)
-    };
+    let save_result = (|| {
+        if migration_approved {
+            save_credentials_after_approved_migration(&paths.credentials, &mut credentials)?;
+        } else if !nvidia_nim {
+            save_credentials(&paths.credentials, &mut credentials)?;
+        }
+        if nvidia_nim {
+            save_credentials(&isolated_path, &mut isolated)?;
+        }
+        Ok::<(), CredentialStoreError>(())
+    })();
     if let Err(message) = save_result {
         return usage_error(error, Some("setup"), &message.to_string());
     }
@@ -261,7 +290,8 @@ fn configure(
         "Send one short request to test this provider? It sends a prompt to the selected service and may incur charges. [y/N] "
     };
     if prompt_yes_no(input, output, test_prompt, false)? {
-        test_connection(provider, &model, paths, &credentials, output)?;
+        let selected = if nvidia_nim { &isolated } else { &credentials };
+        test_connection(provider, &model, paths, selected, output)?;
     }
     Ok(0)
 }
