@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -92,15 +93,27 @@ def verify(cli, tui, version_file, sandbox_runner=None):
             result = run(found, ["--version"], cwd, env)
             if result.returncode or result.stderr or result.stdout.strip() != expected:
                 raise RuntimeError(f"unexpected version from the installed {name}")
+        # Exercise the copyable Quickstart command through the Linux user PATH.
+        # Keep the existing direct executable launch on other hosts.
+        command = installed["krypper"]
+        if sys.platform == "linux":
+            if shutil.which("cargo", path=env["PATH"]) is not None:
+                raise RuntimeError("Cargo unexpectedly present on the runtime PATH")
+            command = "krypper"
         task = run(
-            installed["krypper"],
-            ["task", "--no-config", "--goal", "Verify installed CLI", "--max-actions", "1"],
+            command,
+            ["task", "--no-config", "--goal", "Try Krypper", "--max-actions", "1"],
             cwd,
             env,
-            input_text="complete installed CLI works\n",
+            input_text="complete Hello from Krypper\n",
         )
         if task.returncode or "Task outcome: succeeded" not in task.stdout.splitlines():
             raise RuntimeError("installed CLI did not complete the no-effect task")
+        if (
+            sys.platform == "linux"
+            and "Turn outcome: success: Hello from Krypper" not in task.stdout.splitlines()
+        ):
+            raise RuntimeError("installed CLI did not return the documented Quickstart result")
         if list(cwd.iterdir()) or list(home.iterdir()):
             raise RuntimeError("smoke wrote to the isolated workspace or user settings")
         for name, target in installed.items():
@@ -110,6 +123,8 @@ def verify(cli, tui, version_file, sandbox_runner=None):
         if list(prefix.iterdir()) != [sentinel] or sentinel.read_bytes() != b"preserve this file\n":
             raise RuntimeError("uninstall changed an unrelated file")
     print("Verified isolated prefix install, PATH, CLI/TUI versions, no-model task, and uninstall")
+    if sys.platform == "linux":
+        print("Linux Quickstart: first task succeeded on isolated PATH without Cargo or a model")
 
 
 def main():

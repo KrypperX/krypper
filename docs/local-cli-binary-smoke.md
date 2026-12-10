@@ -105,3 +105,19 @@ new child if staging or reporting the path fails. Remove the printed directory w
 The packaging smoke uses this staging mode on its own disposable output
 before doing the separate native execution checks. This is not an installer,
 does not add anything to `PATH`, and does not publish a release.
+
+
+## Ubuntu first-use rehearsal
+
+The [Ubuntu local install rehearsal](../.github/workflows/ubuntu-local-install.yml)
+is a separate, path-scoped CI check with an optional manual run. It records
+the Ubuntu version, machine architecture, and libc, then builds all three
+binaries with the locked dependencies and Cargo's release profile from one
+checked revision. The existing bundle helper verifies and stages the tarball,
+runs the existing native terminal smoke, and rehearses install and uninstall
+in a disposable user prefix. It runs the first Quickstart task from that
+prefix's isolated `PATH` with no Cargo and no API key.
+
+This is Ubuntu runner evidence for the tested build, not a public release,
+automatic installer, cross-distribution compatibility claim, or evidence of a
+model-backed/TUI conversation. The workflow uploads no package.

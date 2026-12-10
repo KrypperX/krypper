@@ -1,0 +1,47 @@
+name: Ubuntu local install rehearsal
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ubuntu-local-install.yml
+      - scripts/smoke-linux-binary-bundle.sh
+      - scripts/smoke-installed-prefix.py
+      - scripts/verify-local-linux-bundle.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rehearse-local-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: stable
+      - name: Report the Ubuntu runtime baseline
+        run: |
+          grep -E '^(ID|VERSION_ID)=' /etc/os-release
+          uname -m
+          getconf GNU_LIBC_VERSION
+      - name: Build the three locked release-profile binaries
+        env:
+          REHEARSAL_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse --verify HEAD)" = "$REHEARSAL_SOURCE"
+          cargo build --release --locked --features tui \
+            --bin krypper --bin krypper-tui --bin krypper-sandbox-runner
+      - name: Rehearse verified staging, prefix use, and uninstall
+        env:
+          REHEARSAL_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: GITHUB_SHA="$REHEARSAL_SOURCE" bash scripts/smoke-linux-binary-bundle.sh target/release
