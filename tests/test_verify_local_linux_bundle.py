@@ -284,3 +284,27 @@ class LocalLinuxBundleTest(unittest.TestCase):
         staged = Path(os.fsdecode(result.stdout[:-1]))
         self.assertEqual(staged.parent, parent)
         self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])
+
+
+    def test_stage_cleanup_when_unbuffered_output_accepts_only_a_partial_path(self):
+        self.write_archive()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        script_with_limit = (
+            "import resource, runpy, sys; "
+            "resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096)); "
+            "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        report = self.root / "partial-report"
+        with report.open("wb") as output:
+            output.write(b"x" * 4095)
+            output.flush()
+            result = subprocess.run(
+                [sys.executable, "-u", "-c", script_with_limit, str(SCRIPT), str(self.archive),
+                 "--expected-sha256", digest, "--stage-under", str(self.root)],
+                cwd=self.root, stdin=subprocess.DEVNULL, stdout=output,
+                stderr=subprocess.PIPE, text=True, timeout=10, check=False,
+            )
+        self.assertEqual(report.stat().st_size, 4096)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete staging path report", result.stderr)
+        self.assertEqual(set(self.root.iterdir()), {self.archive, report})

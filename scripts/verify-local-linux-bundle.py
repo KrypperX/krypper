@@ -182,7 +182,9 @@ def main():
             else:
                 with stage_bundle(snapshot, args.stage_under) as staging:
                     # A shell consumes a pathname, not locale-dependent text.
-                    sys.stdout.buffer.write(os.fsencode(staging) + b"\n")
+                    record = os.fsencode(staging) + b"\n"
+                    if sys.stdout.buffer.write(record) != len(record):
+                        raise OSError("incomplete staging path report")
                     sys.stdout.buffer.flush()
     except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
         parser.exit(1, f"Bundle verification failed: {error}\n")
