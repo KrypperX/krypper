@@ -250,6 +250,8 @@ that the host can keep draining through a successful outcome after the view
 closes. A separate case uses a credential-free loopback Ollama protocol
 fixture: the CLI invokes a read and completes, and the viewer shows the fixed
 read label and explicit task outcome without showing the file path or contents.
+When the fixture instead returns an HTTP error after that read, the viewer
+retains the read activity and displays failure without the provider diagnostic.
 This does not test streamed provider text or connecting a model from the TUI. It also checks that the viewer shows a real saved pause without
 modifying the checkpoint:
 
