@@ -275,9 +275,10 @@ the CLI. This helper uses Python 3 and does not change installed binaries.
 
 With both binaries built as above, the native smoke uses a real local CLI
 and proves both that the view displays activity before the CLI finishes and
-that the host can keep draining through a successful outcome after the view
-closes. It also confirms no task starts if terminal setup is refused. A separate
-case uses a credential-free loopback Ollama protocol
+that the host can keep draining after the view closes. It returns the CLI's
+success or failure separately without exposing the provider's raw diagnostics.
+It also confirms no task starts if terminal setup is refused. A separate case
+uses a credential-free loopback Ollama protocol
 fixture: the CLI invokes a read and completes, and the viewer shows the fixed
 read label and explicit task outcome without showing the file path or contents.
 When the fixture instead returns an HTTP error after that read, the viewer
