@@ -141,16 +141,31 @@ def scan_bundle(stream, staging=None):
         raise ValueError("required bundle members are missing")
 
 
+def remove_original_stage(staging, identity):
+    try:
+        current = staging.lstat()
+    except FileNotFoundError:
+        return
+    if os.path.samestat(identity, current):
+        shutil.rmtree(staging)
+
+
 @contextmanager
 def stage_bundle(snapshot, parent):
     # The caller chooses an existing directory they control. Create only a
     # fresh, private child there, and never adopt archive permissions.
     staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent)).absolute()
-    with ExitStack() as cleanup:
-        cleanup.callback(shutil.rmtree, staging)
+    identity = staging.lstat()
+    with ExitStack() as handles, ExitStack() as cleanup:
+        cleanup.callback(remove_original_stage, staging, identity)
         # mkdir applies the inherited umask even to owner bits. Keep only
         # owner permissions, but ensure we can traverse and clean this tree.
         staging.chmod(0o700)
+        stage_fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        handles.callback(os.close, stage_fd)
+        if not os.path.samestat(identity, os.fstat(stage_fd)):
+            raise ValueError("private staging directory changed")
+        # Retain the descriptor through cleanup so this inode cannot be reused.
         for name in sorted(DIRECTORIES):
             directory = staging / name
             directory.mkdir(mode=0o700)

@@ -400,3 +400,19 @@ class LocalLinuxBundleTest(unittest.TestCase):
             cleanup.assert_not_called()
         self.assertTrue((prefix / "bin" / "krypper").is_file())
         self.assertEqual(set(self.root.iterdir()), {self.archive, prefix})
+
+
+    def test_cleanup_leaves_a_directory_with_a_different_identity_untouched(self):
+        spec = importlib.util.spec_from_file_location("bundle_verifier", SCRIPT)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        original = self.root / "completed install"
+        original.mkdir()
+        other = self.root / "unrelated directory"
+        other.mkdir()
+        (other / "sentinel").write_bytes(b"preserve")
+        with patch.object(verifier.shutil, "rmtree", wraps=verifier.shutil.rmtree) as cleanup:
+            verifier.remove_original_stage(other, original.stat())
+            verifier.remove_original_stage(self.root / "missing", original.stat())
+            cleanup.assert_not_called()
+        self.assertEqual((other / "sentinel").read_bytes(), b"preserve")
