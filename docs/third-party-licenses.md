@@ -32,6 +32,57 @@ The Linux coverage workflow reports line coverage for all Cargo targets on pull 
 - **Local changes:** Only the [Windows keyboard input patch](../vendor/patches/crossterm-0.29.0-windows-input.patch) modifies the retained upstream files. Completed Alt text uses the parser-side technique described in [the Crossterm compatibility patch](https://github.com/openai-oss-forks/crossterm/pull/21); see also [upstream issue #1185](https://github.com/crossterm-rs/crossterm/issues/1185). For AltGr text the local patch looks at one queued Win32 record after a fresh left Ctrl press. An adjacent, already-queued right Alt press is treated as a pair irrespective of polling cadence. Unknown or separately observed modifiers retain Ctrl and Alt. Win32 records contain no hardware timestamp or synthetic flag, so identical queued records cannot distinguish every deliberate chord from AltGr. If the ambiguous pair produces literal lowercase `c`, the original modifiers are preserved for the TUI cancellation chord. An AltGr layout producing that same literal character with identical records also takes the shortcut path; other AltGr text, including `ç` from the same virtual key, stays text. Ordinary UTF-16 key-up pairs do not emit another press. No Git fork is used as a dependency.
 - **Auditing and removal:** Audit runs for checkout attribute changes as well as dependency and vendor changes, checks the actual graph, verifies vendored bytes against the published package plus the patch, and checks the same locked registry version for advisories and yanks with unchanged rules. When a crates.io release passes the same native Windows and Unix regression tests, remove the path override, regenerate the lock for the published version, and remove the vendored source, patch, and temporary audit checks together.
 
+### Inventory dependencies for a local CLI/TUI release rehearsal
+
+Start from a clean, trusted checkout and use the actual feature set and target
+for the intended build. This Linux x86-64 example assumes the locked packages
+for that target are already cached and writes nothing into the repository.
+It compares the default CLI graph with the opt-in CLI/TUI graph without
+including development-only edges.
+
+```sh
+(
+  set -eu
+  report="$(mktemp -d)"
+  printf 'Release dependency inventory: %s\n' "$report"
+  target=x86_64-unknown-linux-gnu
+  {
+    printf 'Target: %s\n' "$target"
+    git rev-parse --verify HEAD
+    cargo --version
+    rustc --version
+    sha256sum Cargo.lock
+  } > "$report/build-inputs.txt"
+
+  inventory() {
+    name="$1"
+    shift
+    cargo tree --locked --offline -p krypper --target "$target" \
+      --no-default-features --edges normal,build --prefix none \
+      --format '{p} | {l}' "$@" > "$report/$name.tree"
+    sed 's/ (\*)$//' "$report/$name.tree" | LC_ALL=C sort -u > "$report/$name.txt"
+    test -s "$report/$name.txt"
+  }
+
+  inventory cli
+  inventory cli-tui --features tui
+  if grep -Eq '^(ratatui|crossterm) v' "$report/cli.txt"; then
+    printf '%s\n' 'Unexpected TUI dependency in the default CLI inventory.' >&2
+    exit 1
+  fi
+  grep -E '^ratatui v' "$report/cli-tui.txt"
+  grep -E '^crossterm v' "$report/cli-tui.txt"
+)
+```
+
+If the run fails, do not use its reports. Absolute paths for workspace
+packages are local to the checkout. The inventory records declared Cargo
+licenses, not the final linked contents, license texts, or notice coverage
+of any shipped artifact. It does not include checked-in assets such as the
+models.dev snapshot, and is not a complete software bill of materials (SBOM)
+or a substitute for the existing dependency audit. Review missing or ambiguous
+declarations and gather the actual package and asset notices before releasing.
+
 ## Distribution checklist
 
 - [x] Root Apache-2.0 license text present and package metadata declared.
