@@ -34,18 +34,28 @@ The Linux coverage workflow reports line coverage for all Cargo targets on pull 
 
 ### Inventory dependencies for a local CLI/TUI release rehearsal
 
-Start from a clean, trusted checkout and use the actual feature set and target
-for the intended build. This Linux x86-64 example assumes the locked packages
-for that target are already cached and writes nothing into the repository.
-It compares the default CLI graph with the opt-in CLI/TUI graph without
-including development-only edges.
+Start from a clean, trusted checkout. Set `KRYPPER_INVENTORY_TARGET` to the
+target you intend to build, or leave it unset for Linux x86-64. The examples
+below match the targets checked by [the dependency audit](../deny.toml):
+
+- Linux x86-64: `x86_64-unknown-linux-gnu`
+- macOS Intel: `x86_64-apple-darwin`
+- macOS Apple Silicon: `aarch64-apple-darwin`
+- Windows x86-64 MSVC: `x86_64-pc-windows-msvc`
+
+If needed, cache the locked packages first with
+`cargo fetch --locked --target <target>`, replacing `<target>` with the value
+above. The inventory writes nothing into the checkout. It compares the
+renderer-free CLI graph with the opt-in CLI/TUI graph, without development-only
+edges. Cargo can resolve these graphs from the same host; this is not a
+cross-compiled build or proof a binary works on the selected target.
 
 ```sh
 (
   set -eu
   report="$(mktemp -d)"
   printf 'Release dependency inventory: %s\n' "$report"
-  target=x86_64-unknown-linux-gnu
+  target="${KRYPPER_INVENTORY_TARGET:-x86_64-unknown-linux-gnu}"
   {
     printf 'Target: %s\n' "$target"
     git rev-parse --verify HEAD
@@ -67,7 +77,7 @@ including development-only edges.
   inventory cli
   inventory cli-tui --features tui
   if grep -Eq '^(ratatui|crossterm) v' "$report/cli.txt"; then
-    printf '%s\n' 'Unexpected TUI dependency in the default CLI inventory.' >&2
+    printf '%s\n' 'Unexpected TUI dependency in the renderer-free CLI inventory.' >&2
     exit 1
   fi
   grep -E '^ratatui v' "$report/cli-tui.txt"
