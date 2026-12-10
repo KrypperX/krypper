@@ -6,6 +6,8 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import platform
+import struct
 import subprocess
 import sys
 import tarfile
@@ -51,13 +53,15 @@ class LocalLinuxBundleTest(unittest.TestCase):
             if extra is not None:
                 archive.addfile(extra)
 
-    def invoke(self, digest=None, archive=None, stage_under=None, umask=-1):
+    def invoke(self, digest=None, archive=None, stage_under=None, umask=-1, install_prefix=None):
         if digest is None:
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         command = [sys.executable, str(SCRIPT), str(archive or self.archive),
                    "--expected-sha256", digest]
         if stage_under is not None:
             command.extend(["--stage-under", str(stage_under)])
+        if install_prefix is not None:
+            command.extend(["--install-prefix", str(install_prefix)])
         return subprocess.run(
             command,
             cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True,
@@ -308,3 +312,57 @@ class LocalLinuxBundleTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("incomplete staging path report", result.stderr)
         self.assertEqual(set(self.root.iterdir()), {self.archive, report})
+
+
+    def install_fixture(self, wrong_target=False):
+        native = {"x86_64": 62, "aarch64": 183}.get(platform.machine())
+        if not native or os.geteuid() == 0:
+            self.skipTest("requires an unprivileged native Linux package host")
+        files = FILES.copy()
+        for name in ("bin/krypper", "bin/krypper-tui", "bin/krypper-sandbox-runner"):
+            machine = (183 if native == 62 else 62) if wrong_target else native
+            files[name] = struct.pack(
+                "<16sHHIQQQIHHHHHH",
+                b"\x7fELF\x02\x01\x01", 3, machine, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0,
+            )
+        self.write_archive(files=files)
+        return files
+
+    def test_installs_once_into_new_prefix_and_does_not_leave_staging(self):
+        files = self.install_fixture()
+        prefix = self.root / "local prefix"
+        result = self.invoke(install_prefix=prefix)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(set(self.root.iterdir()), {self.archive, prefix})
+        self.assertEqual(prefix.stat().st_mode & 0o777, 0o700)
+        for name, data in files.items():
+            self.assertEqual((prefix / name).read_bytes(), data)
+        (prefix / "sentinel").write_bytes(b"preserve")
+        retry = self.invoke(install_prefix=prefix)
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertEqual((prefix / "sentinel").read_bytes(), b"preserve")
+        self.assertEqual(set(self.root.iterdir()), {self.archive, prefix})
+
+    def test_rejects_bad_digest_and_wrong_target_before_creating_prefix(self):
+        self.install_fixture(wrong_target=True)
+        prefix = self.root / "local prefix"
+        for digest, diagnostic in ((None, "native Linux executables"), ("0" * 64, "SHA-256 mismatch")):
+            with self.subTest(digest=digest):
+                result = self.invoke(digest=digest, install_prefix=prefix)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_never_replaces_an_existing_empty_directory_or_symlink(self):
+        self.install_fixture()
+        target = self.root / "existing"
+        target.mkdir()
+        prefix = self.root / "prefix"
+        prefix.symlink_to(target, target_is_directory=True)
+        for destination in (target, prefix):
+            result = self.invoke(install_prefix=destination)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(target.iterdir()), [])
+            self.assertTrue(prefix.is_symlink())
+            self.assertEqual(set(self.root.iterdir()), {self.archive, target, prefix})

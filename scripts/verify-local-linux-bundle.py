@@ -1,15 +1,18 @@
 """Check one local Linux dry-run bundle and optionally stage it privately."""
 
 import argparse
+import ctypes
 from contextlib import ExitStack, contextmanager, nullcontext
 import gzip
 import hashlib
 import hmac
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -139,12 +142,12 @@ def scan_bundle(stream, staging=None):
 
 
 @contextmanager
-def stage_bundle(snapshot, parent):
+def stage_bundle(snapshot, parent, *, retain=True):
     # The caller chooses an existing directory they control. Create only a
     # fresh, private child there, and never adopt archive permissions.
     staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent)).absolute()
     with ExitStack() as cleanup:
-        cleanup.callback(shutil.rmtree, staging)
+        cleanup.callback(remove_stage_if_present, staging)
         # mkdir applies the inherited umask even to owner bits. Keep only
         # owner permissions, but ensure we can traverse and clean this tree.
         staging.chmod(0o700)
@@ -156,16 +159,76 @@ def stage_bundle(snapshot, parent):
         with gzip.GzipFile(fileobj=snapshot) as stream:
             scan_bundle(stream, staging)
         yield staging
-        cleanup.pop_all()
+        if retain:
+            cleanup.pop_all()
+
+
+def remove_stage_if_present(staging):
+    try:
+        shutil.rmtree(staging)
+    except FileNotFoundError:
+        # A successful atomic installation has moved this private child.
+        if staging.exists():
+            raise
+
+
+def install_bundle(snapshot, prefix):
+    architecture = platform.machine()
+    if sys.platform != "linux" or architecture not in ("x86_64", "aarch64"):
+        raise ValueError("local installation requires Linux x86_64 or aarch64")
+    if os.geteuid() == 0:
+        raise ValueError("local installation must not run as root")
+    prefix = prefix.absolute()
+    if prefix.name in ("", ".", ".."):
+        raise ValueError("expected a new directory name for the install prefix")
+
+    # Refuse to emulate no-replace with a racy exists()+rename() sequence.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ValueError("atomic no-replace installation is unavailable on this host")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    rename_noreplace = 1  # Linux RENAME_NOREPLACE
+
+    parent = prefix.parent
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        owner = os.fstat(parent_fd)
+        if owner.st_uid != os.geteuid() or owner.st_mode & 0o022:
+            raise ValueError("install parent must be owned by you and not writable by others")
+
+        with stage_bundle(snapshot, parent, retain=False) as staging:
+            if not os.path.samestat(staging.stat(), os.stat(staging.name, dir_fd=parent_fd,
+                                                          follow_symlinks=False)):
+                raise ValueError("install parent changed while staging")
+            checker = Path(__file__).with_name("check-linux-bundle-target.py")
+            binaries = sorted(staging / name for name in FILES if name.startswith("bin/"))
+            result = subprocess.run(
+                [sys.executable, str(checker), architecture, *map(str, binaries)],
+                capture_output=True, timeout=10, check=False,
+            )
+            if result.returncode:
+                raise ValueError("bundle does not contain native Linux executables for this host")
+            if rename(parent_fd, os.fsencode(staging.name), parent_fd, os.fsencode(prefix.name),
+                      rename_noreplace):
+                errno = ctypes.get_errno()
+                raise OSError(errno, os.strerror(errno), str(prefix))
+    finally:
+        os.close(parent_fd)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--expected-sha256", required=True, help="digest obtained separately")
-    parser.add_argument(
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
         "--stage-under", type=Path, metavar="DIRECTORY",
         help="stage in a new private child of an existing directory you control",
+    )
+    output.add_argument(
+        "--install-prefix", type=Path, metavar="DIRECTORY",
+        help="install locally into a new directory under a parent directory you own",
     )
     args = parser.parse_args()
     if not HEX_DIGEST.fullmatch(args.expected_sha256):
@@ -177,7 +240,9 @@ def main():
             snapshot_archive(args.archive, snapshot, args.expected_sha256)
             with gzip.GzipFile(fileobj=snapshot) as stream:
                 scan_bundle(stream)
-            if args.stage_under is None:
+            if args.install_prefix is not None:
+                install_bundle(snapshot, args.install_prefix)
+            elif args.stage_under is None:
                 print("Local bundle SHA-256 and layout verified", flush=True)
             else:
                 with stage_bundle(snapshot, args.stage_under) as staging:
@@ -186,7 +251,7 @@ def main():
                     if sys.stdout.buffer.write(record) != len(record):
                         raise OSError("incomplete staging path report")
                     sys.stdout.buffer.flush()
-    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Bundle verification failed: {error}\n")
 
 

@@ -121,3 +121,26 @@ prefix's isolated `PATH` with no Cargo and no API key.
 This is Ubuntu runner evidence for the tested build, not a public release,
 automatic installer, cross-distribution compatibility claim, or evidence of a
 model-backed/TUI conversation. The workflow uploads no package.
+
+
+## Install a verified local bundle into a new directory
+
+From a trusted checkout on Linux, set `EXPECTED_SHA256` to the expected digest
+obtained independently of the archive. Choose a non-existing prefix under an
+existing directory you own that is not writable by others, for example:
+
+```sh
+python3 scripts/verify-local-linux-bundle.py ./krypper-local-linux-x86_64.tar.gz \
+  --expected-sha256 "$EXPECTED_SHA256" --install-prefix "$HOME/krypper-local"
+"$HOME/krypper-local/bin/krypper" --version
+```
+
+The install command is silent on success. It verifies and privately stages the
+archive, checks the native ELF architecture, and uses the Linux filesystem's
+atomic no-replace rename to create the new prefix. It refuses root, existing
+prefixes (including empty directories or symlinks), and hosts or filesystems
+that do not support that operation. Use an unprivileged account and keep the
+parent directory stable. It does not fetch an archive, change shell settings
+or PATH, perform upgrades, or run the installed binaries. No public package is
+published. The Ubuntu rehearsal exercises this installation into a disposable
+directory before trying the Quickstart task.
