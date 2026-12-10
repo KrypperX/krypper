@@ -17,6 +17,8 @@ import threading
 import tempfile
 import time
 
+from tui_loopback_fixture import OllamaFixture
+
 
 def wait_for(fd, marker, timeout=12):
     deadline = time.monotonic() + timeout
@@ -1083,6 +1085,65 @@ def smoke_live_events(binary, cli):
             os.close(fd)
             os.close(writer)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+
+        # The terminal is only an observer. The real CLI owns both local
+        # model-profile decisions, the read, and the invocation outcome.
+        replies = [
+            ("read_file", {"path": "SYNTHETIC_ONLY-local.txt"}),
+            ("complete_task", {"result": "fixture completed"}),
+        ]
+        with tempfile.TemporaryDirectory() as directory, OllamaFixture(replies) as model:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            sample = workspace / "SYNTHETIC_ONLY-local.txt"
+            sample.write_text("SYNTHETIC_ONLY-content", encoding="utf-8")
+            config = root / "krypper"
+            config.mkdir(mode=0o700)
+            profile = config / "provider-profiles.json"
+            with os.fdopen(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                json.dump({"version": 1, "profiles": [{
+                    "id": "tui-fixture", "label": "Local fixture", "enabled": True,
+                    "protocol": "ollama-chat", "endpoint": model.endpoint,
+                }]}, f)
+            fd, writer = os.pipe()
+            try:
+                os.set_blocking(fd, False)
+                capture = viewer(fd)
+                screen = StatusRow(32, rows=range(2, 9))
+                screen.feed(wait_for(master, b"read-only"))
+                producer = subprocess.Popen(
+                    [str(cli), "task", "--no-config", "--provider", "tui-fixture",
+                     "--model", "fixture-model", "--json", "--task-outcome-events",
+                     "--task-history-events", "--max-actions", "2", "--goal", "fixture read"],
+                    stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.DEVNULL,
+                    cwd=workspace,
+                    env={"HOME": directory, "XDG_CONFIG_HOME": directory, "PATH": os.defpath},
+                )
+            finally:
+                os.close(fd)
+                os.close(writer)
+            try:
+                model.step(1)
+                if producer.poll() is not None:
+                    raise RuntimeError("provider task finished without the completion reply")
+                model.step(2)
+                screen.wait_for(master, b"[File read]", row=3)
+                screen.wait_for(master, b"Outcome: succeeded")
+                if (
+                    producer.wait(timeout=5) != 0
+                    or list(workspace.iterdir()) != [sample]
+                    or sample.read_text(encoding="utf-8") != "SYNTHETIC_ONLY-content"
+                ):
+                    raise RuntimeError("local model fixture did not preserve the read-only boundary")
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if capture.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("local model viewer did not restore the terminal")
+                print("Unix PTY: real CLI loopback model read and outcome reached the live viewer")
+            finally:
+                reap(capture)
+                reap(producer)
 
         for detach_key, viewer_exit in ((None, 0), (b"\x1b", 0), (b"\x03", 130)):
             detach_early = detach_key is not None

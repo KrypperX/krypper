@@ -247,7 +247,10 @@ change the CLI's existing behavior when its output is disconnected.
 With both binaries built as above, the native smoke uses a real local CLI
 and proves both that the view displays activity before the CLI finishes and
 that the host can keep draining through a successful outcome after the view
-closes. It also checks that the viewer shows a real saved pause without
+closes. A separate case uses a credential-free loopback Ollama protocol
+fixture: the CLI invokes a read and completes, and the viewer shows the fixed
+read label and explicit task outcome without showing the file path or contents.
+This does not test streamed provider text or connecting a model from the TUI. It also checks that the viewer shows a real saved pause without
 modifying the checkpoint:
 
 ```sh
