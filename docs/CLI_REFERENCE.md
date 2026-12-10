@@ -962,6 +962,20 @@ flags ignore the saved model/provider pair but can still use saved credentials.
 `KRYPPER_CONFIG` overrides the model defaults read by `task`; `krypper setup`
 always writes to the ordinary per-user configuration directory.
 
+### Browse provider connections
+
+Run `krypper providers` to browse the bundled provider directory without
+configuring a provider, reading credentials, or using the network. Use
+`krypper providers --provider nvidia --json` to inspect a catalog entry;
+use `krypper providers --provider openai` to inspect an existing built-in.
+
+A listed provider is not necessarily connectable through built-in setup.
+The directory reports connection methods only from trusted built-in definitions,
+not the model catalog. The catalog count describes models, not account access
+or verified tool or streaming support. Account configuration and live
+verification are not checked. Existing setup, custom profiles and routing
+are unchanged.
+
 ### Trusted provider profiles
 
 To connect an endpoint that uses one of Krypper's existing protocols, create

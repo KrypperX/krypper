@@ -3,6 +3,8 @@
 //! Negotiation describes what a frontend can consume. It does not authenticate
 //! an actor, grant access to a task, or create an approval or execution route.
 
+pub mod provider_directory;
+
 use crate::streaming::{
     history_cursor_at_validated_positions, prepare_live_task_history_page, project_task_outcome,
     LiveTaskHistoryPage, StreamEvent, TaskHistoryCursor, TaskHistoryReadError,

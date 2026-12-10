@@ -34,6 +34,7 @@ pub(super) fn usage_error(
         Some("list") => "usage: krypper list [-h] [path]",
         Some("write") => "usage: krypper write [-h] [--stdin] path ...",
         Some("models") => "usage: krypper models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]",
+        Some("providers") => super::providers::USAGE,
         Some("setup") => "usage: krypper setup [--status [--json] | --reset | --routing-mode manual|automatic [--allow-cross-provider] [--fallback-budget-usd USD] | --permission-mode ask|risk-based|full-access | --offline-process --toolchain-root PATH --registry-root PATH]",
         Some("task") => {
             "usage: krypper task [-h] [--goal GOAL] --max-actions N [--workspace PATH] [--model NAME] [--provider NAME] [--permission-mode ask|risk-based|full-access] [--sandbox-profile offline] [--verified --verify-file PATH ...] [--no-config] [--checkpoint-out PATH] [--resume PATH] [--activity-jsonl] [--stream-events-jsonl | --json [--task-outcome-events] [--task-history-events [--task-history-after CURSOR [--cursor-errors json]]] [--stream-text-jsonl]] [--model-usage-jsonl] [--repository-context-json PATH]"
@@ -42,7 +43,7 @@ pub(super) fn usage_error(
         Some("context") => {
             "usage: krypper context [-h] --goal GOAL [--workspace PATH] [--repository-map]"
         }
-        _ => "usage: krypper [-h] [--version] {show,list,write,task,task-history,models,context,setup} ...",
+        _ => "usage: krypper [-h] [--version] {show,list,write,task,task-history,models,providers,context,setup} ...",
     };
     let program = command.map_or_else(|| "krypper".to_owned(), |name| format!("krypper {name}"));
     writeln!(error, "{usage}")?;
@@ -52,7 +53,7 @@ pub(super) fn usage_error(
 
 pub(super) fn write_root_help(output: &mut dyn Write) -> io::Result<()> {
     output.write_all(
-    b"usage: krypper [-h] [--version] {show,list,write,task,task-history,models,context,setup} ...\n\nLocal command-line entry point for Krypper.\n\npositional arguments:\n  {show,list,write,task,task-history,models,context,setup}\n    show        display a UTF-8 text file\n    list        list immediate directory entries\n    write       create a new UTF-8 text file\n    task        run a caller-directed bounded task\n    task-history  read saved task history from a checkpoint\n    models      browse offline model catalog\n    context     show bounded offline repository context for a goal\n    setup       configure a provider, model, and permission mode for this user\n\noptions:\n  -h, --help    show this help message and exit\n  --version     show the build package version and exit\n\nIf you installed the separate, optional krypper-tui binary, run\n  krypper-tui --help\nfor the terminal modes available on your platform.\n",
+    b"usage: krypper [-h] [--version] {show,list,write,task,task-history,models,providers,context,setup} ...\n\nLocal command-line entry point for Krypper.\n\npositional arguments:\n  {show,list,write,task,task-history,models,providers,context,setup}\n    show        display a UTF-8 text file\n    list        list immediate directory entries\n    write       create a new UTF-8 text file\n    task        run a caller-directed bounded task\n    task-history  read saved task history from a checkpoint\n    models      browse offline model catalog\n    providers   browse provider connections without signing in\n    context     show bounded offline repository context for a goal\n    setup       configure a provider, model, and permission mode for this user\n\noptions:\n  -h, --help    show this help message and exit\n  --version     show the build package version and exit\n\nIf you installed the separate, optional krypper-tui binary, run\n  krypper-tui --help\nfor the terminal modes available on your platform.\n",
     )
 }
 
