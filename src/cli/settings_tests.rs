@@ -1110,3 +1110,67 @@ fn reports_a_directory_sync_failure_after_the_file_was_saved() {
     assert!(error.to_string().contains("sync"));
     assert_eq!(fs::read(path).unwrap(), b"saved contents");
 }
+
+#[test]
+fn nvidia_interrupted_save_never_replays_against_shared_credentials() {
+    for shared_exists in [false, true] {
+        let directory = TempDir::new();
+        let root = directory.path().join("krypper");
+        let paths = UserSettingsPaths {
+            model: root.join("config.toml"),
+            credentials: root.join(CREDENTIALS_FILE),
+            permission_mode: root.join(PERMISSION_MODE_FILE),
+            provider_profiles: root.join(PROVIDER_PROFILES_FILE),
+            model_evidence: root.join(MODEL_EVIDENCE_FILE),
+            model_evidence_key: root.join(MODEL_EVIDENCE_KEY_FILE),
+            offline_process: root.join(OFFLINE_PROCESS_FILE),
+        };
+        let key_store = TestKeyStore::default();
+        let writer = PrivateCredentialFileWriter;
+        if shared_exists {
+            save_credentials_using(
+                &paths.credentials,
+                &mut credentials_with_secret("synthetic-existing"),
+                &key_store,
+                &writer,
+                false,
+            )
+            .unwrap();
+        }
+        let shared_before = fs::read(&paths.credentials).ok();
+        let nvidia = paths.nvidia_nim_credentials();
+        let mut credential = CredentialStore::empty();
+        credential.insert(
+            NVIDIA_NIM_API_KEY,
+            "synthetic-interrupted-nvidia".to_owned(),
+        );
+        let result = save_credentials_using(
+            &nvidia,
+            &mut credential,
+            &key_store,
+            &CommitThenReportSyncFailure,
+            false,
+        );
+        assert!(matches!(
+            result,
+            Err(CredentialStoreError::TransactionInterrupted(_))
+        ));
+        assert!(credential_journal_path(&nvidia).exists());
+
+        let shared =
+            load_credentials_using(&paths.credentials, &key_store, open_private_file, &writer)
+                .expect("shared reader must not see NVIDIA journal");
+        assert_eq!(shared.is_some(), shared_exists);
+        assert_eq!(fs::read(&paths.credentials).ok(), shared_before);
+        assert!(
+            credential_journal_path(&nvidia).exists(),
+            "only the NVIDIA reader can recover its journal"
+        );
+        let recovered = load_credentials_using(&nvidia, &key_store, open_private_file, &writer)
+            .unwrap()
+            .unwrap();
+        assert!(recovered.get(NVIDIA_NIM_API_KEY) == Some("synthetic-interrupted-nvidia"));
+        assert!(!credential_journal_path(&nvidia).exists());
+        assert_eq!(key_store.key_count(), 1 + usize::from(shared_exists));
+    }
+}

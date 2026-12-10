@@ -459,7 +459,8 @@ pub(super) const NVIDIA_NIM_API_KEY: &str = "NVIDIA_API_KEY";
 impl UserSettingsPaths {
     pub(super) fn nvidia_nim_credentials(&self) -> PathBuf {
         self.credentials
-            .with_file_name("nvidia-nim-credentials.json")
+            .with_file_name("nvidia-nim")
+            .join(CREDENTIALS_FILE)
     }
 }
 

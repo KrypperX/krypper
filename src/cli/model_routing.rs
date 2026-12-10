@@ -244,9 +244,7 @@ fn provider_readiness_for_default(
         .iter()
         .any(|field| field.name == NVIDIA_NIM_API_KEY)
     {
-        isolated = load_credentials(&paths.nvidia_nim_credentials())
-            .map_err(ModelRoutingError::Credentials)?
-            .unwrap_or_else(CredentialStore::empty);
+        isolated = nvidia_nim_credentials_for_routing(paths);
         &isolated
     } else {
         &credentials
@@ -281,6 +279,16 @@ fn provider_readiness_for_default(
         freshness,
         evidence.map(|record| record.health),
     )))
+}
+
+// Routing/status discovery treats an unreadable optional store as having no
+// saved key, without poisoning other providers. An explicit NVIDIA request
+// still reports the read error if it has no environment override.
+fn nvidia_nim_credentials_for_routing(paths: &UserSettingsPaths) -> CredentialStore {
+    load_credentials(&paths.nvidia_nim_credentials())
+        .ok()
+        .flatten()
+        .unwrap_or_else(CredentialStore::empty)
 }
 
 fn build_candidates(
@@ -320,11 +328,7 @@ fn build_candidates(
             .any(|field| field.name == NVIDIA_NIM_API_KEY)
         {
             if isolated.is_none() {
-                isolated = Some(
-                    load_credentials(&paths.nvidia_nim_credentials())
-                        .map_err(ModelRoutingError::Credentials)?
-                        .unwrap_or_else(CredentialStore::empty),
-                );
+                isolated = Some(nvidia_nim_credentials_for_routing(paths));
             }
             isolated.as_ref().expect("isolated credential store loaded")
         } else {
@@ -557,6 +561,33 @@ mod tests {
             compatible_only: false,
             create_revision_key: false,
         }
+    }
+
+    #[test]
+    fn nvidia_unreadable_store_does_not_block_unrelated_routing_candidates() {
+        let directory = TempDir::new();
+        let paths = paths(&directory);
+        let catalog = load_catalog(None).unwrap();
+        assert!(catalog
+            .view
+            .models
+            .iter()
+            .any(|m| m.model.provider == "nvidia"));
+        let model = openai_entry(&catalog).model.id.clone();
+        let credentials = test_credentials();
+        let records = [probe_record(
+            &paths,
+            &model,
+            EvidenceHealth::Healthy,
+            &credentials,
+        )];
+        std::fs::create_dir_all(paths.nvidia_nim_credentials()).unwrap();
+        let mut options = candidate_options(&paths, &credentials, &records);
+        options.allow_cross_provider_data_transfer = true;
+        let candidates = build_candidates(&catalog, options).unwrap();
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.provider == "openai" && candidate.model.id == model));
     }
 
     #[test]

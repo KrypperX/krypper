@@ -217,6 +217,7 @@ fn configure(
         &model,
         selected_credential_count,
         retained_credential_count,
+        nvidia_nim,
     )?;
     if !prompt_yes_no(
         input,
@@ -314,6 +315,7 @@ fn write_review(
     model: &str,
     selected_credential_count: usize,
     retained_credential_count: usize,
+    nvidia_nim: bool,
 ) -> io::Result<()> {
     writeln!(output, "\nReview your setup:")?;
     writeln!(output, "  Provider: {}", provider.setup_label)?;
@@ -333,11 +335,20 @@ fn write_review(
         )?;
     }
     if selected_credential_count + retained_credential_count > 0 {
-        writeln!(
-            output,
-            "  Encrypted credential file: {}",
-            paths.credentials.display()
-        )?;
+        if nvidia_nim && selected_credential_count > 0 {
+            writeln!(
+                output,
+                "  Encrypted NVIDIA NIM credential file: {}",
+                paths.nvidia_nim_credentials().display()
+            )?;
+        }
+        if retained_credential_count > 0 || !nvidia_nim {
+            writeln!(
+                output,
+                "  Encrypted credential file: {}",
+                paths.credentials.display()
+            )?;
+        }
         writeln!(
             output,
             "  A key stored in the system credential vault protects the credential values."

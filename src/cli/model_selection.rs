@@ -536,6 +536,7 @@ mod credential_precedence_tests {
         let directory = TempDir::new();
         let _config_home = RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", directory.path());
         let _without_nvidia = RestoreEnvironmentVariable::remove(NVIDIA_NIM_API_KEY);
+        let _without_custom = RestoreEnvironmentVariable::remove("KRYPPER_PROVIDER_NVIDIA_API_KEY");
         let paths = user_settings_paths().unwrap();
         let mut other = CredentialStore::empty();
         other.insert(
