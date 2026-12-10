@@ -365,28 +365,34 @@ def smoke_event_capture(binary):
                 source.seek(1)
                 fd = source.fileno()
                 reject(fd, b"event record")
-                proc = subprocess.Popen(
-                    args(fd, recover=True), stdin=slave, stdout=slave, stderr=slave,
-                    pass_fds=(fd,), start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
-                )
-                output = wait_for(master, b"RECOVERED-REPLY")
-                screen = StatusRow(80, rows=(2, 3, 4))
-                screen.feed(output)
-                if (
-                    screen.rows[3].strip() != b"Incomplete capture: no outcome recorded"
-                    or screen.rows[4].strip() != b"RECOVERED-REPLY"
+                for width, status_row, expected_status, visible_reply in (
+                    (80, 3, b"Incomplete capture: no outcome recorded", b"RECOVERED-REPLY"),
+                    (9, 2, b"!", b"RECOVERED"),
                 ):
-                    raise RuntimeError("recovery did not mark the visible reply as incomplete")
-                os.write(master, b"\x1b")
-                output += wait_for(master, b"\x1b[?1049l")
-                if (
-                    proc.wait(timeout=5) != 0
-                    or termios.tcgetattr(slave) != original
-                    or source.tell() != 1
-                    or capture.read_bytes() != damaged
-                ):
-                    raise RuntimeError("recovery changed its input or did not restore the terminal")
-                assert_viewer_never_toggled_paste(master, slave, output, "recovered recorded")
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
+                    proc = subprocess.Popen(
+                        args(fd, recover=True), stdin=slave, stdout=slave, stderr=slave,
+                        pass_fds=(fd,), start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+                    )
+                    output = wait_for(master, visible_reply)
+                    screen = StatusRow(width, rows=(status_row, status_row + 1))
+                    screen.feed(output)
+                    if (
+                        screen.rows[status_row].strip() != expected_status
+                        or screen.rows[status_row + 1].strip() != visible_reply
+                    ):
+                        raise RuntimeError("recovery did not mark the visible reply as incomplete")
+                    os.write(master, b"\x1b")
+                    output += wait_for(master, b"\x1b[?1049l")
+                    if (
+                        proc.wait(timeout=5) != 0
+                        or termios.tcgetattr(slave) != original
+                        or source.tell() != 1
+                        or capture.read_bytes() != damaged
+                    ):
+                        raise RuntimeError("recovery changed its input or did not restore the terminal")
+                    assert_viewer_never_toggled_paste(master, slave, output, "recovered recorded")
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
             print("Unix PTY: recovery shows the validated reply and marks the recording incomplete")
 
             events = [

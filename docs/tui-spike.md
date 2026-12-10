@@ -149,10 +149,11 @@ after the descriptor, for example
 `krypper-tui --take-terminal --view-events-fd 3 --recover-incomplete-tail 3<capture.jsonl`.
 This read-only option validates every complete line using the usual size,
 sequence and task-identity checks, and discards only the final unterminated
-bytes. It marks the view as an incomplete capture and does not infer a task
-outcome. It rejects a capture with no complete records, an invalid complete
-record, or trailing bytes after a recorded outcome. It does not modify the
-capture, recover missing data, or resume the task.
+bytes. It marks the view as an incomplete capture (an `!` on very narrow
+terminals) and does not infer a task outcome. It rejects a capture with no
+complete records, an invalid complete record, or trailing bytes after a
+recorded outcome. It does not modify the capture, recover missing data, or
+resume the task.
 
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded

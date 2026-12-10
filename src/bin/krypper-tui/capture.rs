@@ -25,11 +25,23 @@ const MAX_TEXT_BYTES: usize = 4096;
 pub(super) struct EventStatus {
     full: &'static str,
     compact: &'static str,
+    narrow_marker: &'static str,
 }
 
 impl EventStatus {
     pub(super) const fn new(full: &'static str, compact: &'static str) -> Self {
-        Self { full, compact }
+        Self {
+            full,
+            compact,
+            narrow_marker: "",
+        }
+    }
+
+    const fn incomplete_capture() -> Self {
+        Self {
+            narrow_marker: "!",
+            ..Self::new("Incomplete capture: no outcome recorded", "Incomplete")
+        }
     }
 
     pub(super) fn label(self, width: u16) -> &'static str {
@@ -38,6 +50,8 @@ impl EventStatus {
             self.full
         } else if self.compact.len() <= width {
             self.compact
+        } else if self.narrow_marker.len() <= width {
+            self.narrow_marker
         } else {
             ""
         }
@@ -381,7 +395,7 @@ impl EventCapture {
 
     pub(super) fn recorded_status(&self) -> EventStatus {
         if self.recovered_incomplete_tail {
-            return EventStatus::new("Incomplete capture: no outcome recorded", "Incomplete");
+            return EventStatus::incomplete_capture();
         }
         match self.outcome {
             Some(TaskInvocationOutcome::Paused) => {
@@ -1047,7 +1061,13 @@ mod tests {
             recovered.recorded_status().label(80),
             "Incomplete capture: no outcome recorded"
         );
-        assert_eq!(recovered.recorded_status().label(12), "Incomplete");
+        let status = recovered.recorded_status();
+        assert_eq!(status.label(12), "Incomplete");
+        assert_eq!(status.label(10), "Incomplete");
+        for width in 1..10 {
+            assert_eq!(status.label(width), "!", "width {width}");
+        }
+        assert_eq!(status.label(0), "");
         assert!(
             !EventCapture::decode_recovering_tail(&bytes[..prefix_len])
                 .unwrap()
