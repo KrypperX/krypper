@@ -92,5 +92,16 @@ limit. The per-executable limit is 192 MiB and the aggregate file content
 limit is 384 MiB so the same bounded check admits ordinary unstripped Linux
 CI debug bundles without changing their binaries. It does not extract or execute the bundle,
 install anything, authenticate the publisher, or establish runtime
-compatibility. The packaging smoke runs this check on its own disposable
-output before extracting it.
+compatibility. By default, nothing is extracted.
+
+For an explicit dry run, the same command accepts `--stage-under DIRECTORY`,
+where `DIRECTORY` already exists and is under your control. After the entire
+archive passes verification, it writes the allowlisted files from the same
+private snapshot into a fresh owner-only child directory. Only `bin/` files
+receive execute permission; no file is run. The command prints the new
+directory on success. It never replaces an existing file and cleans up
+partial staging if writing fails. Remove the printed directory when finished.
+
+The packaging smoke uses this staging mode on its own disposable output
+before doing the separate native execution checks. This is not an installer,
+does not add anything to `PATH`, and does not publish a release.

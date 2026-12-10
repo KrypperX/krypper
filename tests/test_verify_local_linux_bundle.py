@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+import importlib.util
 import io
 from pathlib import Path
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/verify-local-linux-bundle.py"
@@ -48,12 +50,15 @@ class LocalLinuxBundleTest(unittest.TestCase):
             if extra is not None:
                 archive.addfile(extra)
 
-    def invoke(self, digest=None, archive=None):
+    def invoke(self, digest=None, archive=None, stage_under=None):
         if digest is None:
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        command = [sys.executable, str(SCRIPT), str(archive or self.archive),
+                   "--expected-sha256", digest]
+        if stage_under is not None:
+            command.extend(["--stage-under", str(stage_under)])
         return subprocess.run(
-            [sys.executable, str(SCRIPT), str(archive or self.archive),
-             "--expected-sha256", digest],
+            command,
             cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True,
             text=True, check=False, timeout=10,
         )
@@ -174,3 +179,48 @@ class LocalLinuxBundleTest(unittest.TestCase):
             with self.subTest(tail_size=len(tail)):
                 self.assert_invalid_tar(empty_ended + tail,
                                         "unexpected data after the tar end blocks")
+
+
+    def test_stages_only_in_a_new_private_child_and_keeps_parent_files(self):
+        self.write_archive()
+        unrelated = self.root / "bin"
+        unrelated.write_bytes(b"leave alone")
+        first = self.invoke(stage_under=self.root)
+        second = self.invoke(stage_under=self.root)
+        for result in (first, second):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            staged = Path(result.stdout.rstrip("\n"))
+            self.assertEqual(staged.parent, self.root)
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o700)
+            self.assertEqual({str(p.relative_to(staged)) for p in staged.rglob("*")},
+                             set(DIRECTORIES) | set(FILES))
+            for name, data in FILES.items():
+                output = staged / name
+                self.assertEqual(output.read_bytes(), data)
+                self.assertEqual(output.stat().st_mode & 0o777,
+                                 0o700 if name.startswith("bin/") else 0o600)
+        self.assertNotEqual(first.stdout, second.stdout)
+        self.assertEqual(unrelated.read_bytes(), b"leave alone")
+
+    def test_rejects_bad_bundle_before_creating_a_staging_directory(self):
+        self.write_archive(missing="VERSION")
+        for digest in (None, "0" * 64):
+            with self.subTest(digest=digest):
+                result = self.invoke(digest, stage_under=self.root)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_stage_cleanup_on_write_failure(self):
+        spec = importlib.util.spec_from_file_location("bundle_verifier", SCRIPT)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+
+        def fail_after_writing(stream, staging):
+            (staging / "bin" / "krypper").write_bytes(b"partial")
+            raise OSError("simulated temporary storage error")
+
+        with patch.object(verifier, "scan_bundle", side_effect=fail_after_writing):
+            with self.assertRaisesRegex(OSError, "temporary storage error"):
+                verifier.stage_bundle(io.BytesIO(b""), self.root)
+        self.assertEqual(list(self.root.iterdir()), [])

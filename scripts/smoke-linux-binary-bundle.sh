@@ -47,7 +47,7 @@ cd -- "$checkout"
 
 bundle="$work/bundle"
 name="krypper-local-linux-$architecture.tar.gz"
-mkdir -p "$bundle/bin" "$work/extracted" "$work/home" "$work/workspace" "$work/runtime-path"
+mkdir -p "$bundle/bin" "$work/home" "$work/workspace" "$work/runtime-path"
 cp "$bin/krypper" "$bin/krypper-tui" \
   "$bin/krypper-sandbox-runner" "$bundle/bin/"
 mkdir -p "$bundle/notices/models-dev" "$bundle/notices/crossterm"
@@ -70,26 +70,26 @@ mv -- "$work/$name.partial" "$work/$name"
 python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
 (cd "$work" && sha256sum --check SHA256SUMS)
 read -r expected_archive_hash _ < "$work/SHA256SUMS"
-"$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" "$work/$name" \
-  --expected-sha256 "$expected_archive_hash"
-
-env -u TAR_OPTIONS -u GZIP tar -xzf "$work/$name" -C "$work/extracted"
-for member in LICENSE notices/models-dev/LICENSE notices/models-dev/metadata.json notices/crossterm/LICENSE; do
-  cmp "$bundle/$member" "$work/extracted/$member"
+extracted="$("$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" \
+  "$work/$name" --expected-sha256 "$expected_archive_hash" --stage-under "$work")"
+printf '%s\n' 'Local bundle SHA-256, layout and private staging verified'
+for member in bin/krypper bin/krypper-tui bin/krypper-sandbox-runner LICENSE \
+  notices/models-dev/LICENSE notices/models-dev/metadata.json notices/crossterm/LICENSE; do
+  cmp "$bundle/$member" "$extracted/$member"
 done
-cmp "$bundle/SOURCE_COMMIT" "$work/extracted/SOURCE_COMMIT"
-test -x "$work/extracted/bin/krypper-sandbox-runner"
-check_bundle_target "$work/extracted/bin"
+cmp "$bundle/SOURCE_COMMIT" "$extracted/SOURCE_COMMIT"
+test -x "$extracted/bin/krypper-sandbox-runner"
+check_bundle_target "$extracted/bin"
 cd "$work/workspace"
 env -i PATH="$work/runtime-path" /bin/sh -c '! command -v cargo >/dev/null 2>&1'
 run_krypper() {
-  env -i HOME="$work/home" PATH="$work/runtime-path" "$work/extracted/bin/krypper" "$@"
+  env -i HOME="$work/home" PATH="$work/runtime-path" "$extracted/bin/krypper" "$@"
 }
 run_krypper --version > "$work/extracted-version"
-cmp "$work/extracted/VERSION" "$work/extracted-version"
+cmp "$extracted/VERSION" "$work/extracted-version"
 env -i HOME="$work/home" PATH="$work/runtime-path" \
-  "$work/extracted/bin/krypper-tui" --version </dev/null > "$work/extracted-tui-version"
-cli_version_line="$(cat "$work/extracted/VERSION")"
+  "$extracted/bin/krypper-tui" --version </dev/null > "$work/extracted-tui-version"
+cli_version_line="$(cat "$extracted/VERSION")"
 case "$cli_version_line" in
   'krypper '?*) ;;
   *) printf 'Unexpected CLI version output: %s\n' "$cli_version_line" >&2; exit 1 ;;
@@ -98,9 +98,9 @@ printf 'krypper-tui %s\n' "${cli_version_line#krypper }" > "$work/expected-tui-v
 cmp "$work/expected-tui-version" "$work/extracted-tui-version"
 mkdir "$work/help-home"
 env -i HOME="$work/help-home" PATH="$work/runtime-path" \
-  "$work/extracted/bin/krypper" --help </dev/null > "$work/cli-help" 2> "$work/cli-help.stderr"
+  "$extracted/bin/krypper" --help </dev/null > "$work/cli-help" 2> "$work/cli-help.stderr"
 env -i HOME="$work/help-home" PATH="$work/runtime-path" \
-  "$work/extracted/bin/krypper-tui" --help </dev/null > "$work/tui-help" 2> "$work/tui-help.stderr"
+  "$extracted/bin/krypper-tui" --help </dev/null > "$work/tui-help" 2> "$work/tui-help.stderr"
 grep -Fxq '  krypper-tui --help' "$work/cli-help"
 grep -Fxq '  krypper-tui --take-terminal' "$work/tui-help"
 test ! -s "$work/cli-help.stderr"
@@ -124,8 +124,8 @@ test "$(cat smoke.txt)" = 'installed bundle'
 mkdir -p "$work/terminal-home"
 env -i HOME="$work/terminal-home" PATH="$work/runtime-path" \
   "$python3_path" "$checkout/scripts/smoke-tui-pty.py" \
-  "$work/extracted/bin/krypper-tui" --cli-binary "$work/extracted/bin/krypper"
+  "$extracted/bin/krypper-tui" --cli-binary "$extracted/bin/krypper"
 "$python3_path" "$checkout/scripts/smoke-installed-prefix.py" \
-  "$work/extracted/bin/krypper" "$work/extracted/bin/krypper-tui" \
-  "$work/extracted/VERSION" --sandbox-runner "$work/extracted/bin/krypper-sandbox-runner"
+  "$extracted/bin/krypper" "$extracted/bin/krypper-tui" \
+  "$extracted/VERSION" --sandbox-runner "$extracted/bin/krypper-sandbox-runner"
 printf 'Linux tar checksum, notices, source checkout and extracted CLI/TUI verified: %s\n' "$revision"
