@@ -1230,3 +1230,97 @@ fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
         "do not silently remove or ignore the unsupported store"
     );
 }
+
+#[test]
+fn nvidia_reset_waits_for_the_first_credential_writer() {
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    struct PauseBeforeJournal {
+        entered: Sender<()>,
+        resume: Receiver<()>,
+    }
+
+    impl CredentialFileWriter for PauseBeforeJournal {
+        fn write_journal(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            PrivateCredentialFileWriter.write_journal(path, bytes)
+        }
+
+        fn write_document(&self, path: &Path, bytes: &[u8]) -> Result<(), PrivateFileWriteError> {
+            PrivateCredentialFileWriter.write_document(path, bytes)
+        }
+    }
+
+    let directory = TempDir::new();
+    let root = directory.path().join("krypper");
+    let paths = UserSettingsPaths {
+        model: root.join("config.toml"),
+        credentials: root.join(CREDENTIALS_FILE),
+        permission_mode: root.join(PERMISSION_MODE_FILE),
+        provider_profiles: root.join(PROVIDER_PROFILES_FILE),
+        model_evidence: root.join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: root.join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: root.join(OFFLINE_PROCESS_FILE),
+    };
+    save_credentials(
+        &paths.credentials,
+        &mut credentials_with_secret("synthetic-existing"),
+    )
+    .unwrap();
+    fs::write(&paths.model, b"synthetic-settings").unwrap();
+    let nvidia = paths.nvidia_nim_credentials();
+    let (entered, writing) = mpsc::channel();
+    let (resume, waiting) = mpsc::channel();
+    let (finished, exiting) = mpsc::channel();
+
+    thread::scope(|scope| {
+        let dest = &nvidia;
+        let writer = scope.spawn(move || {
+            let mut values = CredentialStore::empty();
+            values.insert(NVIDIA_NIM_API_KEY, "synthetic-concurrent-nvidia".to_owned());
+            save_credentials_using(
+                dest,
+                &mut values,
+                &*credential_vault::default_master_key_store(),
+                &PauseBeforeJournal {
+                    entered,
+                    resume: waiting,
+                },
+                false,
+            )
+        });
+        writing.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!nvidia.exists());
+        assert!(!credential_journal_path(&nvidia).exists());
+
+        let paths = &paths;
+        let reset = scope.spawn(move || finished.send(remove_settings(paths)).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while paths.model.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let shared_reset_complete = !paths.model.exists();
+        let early = exiting.recv_timeout(Duration::from_millis(500));
+
+        resume.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+        reset.join().unwrap();
+        assert!(
+            shared_reset_complete,
+            "shared reset should finish before waiting on NVIDIA"
+        );
+        assert!(
+            matches!(early, Err(RecvTimeoutError::Timeout)),
+            "reset finished before the first NVIDIA writer could commit"
+        );
+        exiting
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(!nvidia.exists(), "reset left a usable NVIDIA credential");
+        assert!(!credential_journal_path(&nvidia).exists());
+    });
+}

@@ -903,13 +903,8 @@ pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsR
 
     // An isolated NVIDIA store fault must not block resetting the existing
     // shared defaults, permissions or other providers' settings.
-    let nvidia_credentials = paths.nvidia_nim_credentials();
-    if credential_file_or_journal_exists(&nvidia_credentials)
-        .map_err(SettingsResetError::Credentials)?
-    {
-        remove_credentials(&nvidia_credentials).map_err(SettingsResetError::Credentials)?;
-    }
-    Ok(())
+    // Absence must be decided under the same lock as the first save.
+    remove_credentials(&paths.nvidia_nim_credentials()).map_err(SettingsResetError::Credentials)
 }
 
 fn credential_file_or_journal_exists(path: &Path) -> Result<bool, CredentialStoreError> {
