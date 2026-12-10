@@ -64,6 +64,12 @@ but its live CLI producer uses Python's platform-default PATH (`os.defpath`).
 That producer check is not evidence of empty-PATH operation; the standalone
 CLI task above is the check for that. The test does not use provider credentials,
 run the sandbox helper, or establish coverage on other terminals or platforms.
+On x86_64 and aarch64 build hosts, the helper reads the ELF headers of all
+three binaries before packaging and again after extraction. A wrong
+architecture is rejected without first executing the supplied binaries.
+This check does not prove origin, libc compatibility, or support for another
+distribution; the executable smoke tests still run separately.
+
 A checksum is not a signature. Before distributing a real release, verify the complete
 third-party notice set (including Rust dependencies), runtime
 prerequisites, and target coverage.
