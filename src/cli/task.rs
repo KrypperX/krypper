@@ -262,6 +262,21 @@ where
     ) {
         return usage_error(error, Some("task"), message);
     }
+    let usage_route = resolved
+        .arguments
+        .final_usage_route()
+        .map(|(provider, model)| (provider, model.to_owned()));
+    if usage_route.is_some()
+        && model_source
+            .as_ref()
+            .is_none_or(|source| !source.supports_token_usage())
+    {
+        return usage_error(
+            error,
+            Some("task"),
+            "--task-model-usage-events requires a provider that reports compatible token usage",
+        );
+    }
     let ResolvedTaskOptions {
         arguments:
             TaskArguments {
@@ -531,6 +546,9 @@ where
             task_history_events,
             history_start,
             model_usage_jsonl,
+            usage_route: usage_route
+                .as_ref()
+                .map(|(provider, model)| (*provider, model.as_str())),
         },
         TaskTurnSources {
             turn_id,

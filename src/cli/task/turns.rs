@@ -128,6 +128,7 @@ pub(super) struct TaskTurnOptions<'a> {
     pub(super) task_history_events: bool,
     pub(super) history_start: Option<TaskHistoryCursor>,
     pub(super) model_usage_jsonl: bool,
+    pub(super) usage_route: Option<(&'static str, &'a str)>,
 }
 
 pub(super) struct TaskTurnSources<'a> {
@@ -169,6 +170,7 @@ pub(super) fn run_task_turns(
         task_history_events,
         history_start,
         model_usage_jsonl,
+        usage_route,
     } = options;
     let TaskTurnSources {
         mut turn_id,
@@ -376,9 +378,42 @@ pub(super) fn run_task_turns(
                                     last_reported_selection = Some(selection);
                                 }
                             }
+                            let final_usage_route = usage_route.filter(|_| {
+                                matches!(decision_source, TaskDecisionSource::Single { .. })
+                            });
+                            let usage = if model_usage_jsonl || final_usage_route.is_some() {
+                                decision_source.take_token_usage()
+                            } else {
+                                None
+                            };
+                            if let (Some((provider, model)), Some(usage)) =
+                                (final_usage_route, usage)
+                            {
+                                let event = StreamEvent::TaskModelUsageFinal {
+                                    task_id: task_id.to_string(),
+                                    turn_id: turn_id.to_string(),
+                                    decision: decisions as u64,
+                                    attempt: 1,
+                                    provider: provider.to_owned(),
+                                    model: model.to_owned(),
+                                    prompt_tokens: usage.prompt_tokens,
+                                    completion_tokens: usage.completion_tokens,
+                                    total_tokens: usage.total_tokens,
+                                    cached_prompt_tokens: usage.cached_prompt_tokens,
+                                    reasoning_completion_tokens: usage.reasoning_completion_tokens,
+                                };
+                                if let Err(cause) =
+                                    write_stream_event(writers, &mut stream_event_sequence, event)
+                                {
+                                    record_output_error(&mut output_error, cause);
+                                    return selection_without_id(WorkspaceAction::Unsupported {
+                                        action: "unable to display task model usage event"
+                                            .to_owned(),
+                                    });
+                                }
+                            }
                             if model_usage_jsonl {
                                 let elapsed_ms = model_started.elapsed().as_millis() as u64;
-                                let usage = decision_source.take_token_usage();
                                 let event = model_usage_diagnostic(decisions, elapsed_ms, usage);
                                 if let Err(cause) =
                                     writeln!(writers.diagnostic(), "KRYPPER_MODEL_USAGE {event}")
@@ -1059,6 +1094,13 @@ mod text_stream_tests {
         (run, session, task_id, calls, workspace)
     }
 
+    struct TestTaskOutput<'a> {
+        stdout: &'a mut dyn Write,
+        stderr: &'a mut dyn Write,
+        usage_route: Option<(&'static str, &'a str)>,
+        model_usage_jsonl: bool,
+    }
+
     fn drive_text_source(
         model_source: ModelDecisionSource,
         stream_text_jsonl: bool,
@@ -1066,6 +1108,34 @@ mod text_stream_tests {
         continue_after_text: bool,
         task_outcome_events: bool,
         stdout: &mut dyn Write,
+    ) -> (
+        io::Result<TaskTurnRun>,
+        TaskSession,
+        uuid::Uuid,
+        crate::test_support::TempDir,
+    ) {
+        drive_text_source_to_outputs(
+            model_source,
+            stream_text_jsonl,
+            checkpoint_out,
+            continue_after_text,
+            task_outcome_events,
+            TestTaskOutput {
+                stdout,
+                stderr: &mut Vec::new(),
+                usage_route: None,
+                model_usage_jsonl: false,
+            },
+        )
+    }
+
+    fn drive_text_source_to_outputs(
+        model_source: ModelDecisionSource,
+        stream_text_jsonl: bool,
+        checkpoint_out: Option<&Path>,
+        continue_after_text: bool,
+        task_outcome_events: bool,
+        outputs: TestTaskOutput<'_>,
     ) -> (
         io::Result<TaskTurnRun>,
         TaskSession,
@@ -1091,8 +1161,7 @@ mod text_stream_tests {
                 selection: None,
             });
             let mut input = Cursor::new(Vec::<u8>::new());
-            let mut stderr = Vec::new();
-            let mut writers = TaskOutput::new(stdout, &mut stderr, true);
+            let mut writers = TaskOutput::new(outputs.stdout, outputs.stderr, true);
             let mut permission_gate = ActionPermissionGate::new(PermissionMode::Ask, false, None);
 
             run_task_turns(
@@ -1117,7 +1186,8 @@ mod text_stream_tests {
                     stream_text_jsonl,
                     task_start_event: false,
                     task_outcome_events,
-                    model_usage_jsonl: false,
+                    model_usage_jsonl: outputs.model_usage_jsonl,
+                    usage_route: outputs.usage_route,
                 },
                 TaskTurnSources {
                     turn_id,
@@ -1145,6 +1215,136 @@ mod text_stream_tests {
         let run = run.expect("turn completes");
         let turn = run.turn_results.into_iter().next().unwrap();
         (stdout, turn, calls)
+    }
+
+    #[test]
+    fn task_model_usage_event_reports_only_opted_in_final_provider_counts() {
+        struct UsageProbe {
+            report: Option<ModelTokenUsage>,
+            ready: bool,
+        }
+        impl BoundedDecisionSource for UsageProbe {
+            fn choose_action(
+                &mut self,
+                _goal: &str,
+                _observations: &[WorkspaceObservation],
+            ) -> WorkspaceAction {
+                self.ready = true;
+                WorkspaceAction::Complete {
+                    result: "task done".to_owned(),
+                }
+            }
+        }
+        impl ProviderDecisionSource for UsageProbe {
+            fn supports_text_deltas(&self) -> bool {
+                true
+            }
+
+            fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+                if self.ready {
+                    self.report.take()
+                } else {
+                    None
+                }
+            }
+        }
+
+        let usage = ModelTokenUsage {
+            prompt_tokens: Some(5),
+            completion_tokens: Some(2),
+            total_tokens: Some(7),
+            cached_prompt_tokens: Some(0),
+            reasoning_completion_tokens: Some(1),
+        };
+        for (route, report, diagnostic) in [
+            (Some(("groq", "openai/gpt-oss-120b")), Some(usage), true),
+            (Some(("groq", "openai/gpt-oss-120b")), None, false),
+            (None, Some(usage), false),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let source = ModelDecisionSource::from_source_for_test(
+                AdapterId::new("usage-fixture"),
+                UsageProbe {
+                    report,
+                    ready: false,
+                },
+            );
+            let (result, _, task_id, _) = drive_text_source_to_outputs(
+                source,
+                false,
+                None,
+                false,
+                true,
+                TestTaskOutput {
+                    stdout: &mut stdout,
+                    stderr: &mut stderr,
+                    usage_route: route,
+                    model_usage_jsonl: diagnostic,
+                },
+            );
+            let turn_id = result.unwrap().turn_id;
+            let mut reader = crate::streaming::JsonlEventReader::new(
+                stdout.as_slice(),
+                std::num::NonZeroUsize::new(4096).unwrap(),
+            );
+            let mut samples = 0;
+            let mut outcome_seen = false;
+            while let Some(envelope) = reader.next_event().unwrap() {
+                match envelope.event {
+                    StreamEvent::TaskModelUsageFinal {
+                        task_id: t,
+                        turn_id: u,
+                        provider,
+                        model,
+                        decision,
+                        attempt,
+                        prompt_tokens,
+                        completion_tokens,
+                        total_tokens,
+                        cached_prompt_tokens,
+                        reasoning_completion_tokens,
+                    } => {
+                        assert!(!outcome_seen);
+                        samples += 1;
+                        assert_eq!((t, u), (task_id.to_string(), turn_id.to_string()));
+                        assert_eq!((provider.as_str(), model.as_str()), route.unwrap());
+                        assert_eq!((decision, attempt), (1, 1));
+                        assert_eq!(
+                            (prompt_tokens, completion_tokens, total_tokens),
+                            (Some(5), Some(2), Some(7))
+                        );
+                        assert_eq!(
+                            (cached_prompt_tokens, reasoning_completion_tokens),
+                            (Some(0), Some(1))
+                        );
+                    }
+                    StreamEvent::TaskOutcome {
+                        task_id: t,
+                        turn_id: u,
+                        outcome,
+                    } => {
+                        assert_eq!((t, u), (task_id.to_string(), turn_id.to_string()));
+                        assert_eq!(outcome, crate::streaming::TaskInvocationOutcome::Succeeded);
+                        outcome_seen = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(samples, usize::from(route.is_some() && report.is_some()));
+            assert!(outcome_seen);
+            let stderr = String::from_utf8(stderr).unwrap();
+            let lines: Vec<_> = stderr
+                .lines()
+                .filter_map(|s| s.strip_prefix("KRYPPER_MODEL_USAGE "))
+                .collect();
+            assert_eq!(lines.len(), usize::from(diagnostic));
+            if let Some(line) = lines.first() {
+                let event: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(event["total_tokens"], 7);
+                assert_eq!(event["cached_prompt_tokens"], 0);
+            }
+        }
     }
 
     #[test]

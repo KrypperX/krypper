@@ -285,7 +285,8 @@ impl EventCapture {
                     self.reported_task_state.get_or_insert(TaskState::Running);
                 }
             }
-            StreamEvent::TurnCompleted { task_id, .. }
+            StreamEvent::TaskModelUsageFinal { task_id, .. }
+            | StreamEvent::TurnCompleted { task_id, .. }
             | StreamEvent::ProcessOutputDelta { task_id, .. }
             | StreamEvent::ActivityPositionUpdated { task_id, .. } => {
                 bind_task(&mut self.task, &task_id)?;
@@ -456,6 +457,28 @@ mod tests {
             "Stream ended; outcome unknown"
         );
         assert_eq!(view.recorded_status().label(32), "No outcome recorded");
+    }
+
+    #[test]
+    fn usage_metadata_binds_the_task_without_rendering_counts_or_an_outcome() {
+        let id = Uuid::new_v4();
+        let usage = StreamEvent::TaskModelUsageFinal {
+            task_id: id.to_string(),
+            turn_id: Uuid::new_v4().to_string(),
+            decision: 1,
+            attempt: 1,
+            provider: "groq".into(),
+            model: "fixture-model".into(),
+            prompt_tokens: Some(42),
+            completion_tokens: None,
+            total_tokens: None,
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
+        };
+        let view = EventCapture::decode(&encode([usage.clone()])).unwrap();
+        assert!(view.display_text().is_none());
+        assert_eq!(view.recorded_status().label(32), "No outcome recorded");
+        assert!(EventCapture::decode(&encode([usage, outcome(Uuid::new_v4())])).is_err());
     }
 
     #[test]

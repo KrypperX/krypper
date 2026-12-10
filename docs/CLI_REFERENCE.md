@@ -679,6 +679,17 @@ To enter Cloudflare values without putting the token in shell history or writing
 
 Pass `--model-usage-jsonl` to a model-backed task to emit one `KRYPPER_MODEL_USAGE` JSON record per decision to stderr. Compatible providers can report prompt, completion and total token counts; absent fields are `null`. When the provider reports compatible usage details, the record also includes `cached_prompt_tokens` or `reasoning_completion_tokens`. Unknown details are omitted, and known zero values are preserved. These details are subsets of the prompt or completion counts; do not add them to the total. The record also includes decision latency and contains no prompt, response text or credentials. This option is useful for evaluations and requires an OpenAI-compatible provider such as Cloudflare Workers AI.
 
+Add `--task-model-usage-events` with `--json` and an explicit built-in
+OpenAI-compatible provider and model to receive a `task_model_usage_final`
+record on stdout when a decision returns provider usage. A record identifies
+the task, turn, invocation decision number, and selected provider/model.
+`attempt: 1` denotes the single provider dispatch slot for that decision;
+automatic routing and custom profiles are not included in this option.
+Absent usage produces no record, and unknown fields within known usage
+are omitted. These records are not persisted or replayed as task history.
+The default stream and separate `--model-usage-jsonl` stderr diagnostic are
+unchanged; enabling both emits the same reported counts on both surfaces.
+
 For controlled evaluations, pass `--repository-context-json PATH` with a JSON file written by `krypper context`. Krypper adds it as a separate, untrusted advisory block without changing the task goal. It accepts context objects containing a `snippets` or `modules` array, caps the declared context at 4 KiB and the encoded JSON at 8 KiB, and supports OpenAI-compatible providers. The file's context is sent with the task request. This option cannot be combined with checkpoint or resume options.
 
 To compare saved manual routing with automatic routing on isolated fixture
