@@ -1,7 +1,7 @@
 """Check one local Linux dry-run bundle and optionally stage it privately."""
 
 import argparse
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import gzip
 import hashlib
 import hmac
@@ -137,6 +137,7 @@ def scan_bundle(stream, staging=None):
         raise ValueError("required bundle members are missing")
 
 
+@contextmanager
 def stage_bundle(snapshot, parent):
     # The caller chooses an existing directory they control. Create only a
     # fresh, private child there, and never adopt archive permissions.
@@ -148,8 +149,8 @@ def stage_bundle(snapshot, parent):
         snapshot.seek(0)
         with gzip.GzipFile(fileobj=snapshot) as stream:
             scan_bundle(stream, staging)
+        yield staging
         cleanup.pop_all()
-    return staging
 
 
 def main():
@@ -165,17 +166,18 @@ def main():
         parser.error("expected 64 lowercase hexadecimal SHA-256 digits")
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_NONBLOCK"):
         parser.error("this dry-run checker requires a POSIX host")
-    staging = None
     try:
         with tempfile.TemporaryFile() as snapshot:
             snapshot_archive(args.archive, snapshot, args.expected_sha256)
             with gzip.GzipFile(fileobj=snapshot) as stream:
                 scan_bundle(stream)
-            if args.stage_under is not None:
-                staging = stage_bundle(snapshot, args.stage_under)
+            if args.stage_under is None:
+                print("Local bundle SHA-256 and layout verified", flush=True)
+            else:
+                with stage_bundle(snapshot, args.stage_under) as staging:
+                    print(staging, flush=True)
     except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
         parser.exit(1, f"Bundle verification failed: {error}\n")
-    print(staging if staging is not None else "Local bundle SHA-256 and layout verified")
 
 
 if __name__ == "__main__":

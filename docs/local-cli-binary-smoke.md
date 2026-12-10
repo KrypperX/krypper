@@ -99,8 +99,8 @@ where `DIRECTORY` already exists and is under your control. After the entire
 archive passes verification, it writes the allowlisted files from the same
 private snapshot into a fresh owner-only child directory. Only `bin/` files
 receive execute permission; no file is run. The command prints the new
-directory on success. It never replaces an existing file and cleans up
-partial staging if writing fails. Remove the printed directory when finished.
+directory on success. It never replaces an existing file and removes its
+new child if staging or reporting the path fails. Remove the printed directory when finished.
 
 The packaging smoke uses this staging mode on its own disposable output
 before doing the separate native execution checks. This is not an installer,

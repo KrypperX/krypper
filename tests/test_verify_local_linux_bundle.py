@@ -222,5 +222,22 @@ class LocalLinuxBundleTest(unittest.TestCase):
 
         with patch.object(verifier, "scan_bundle", side_effect=fail_after_writing):
             with self.assertRaisesRegex(OSError, "temporary storage error"):
-                verifier.stage_bundle(io.BytesIO(b""), self.root)
+                with verifier.stage_bundle(io.BytesIO(b""), self.root):
+                    self.fail("failed stage must not be reported")
         self.assertEqual(list(self.root.iterdir()), [])
+
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_stage_cleanup_when_reporting_the_directory_fails(self):
+        self.write_archive()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.archive),
+                 "--expected-sha256", digest, "--stage-under", str(self.root)],
+                cwd=self.root, stdin=subprocess.DEVNULL, stdout=full,
+                stderr=subprocess.PIPE, text=True, timeout=10, check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Bundle verification failed", result.stderr)
+        self.assertEqual(list(self.root.iterdir()), [self.archive])
