@@ -863,6 +863,19 @@ pub(super) enum SettingsResetError {
     Credentials(CredentialStoreError),
     File(SettingsFileRemovalError),
     RoutingState(super::task_routing_state::TaskRoutingStateError),
+    Multiple(Box<Self>, Box<Self>),
+}
+
+impl SettingsResetError {
+    fn combine(first: Result<(), Self>, second: Result<(), Self>) -> Result<(), Self> {
+        match (first, second) {
+            (Err(primary), Err(additional)) => {
+                Err(Self::Multiple(Box::new(primary), Box::new(additional)))
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
 }
 
 impl fmt::Display for SettingsResetError {
@@ -871,6 +884,9 @@ impl fmt::Display for SettingsResetError {
             Self::Credentials(cause) => fmt::Display::fmt(cause, formatter),
             Self::File(cause) => fmt::Display::fmt(cause, formatter),
             Self::RoutingState(cause) => fmt::Display::fmt(cause, formatter),
+            Self::Multiple(primary, additional) => {
+                write!(formatter, "{primary}; additionally: {additional}")
+            }
         }
     }
 }
@@ -881,6 +897,7 @@ impl std::error::Error for SettingsResetError {
             Self::Credentials(cause) => Some(cause),
             Self::File(cause) => Some(cause),
             Self::RoutingState(cause) => Some(cause),
+            Self::Multiple(primary, _) => Some(primary.as_ref()),
         }
     }
 }
@@ -905,7 +922,16 @@ pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsR
     let shared = remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials);
     let isolated = remove_credentials(&paths.nvidia_nim_credentials())
         .map_err(SettingsResetError::Credentials);
-    shared?;
+    if shared.is_err() {
+        return SettingsResetError::combine(shared, isolated);
+    }
+    // Preserve the legacy cleanup order, but do not let a cleanup error
+    // hide a failed credential removal.
+    let cleanup = remove_noncredential_settings(paths);
+    SettingsResetError::combine(isolated, cleanup)
+}
+
+fn remove_noncredential_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
     for (path, description) in [
         (paths.provider_profiles.as_path(), "provider profiles"),
         (&paths.model_evidence, "provider evidence"),
@@ -921,12 +947,7 @@ pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsR
     }
     super::task_routing_state::remove_task_routing_states(paths)
         .map_err(SettingsResetError::RoutingState)?;
-    // An unreadable isolated vault must not prevent clearing defaults or
-    // be reported as a successful reset.
-    let model = remove_file_if_present(&paths.model, "model configuration")
-        .map_err(SettingsResetError::File);
-    isolated?;
-    model
+    remove_file_if_present(&paths.model, "model configuration").map_err(SettingsResetError::File)
 }
 
 fn credential_file_or_journal_exists(path: &Path) -> Result<bool, CredentialStoreError> {

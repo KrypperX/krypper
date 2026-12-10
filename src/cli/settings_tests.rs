@@ -1264,6 +1264,38 @@ fn nvidia_reset_clears_both_vaults_before_removing_permission_settings() {
 }
 
 #[test]
+fn nvidia_reset_reports_vault_and_settings_cleanup_errors_together() {
+    let directory = TempDir::new();
+    let root = directory.path().join("krypper");
+    let paths = UserSettingsPaths {
+        model: root.join("config.toml"),
+        credentials: root.join(CREDENTIALS_FILE),
+        permission_mode: root.join(PERMISSION_MODE_FILE),
+        provider_profiles: root.join(PROVIDER_PROFILES_FILE),
+        model_evidence: root.join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: root.join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: root.join(OFFLINE_PROCESS_FILE),
+    };
+    save_credentials(
+        &paths.credentials,
+        &mut credentials_with_secret("synthetic-shared-reset"),
+    )
+    .unwrap();
+    let broken_store = paths.nvidia_nim_credentials();
+    fs::create_dir_all(&broken_store).unwrap();
+    fs::create_dir(&paths.permission_mode).unwrap();
+
+    let diagnostic = remove_settings(&paths).unwrap_err().to_string();
+    assert!(
+        diagnostic.contains(&broken_store.display().to_string()),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("permission settings"), "{diagnostic}");
+    assert!(load_credentials(&paths.credentials).unwrap().is_none());
+    assert!(broken_store.is_dir());
+}
+
+#[test]
 fn nvidia_reset_reports_unusable_serialization_lock_without_changes() {
     let directory = TempDir::new();
     let root = directory.path().join("krypper");
