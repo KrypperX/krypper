@@ -103,6 +103,32 @@ if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
     test "${#files[@]}" -eq 0
   )
   printf '%s\n' 'Local installation Quickstart succeeded directly through its isolated PATH'
+
+  mkdir "$work/resume-home" "$work/resume-workspace"
+  (
+    cd "$work/resume-workspace"
+    run_installed() {
+      env -i HOME="$work/resume-home" PATH="$extracted/bin" krypper "$@"
+    }
+    printf '%s\n' 'create first.txt before pause' 'continue' |
+      run_installed task --no-config --goal "Check installed pause and resume" --max-actions 3 \
+        --checkpoint-out "$work/local-install-checkpoint.json" > "$work/local-install-pause"
+    grep -Fx 'Task outcome: paused (still running)' "$work/local-install-pause"
+    test -f "$work/local-install-checkpoint.json"
+    test -s "$work/local-install-checkpoint.json"
+    test "$(cat first.txt)" = 'before pause'
+    test ! -e second.txt
+    # A replay of the earlier write would replace this caller edit.
+    printf '%s' 'edited between runs' > first.txt
+
+    printf '%s\n' 'create second.txt after resume' 'complete resume check' |
+      run_installed task --no-config --resume "$work/local-install-checkpoint.json" \
+        --max-actions 2 > "$work/local-install-resume"
+    grep -Fx 'Task outcome: succeeded' "$work/local-install-resume"
+    test "$(cat first.txt)" = 'edited between runs'
+    test "$(cat second.txt)" = 'after resume'
+  )
+  printf '%s\n' 'Installed CLI resumed a saved checkpoint through its isolated PATH without replaying the first write'
 fi
 cd "$work/workspace"
 env -i PATH="$work/runtime-path" /bin/sh -c '! command -v cargo >/dev/null 2>&1'

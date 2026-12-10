@@ -116,7 +116,10 @@ binaries with the locked dependencies and Cargo's release profile from one
 checked revision. The existing bundle helper verifies and stages the tarball,
 runs the existing native terminal smoke, and rehearses install and uninstall
 in a disposable user prefix. It runs the first Quickstart task from that
-prefix's isolated `PATH` with no Cargo and no API key.
+prefix's isolated `PATH` with no Cargo and no API key. It also pauses a separate
+caller-directed task, saves a checkpoint, and resumes it in a new CLI process
+from the same installed prefix. It verifies a new file was written and an edit
+made before resuming was not replaced by the earlier write.
 
 This is Ubuntu runner evidence for the tested build, not a public release,
 automatic installer, cross-distribution compatibility claim, or evidence of a
