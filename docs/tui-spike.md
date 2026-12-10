@@ -267,7 +267,9 @@ approvals, grant extra permissions, accept manual input or add credentials. The 
 Escape or Ctrl+C in the viewer restores the terminal and detaches the display.
 A terminal hangup sent to the launcher instead stops its child processes.
 The helper keeps draining a detached task and waits for its exit; use the normal CLI
-for interactive use, cancellation or diagnostics. A frame that cannot be
+for interactive use, cancellation or diagnostics. The helper reports runtime
+errors after cleanup when stderr can accept them; an unread diagnostic stream
+does not keep the task host alive. A frame that cannot be
 forwarded atomically, or a full viewer pipe, ends the display without stopping
 the CLI. This helper uses Python 3 and does not change installed binaries.
 

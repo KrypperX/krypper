@@ -1642,6 +1642,10 @@ def smoke_stalled_stderr(binary):
                 f"unexpected diagnostic exit {refused.returncode}; "
                 f"stderr flags before={before:#x}, after={after:#x}"
             )
+        smoke_launcher_requires_viewer(binary, stderr=write_fd)
+        if fcntl.fcntl(write_fd, fcntl.F_GETFL) != before:
+            raise RuntimeError("launcher did not preserve the caller's stderr flags")
+        print("Unix PTY: task launcher exits on setup failure with stalled diagnostics")
     finally:
         os.close(write_fd)
         os.close(read_fd)
@@ -1783,7 +1787,7 @@ def smoke_local_read(binary, measure=False):
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
-def smoke_launcher_requires_viewer(binary):
+def smoke_launcher_requires_viewer(binary, *, stderr=subprocess.PIPE):
     script = Path(__file__).with_name("follow-cli-task.py")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1803,7 +1807,7 @@ def smoke_launcher_requires_viewer(binary):
                     [sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
                      "--provider", "unused", "--model", "unused", "--workspace", directory,
                      "--goal", "This task must not start"],
-                    stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True,
+                    stdin=slave, stdout=slave, stderr=stderr, start_new_session=True,
                     env={"HOME": directory, "PATH": os.defpath, "TERM": "xterm-256color"},
                     timeout=10, check=False,
                 )
@@ -1811,8 +1815,13 @@ def smoke_launcher_requires_viewer(binary):
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             if (
                 refused.returncode != 1
-                or b"launcher blocks required shutdown signal" not in refused.stderr
-                or b"no CLI task was started" not in refused.stderr
+                or (
+                    stderr == subprocess.PIPE
+                    and (
+                        b"launcher blocks required shutdown signal" not in refused.stderr
+                        or b"no CLI task was started" not in refused.stderr
+                    )
+                )
                 or marker.exists()
                 or select.select([master], [], [], 0)[0]
                 or termios.tcgetattr(slave) != before
@@ -1821,7 +1830,8 @@ def smoke_launcher_requires_viewer(binary):
         finally:
             os.close(slave)
             os.close(master)
-    print("Unix PTY: task launcher requires a ready viewer before starting the CLI")
+    if stderr == subprocess.PIPE:
+        print("Unix PTY: task launcher requires a ready viewer before starting the CLI")
 
 
 def smoke_follow_launcher(binary, cli, *, hangup=False):

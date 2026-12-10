@@ -118,9 +118,7 @@ def run(args, shutdown):
         ready_write = None
         if not await_viewer(ready_read, shutdown):
             shutdown.check()
-            print("Krypper viewer did not become ready; no CLI task was started.",
-                  file=sys.stderr)
-            return 1
+            return 1, "Krypper viewer did not become ready; no CLI task was started."
         os.close(ready_read)
         ready_read = None
         shutdown.check()
@@ -142,13 +140,13 @@ def run(args, shutdown):
         viewer_status = wait_child(viewer, shutdown)
         shutdown.check()
         if status:
-            print(f"Krypper CLI exited with status {status}; use the CLI directly for diagnostics.",
-                  file=sys.stderr)
-            return status if status > 0 else 128 - status
+            return (
+                status if status > 0 else 128 - status,
+                f"Krypper CLI exited with status {status}; use the CLI directly for diagnostics.",
+            )
         if viewer_status not in {0, 130}:
-            print("Krypper CLI completed, but the viewer did not exit normally.", file=sys.stderr)
-            return 1
-        return 0
+            return 1, "Krypper CLI completed, but the viewer did not exit normally."
+        return 0, None
     finally:
         for descriptor in (fd, sink, ready_read, ready_write):
             if descriptor is not None:
@@ -161,6 +159,26 @@ def run(args, shutdown):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+
+
+def report_failure(message):
+    # Runtime diagnostics are best effort after cleanup. An isolated writer
+    # can be stopped on backpressure without modifying the caller's stderr.
+    writer = (
+        "import os, sys\n"
+        "try:\n"
+        "    os.write(2, (sys.argv[1] + '\\n').encode('utf-8', 'backslashreplace'))\n"
+        "except OSError:\n"
+        "    pass\n"
+    )
+    try:
+        subprocess.run(
+            [sys.executable, "-I", "-S", "-c", writer, message],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            timeout=0.5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def main():
@@ -183,10 +201,15 @@ def main():
     for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, shutdown.request)
     try:
-        return run(args, shutdown)
+        status, message = run(args, shutdown)
     except OSError as error:
-        print(f"Could not run the local viewer host: {error.strerror}", file=sys.stderr)
-        return 1
+        status = 1
+        message = f"Could not run the local viewer host: {error.strerror}"
+    shutdown.check()
+    if message is not None:
+        report_failure(message)
+    shutdown.check()
+    return status
 
 
 if __name__ == "__main__":
