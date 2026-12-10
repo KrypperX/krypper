@@ -67,40 +67,33 @@ cargo build --release --locked
 
 ### 2. Open the CLI
 
-From the source checkout on Linux or macOS:
+From the directory where you extracted the test bundle, without changing `PATH`:
 
-```sh
-./target/release/krypper --version
-```
+| Platform | Command |
+| --- | --- |
+| Linux or macOS | `./bin/krypper --version` |
+| Windows PowerShell | `.\bin\krypper.exe --version` |
 
-From the source checkout in Windows PowerShell:
+From a source checkout after building:
 
-```powershell
-.\target\release\krypper.exe --version
-```
+| Platform | Command |
+| --- | --- |
+| Linux or macOS | `./target/release/krypper --version` |
+| Windows PowerShell | `.\target\release\krypper.exe --version` |
 
-If you put the executable on your `PATH`, use `krypper` instead of the path
-above.
+If Krypper is already on your `PATH`, run `krypper --version`.
 
 ### 3. Run your first task without an API key
 
-If Krypper is on your `PATH` (for example, from a local test bundle), run:
+Use the command that matches how you opened Krypper above:
 
-```sh
-krypper task --no-config --goal "Try Krypper" --max-actions 1
-```
-
-For a source build on Linux or macOS:
-
-```sh
-./target/release/krypper task --no-config --goal "Try Krypper" --max-actions 1
-```
-
-For a source build in Windows PowerShell:
-
-```powershell
-.\target\release\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1
-```
+| How you opened Krypper | Command |
+| --- | --- |
+| On `PATH` | `krypper task --no-config --goal "Try Krypper" --max-actions 1` |
+| Linux or macOS test bundle | `./bin/krypper task --no-config --goal "Try Krypper" --max-actions 1` |
+| Windows test bundle (PowerShell) | `.\bin\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1` |
+| Linux or macOS source build | `./target/release/krypper task --no-config --goal "Try Krypper" --max-actions 1` |
+| Windows source build (PowerShell) | `.\target\release\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1` |
 
 At the action prompt, enter `complete Hello from Krypper`. You should see
 `Task outcome: succeeded`. This example makes no model request and does not edit
@@ -113,11 +106,15 @@ Native Windows can run the caller-directed example above, but its workspace
 backend cannot run model-directed tasks. On Windows, use the Linux workflow
 inside WSL2 for the model-directed task.
 
-Run `krypper setup`, or run `setup` using the executable path shown above if
-Krypper is not on your `PATH`. Select a supported provider and model. Then
-follow the [model-backed task instructions](docs/CLI_REFERENCE.md) to run a
-model-directed task instead of entering actions yourself. Keep credentials local
-and check the provider's data handling before sending workspace context.
+Use the same executable to run `setup` (for example, `./bin/krypper setup` from
+an extracted Linux or macOS bundle). Select a supported provider and model.
+Then follow the [model-backed task instructions](docs/CLI_REFERENCE.md).
+If you are using a bundle, replace `cargo run -- task` in the linked examples
+with `./bin/krypper task` from the bundle directory, or `krypper task` if it is on
+`PATH`. Keep all task arguments and provider environment settings. When working
+from a different directory, use the absolute path to the bundle executable
+(or use `PATH`). Keep credentials local and check the provider's data handling
+before sending workspace context.
 
 ## Commands at a glance
 
