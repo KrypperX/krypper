@@ -71,6 +71,7 @@ pub(super) struct TaskTurnOptions<'a> {
     pub(super) activity_jsonl: bool,
     pub(super) stream_events_jsonl: bool,
     pub(super) stream_text_jsonl: bool,
+    pub(super) task_start_event: bool,
     pub(super) task_outcome_events: bool,
     pub(super) task_history_events: bool,
     pub(super) history_start: Option<TaskHistoryCursor>,
@@ -111,6 +112,7 @@ pub(super) fn run_task_turns(
         activity_jsonl,
         stream_events_jsonl,
         stream_text_jsonl,
+        task_start_event,
         task_outcome_events,
         task_history_events,
         history_start,
@@ -136,6 +138,26 @@ pub(super) fn run_task_turns(
     let mut stream_event_sequence = 1_u64;
     let mut last_stream_positions = Vec::new();
     let mut live_history_cursor = history_start;
+    if task_start_event {
+        let task = session
+            .get_task(task_id)
+            .ok_or_else(|| io::Error::other("task was not found in its session"))?;
+        let turn = task
+            .get_turn(turn_id)
+            .ok_or_else(|| io::Error::other("turn was not found in its task"))?;
+        if task.state() == crate::task_lifecycle::TaskState::Running
+            && turn.state() == crate::task_lifecycle::TurnState::Running
+        {
+            write_stream_event(
+                writers,
+                &mut stream_event_sequence,
+                StreamEvent::TurnStarted {
+                    task_id: task_id.to_string(),
+                    turn_id: turn_id.to_string(),
+                },
+            )?;
+        }
+    }
     loop {
         let mut displayed_observations = 0;
         let mut preceding_turns = Vec::new();
@@ -1048,6 +1070,7 @@ mod text_stream_tests {
                     task_history_events: false,
                     history_start: None,
                     stream_text_jsonl,
+                    task_start_event: false,
                     task_outcome_events,
                     model_usage_jsonl: false,
                 },

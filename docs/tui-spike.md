@@ -194,6 +194,8 @@ descriptor's flags or starts a producer. Keep terminal input and output
 separate from the pipe; Windows does not provide this mode yet.
 
 The screen shows bounded text and an indicator when task activity arrives.
+With the CLI's opt-in `--json --task-start-event`, the viewer can show
+`Task running` before the first provider decision or action returns.
 A file-read event can display the fixed label `Activity: file read`, even when
 the same batch also reports a continuation. Each file or range read also
 adds a fixed `[File read]` line in arrival order among live reply text.

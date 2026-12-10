@@ -264,6 +264,13 @@ with `--json`. Event sequences start again for each invocation, including
 resume, and are not replay cursors. Use the command's exit status and, when
 needed, its stderr summary to interpret the result. `--help` remains plain text.
 
+Add `--task-start-event` to `--json` to emit one `turn_started` event for
+the initial running turn of this invocation, including a resumed invocation.
+It contains task and turn IDs, not prompts, tool metadata or an outcome. It is
+flushed before the first action prompt or model decision and can be combined
+with other JSONL options. It does not change default output or the existing
+turn-boundary history projection.
+
 Add `--task-outcome-events` to `--json` to opt in to a final `task_outcome`
 event when a task reaches a known result. The version 1 event contains the
 task ID, last turn ID, and one of `paused`, `succeeded`, `failed`, or
