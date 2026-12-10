@@ -263,7 +263,8 @@ The helper starts a normal model-backed CLI task in its existing Ask permission
 mode. It does not feed interactive approvals, grant extra permissions, accept
 manual input or add credentials. The viewer is read-only; the CLI task is not.
 Escape or Ctrl+C in the viewer restores the terminal and detaches the display.
-The helper keeps draining the task and waits for its exit; use the normal CLI
+A terminal hangup sent to the launcher instead stops its child processes.
+The helper keeps draining a detached task and waits for its exit; use the normal CLI
 for interactive use, cancellation or diagnostics. A frame that cannot be
 forwarded atomically, or a full viewer pipe, ends the display without stopping
 the CLI. This helper uses Python 3 and does not change installed binaries.

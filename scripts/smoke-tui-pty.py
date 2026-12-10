@@ -1783,7 +1783,7 @@ def smoke_local_read(binary, measure=False):
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
-def smoke_follow_launcher(binary, cli):
+def smoke_follow_launcher(binary, cli, *, hangup=False):
     script = Path(__file__).with_name("follow-cli-task.py")
     replies = [("complete_task", {"result": "fixture completed"})]
     with tempfile.TemporaryDirectory() as directory, OllamaFixture(replies) as model:
@@ -1814,20 +1814,46 @@ def smoke_follow_launcher(binary, cli):
             screen = StatusRow(32)
             screen.feed(wait_for(master, b"read-only"))
             screen.wait_for(master, b"Task running")
-            os.write(master, b"\x1b")
-            wait_for(master, b"\x1b[?1049l")
-            if process.poll() is not None or termios.tcgetattr(slave) != original:
-                raise RuntimeError("launcher did not preserve the detached task or terminal")
-            model.step(1)
-            if process.wait(timeout=5) != 0 or list(work.iterdir()):
-                raise RuntimeError("launcher did not drain the detached task to a clean exit")
+            if hangup:
+                # Confirm the separate CLI connected before stopping only
+                # the launcher. No reply is sent in this scenario.
+                model.socket.settimeout(5)
+                connection, _ = model.get_request()
+                with connection:
+                    connection.settimeout(5)
+                    if not connection.recv(8192):
+                        raise RuntimeError("fixture CLI did not send its request")
+                    process.send_signal(signal.SIGHUP)
+                    if process.wait(timeout=8) != 128 + signal.SIGHUP:
+                        raise RuntimeError("launcher did not finish handled hangup cleanup")
+                    try:
+                        for _ in range(8):
+                            if not connection.recv(8192):
+                                break
+                        else:
+                            raise RuntimeError("hangup did not close the CLI connection")
+                    except ConnectionResetError:
+                        pass
+                if termios.tcgetattr(slave) != original or list(work.iterdir()):
+                    raise RuntimeError("hangup did not preserve the terminal and workspace")
+            else:
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if process.poll() is not None or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("launcher did not preserve the detached task or terminal")
+                model.step(1)
+                if process.wait(timeout=5) != 0 or list(work.iterdir()):
+                    raise RuntimeError("launcher did not drain the detached task to a clean exit")
         finally:
             if process is not None and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=5)
             os.close(slave)
             os.close(master)
-    print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
+    if hangup:
+        print("Unix PTY: task launcher closes the separate CLI connection on host hangup")
+    else:
+        print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
 
 
 def main():
@@ -1852,6 +1878,7 @@ def main():
         cli = args.cli_binary.resolve(strict=True)
         smoke_live_events(binary, cli)
         smoke_follow_launcher(binary, cli)
+        smoke_follow_launcher(binary, cli, hangup=True)
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)

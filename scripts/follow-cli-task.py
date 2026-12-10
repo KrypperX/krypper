@@ -108,6 +108,7 @@ def main():
     if not args.provider or not args.model or not args.goal.strip():
         parser.error("provide an explicit provider, model, and nonempty goal")
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
     try:
         return run(args)
     except KeyboardInterrupt:
