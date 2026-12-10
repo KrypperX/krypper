@@ -22,7 +22,7 @@ use status::show_status;
 use super::config::{load_model_defaults, RoutingMode};
 use super::help::{usage_error, write_setup_help};
 use super::settings::{
-    load_credentials, load_legacy_credentials, save_credentials,
+    load_credentials, load_legacy_credentials, lock_provider_settings, save_credentials,
     save_credentials_after_approved_migration, save_model_configuration, user_settings_paths,
     CredentialStore, CredentialStoreError, UserSettingsPaths, NVIDIA_NIM_API_KEY,
 };
@@ -229,6 +229,10 @@ fn configure(
         return Ok(0);
     }
 
+    let settings_lock = match lock_provider_settings(paths) {
+        Ok(lock) => lock,
+        Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+    };
     let save_result = (|| {
         if migration_approved {
             save_credentials_after_approved_migration(&paths.credentials, &mut credentials)?;
@@ -254,6 +258,8 @@ fn configure(
     ) {
         return usage_error(error, Some("setup"), &message.to_string());
     }
+    // Interactive diagnostics and optional provider calls do not hold the lock.
+    drop(settings_lock);
     if migration_approved {
         writeln!(
             output,

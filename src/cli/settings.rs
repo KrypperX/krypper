@@ -314,17 +314,25 @@ impl CredentialFileWriter for PrivateCredentialFileWriter {
     }
 }
 
-struct CredentialFileLock(File);
+pub(super) struct CredentialFileLock(File);
 
 impl CredentialFileLock {
     fn acquire(path: &Path) -> Result<Self, CredentialStoreError> {
+        Self::acquire_named(path, CREDENTIAL_LOCK_FILE, "credential transaction lock")
+    }
+
+    fn acquire_named(
+        path: &Path,
+        file_name: &str,
+        description: &str,
+    ) -> Result<Self, CredentialStoreError> {
         let parent = path
             .parent()
             .ok_or_else(|| CredentialStoreError::InvalidValue(path.to_owned()))?;
         create_private_directory(parent)
             .map_err(|cause| CredentialStoreError::io(SettingsIoAction::Inspect, parent, cause))?;
         set_private_directory_permissions(parent).map_err(CredentialStoreError::Permissions)?;
-        let lock_path = path.with_file_name(CREDENTIAL_LOCK_FILE);
+        let lock_path = path.with_file_name(file_name);
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
         #[cfg(unix)]
@@ -343,12 +351,8 @@ impl CredentialFileLock {
         if !metadata.is_file() {
             return Err(CredentialStoreError::NotRegularFile(lock_path));
         }
-        ensure_private_permissions_with_source(
-            &lock_path,
-            &metadata,
-            "credential transaction lock",
-        )
-        .map_err(CredentialStoreError::Permissions)?;
+        ensure_private_permissions_with_source(&lock_path, &metadata, description)
+            .map_err(CredentialStoreError::Permissions)?;
         FileExt::lock_exclusive(&file).map_err(|cause| {
             CredentialStoreError::io(SettingsIoAction::Inspect, &lock_path, cause)
         })?;
@@ -881,7 +885,21 @@ impl std::error::Error for SettingsResetError {
     }
 }
 
+// Serialize the confirmed setup commit (credential + model files) against a
+// reset. Acquire this before any vault lock; do not hold it for prompts or I/O
+// to a provider.
+pub(super) fn lock_provider_settings(
+    paths: &UserSettingsPaths,
+) -> Result<CredentialFileLock, CredentialStoreError> {
+    CredentialFileLock::acquire_named(
+        &paths.model,
+        "provider-settings.lock",
+        "provider settings lock",
+    )
+}
+
 pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
+    let _settings = lock_provider_settings(paths).map_err(SettingsResetError::Credentials)?;
     remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials)?;
     for (path, description) in [
         (paths.provider_profiles.as_path(), "provider profiles"),
@@ -898,13 +916,15 @@ pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsR
     }
     super::task_routing_state::remove_task_routing_states(paths)
         .map_err(SettingsResetError::RoutingState)?;
-    remove_file_if_present(&paths.model, "model configuration")
-        .map_err(SettingsResetError::File)?;
-
-    // An isolated NVIDIA store fault must not block resetting the existing
-    // shared defaults, permissions or other providers' settings.
-    // Absence must be decided under the same lock as the first save.
-    remove_credentials(&paths.nvidia_nim_credentials()).map_err(SettingsResetError::Credentials)
+    // Delete the model file after the vault is settled; an unreadable
+    // isolated vault must not prevent clearing the defaults or be reported
+    // as a successful reset.
+    let isolated = remove_credentials(&paths.nvidia_nim_credentials())
+        .map_err(SettingsResetError::Credentials);
+    let model = remove_file_if_present(&paths.model, "model configuration")
+        .map_err(SettingsResetError::File);
+    isolated?;
+    model
 }
 
 fn credential_file_or_journal_exists(path: &Path) -> Result<bool, CredentialStoreError> {
