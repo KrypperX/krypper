@@ -2,13 +2,16 @@
 
 import gzip
 import hashlib
+import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/verify-local-linux-bundle.py"
@@ -48,14 +51,17 @@ class LocalLinuxBundleTest(unittest.TestCase):
             if extra is not None:
                 archive.addfile(extra)
 
-    def invoke(self, digest=None, archive=None):
+    def invoke(self, digest=None, archive=None, stage_under=None, umask=-1):
         if digest is None:
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        command = [sys.executable, str(SCRIPT), str(archive or self.archive),
+                   "--expected-sha256", digest]
+        if stage_under is not None:
+            command.extend(["--stage-under", str(stage_under)])
         return subprocess.run(
-            [sys.executable, str(SCRIPT), str(archive or self.archive),
-             "--expected-sha256", digest],
+            command,
             cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, check=False, timeout=10,
+            text=True, check=False, timeout=10, umask=umask,
         )
 
     def test_verified_archive_is_not_extracted(self):
@@ -174,3 +180,131 @@ class LocalLinuxBundleTest(unittest.TestCase):
             with self.subTest(tail_size=len(tail)):
                 self.assert_invalid_tar(empty_ended + tail,
                                         "unexpected data after the tar end blocks")
+
+
+    def test_stages_only_in_a_new_private_child_and_keeps_parent_files(self):
+        self.write_archive()
+        unrelated = self.root / "bin"
+        unrelated.write_bytes(b"leave alone")
+        first = self.invoke(stage_under=self.root)
+        second = self.invoke(stage_under=self.root)
+        for result in (first, second):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            staged = Path(result.stdout.rstrip("\n"))
+            self.assertEqual(staged.parent, self.root)
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o700)
+            self.assertEqual({str(p.relative_to(staged)) for p in staged.rglob("*")},
+                             set(DIRECTORIES) | set(FILES))
+            for name, data in FILES.items():
+                output = staged / name
+                self.assertEqual(output.read_bytes(), data)
+                self.assertEqual(output.stat().st_mode & 0o777,
+                                 0o700 if name.startswith("bin/") else 0o600)
+        self.assertNotEqual(first.stdout, second.stdout)
+        self.assertEqual(unrelated.read_bytes(), b"leave alone")
+
+    def test_rejects_bad_bundle_before_creating_a_staging_directory(self):
+        self.write_archive(missing="VERSION")
+        for digest in (None, "0" * 64):
+            with self.subTest(digest=digest):
+                result = self.invoke(digest, stage_under=self.root)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_stage_cleanup_on_write_failure(self):
+        spec = importlib.util.spec_from_file_location("bundle_verifier", SCRIPT)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+
+        def fail_after_writing(stream, staging):
+            (staging / "bin" / "krypper").write_bytes(b"partial")
+            raise OSError("simulated temporary storage error")
+
+        with patch.object(verifier, "scan_bundle", side_effect=fail_after_writing):
+            with self.assertRaisesRegex(OSError, "temporary storage error"):
+                with verifier.stage_bundle(io.BytesIO(b""), self.root):
+                    self.fail("failed stage must not be reported")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_stage_cleanup_when_reporting_the_directory_fails(self):
+        self.write_archive()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.archive),
+                 "--expected-sha256", digest, "--stage-under", str(self.root)],
+                cwd=self.root, stdin=subprocess.DEVNULL, stdout=full,
+                stderr=subprocess.PIPE, text=True, timeout=10, check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Bundle verification failed", result.stderr)
+        self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+
+    def test_stage_directories_remain_private_and_accessible_under_restrictive_umask(self):
+        self.write_archive()
+        result = self.invoke(stage_under=self.root, umask=0o777)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        staged = Path(result.stdout.rstrip("\n"))
+        for directory in [staged, *(staged / name for name in DIRECTORIES)]:
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_stage_cleanup_with_umask_that_masks_owner_read(self):
+        self.write_archive()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.archive),
+                 "--expected-sha256", digest, "--stage-under", str(self.root)],
+                cwd=self.root, stdin=subprocess.DEVNULL, stdout=full,
+                stderr=subprocess.PIPE, text=True, timeout=10, check=False, umask=0o400,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_stage_prints_path_bytes_independent_of_text_stdout_encoding(self):
+        self.write_archive()
+        parent = self.root / "space and ภาษา"
+        parent.mkdir()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.archive),
+             "--expected-sha256", digest, "--stage-under", str(parent)],
+            cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "utf-16"},
+            check=False, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.endswith(b"\n"))
+        staged = Path(os.fsdecode(result.stdout[:-1]))
+        self.assertEqual(staged.parent, parent)
+        self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])
+
+
+    def test_stage_cleanup_when_unbuffered_output_accepts_only_a_partial_path(self):
+        self.write_archive()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        script_with_limit = (
+            "import resource, runpy, sys; "
+            "resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096)); "
+            "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        report = self.root / "partial-report"
+        with report.open("wb") as output:
+            output.write(b"x" * 4095)
+            output.flush()
+            result = subprocess.run(
+                [sys.executable, "-u", "-c", script_with_limit, str(SCRIPT), str(self.archive),
+                 "--expected-sha256", digest, "--stage-under", str(self.root)],
+                cwd=self.root, stdin=subprocess.DEVNULL, stdout=output,
+                stderr=subprocess.PIPE, text=True, timeout=10, check=False,
+            )
+        self.assertEqual(report.stat().st_size, 4096)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete staging path report", result.stderr)
+        self.assertEqual(set(self.root.iterdir()), {self.archive, report})

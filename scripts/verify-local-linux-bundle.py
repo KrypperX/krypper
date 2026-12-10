@@ -1,13 +1,16 @@
-"""Check one local Linux dry-run bundle without extracting or executing it."""
+"""Check one local Linux dry-run bundle and optionally stage it privately."""
 
 import argparse
+from contextlib import ExitStack, contextmanager, nullcontext
 import gzip
 import hashlib
 import hmac
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+import sys
 import tarfile
 import tempfile
 import zlib
@@ -66,7 +69,29 @@ def read_exact(stream, size):
     return data
 
 
-def scan_bundle(stream):
+def process_file(stream, member, staging):
+    name = member.name
+    context = (staging / name).open("xb") if staging is not None else nullcontext(None)
+    with context as output:
+        if output is not None:
+            os.fchmod(output.fileno(), 0o700 if name.startswith("bin/") else 0o600)
+        if name in ("SOURCE_COMMIT", "VERSION"):
+            data = read_exact(stream, member.size)
+            pattern = SOURCE_ID if name == "SOURCE_COMMIT" else VERSION
+            if not pattern.fullmatch(data):
+                raise ValueError(f"invalid {name}")
+            if output is not None:
+                output.write(data)
+        else:
+            remaining = member.size
+            while remaining:
+                data = read_exact(stream, min(remaining, MIB))
+                remaining -= len(data)
+                if output is not None:
+                    output.write(data)
+
+
+def scan_bundle(stream, staging=None):
     seen = set()
     total = 0
     while True:
@@ -99,16 +124,8 @@ def scan_bundle(stream):
         if total > MAX_CONTENT:
             raise ValueError("archive exceeds the uncompressed content limit")
 
-        if name == "SOURCE_COMMIT":
-            if not SOURCE_ID.fullmatch(read_exact(stream, member.size)):
-                raise ValueError("invalid SOURCE_COMMIT")
-        elif name == "VERSION":
-            if not VERSION.fullmatch(read_exact(stream, member.size)):
-                raise ValueError("invalid VERSION")
-        else:
-            remaining = member.size
-            while remaining:
-                remaining -= len(read_exact(stream, min(remaining, MIB)))
+        if name in FILES:
+            process_file(stream, member, staging)
         if any(read_exact(stream, -member.size % BLOCK)):
             raise ValueError("nonzero member padding")
 
@@ -121,10 +138,35 @@ def scan_bundle(stream):
         raise ValueError("required bundle members are missing")
 
 
+@contextmanager
+def stage_bundle(snapshot, parent):
+    # The caller chooses an existing directory they control. Create only a
+    # fresh, private child there, and never adopt archive permissions.
+    staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent)).absolute()
+    with ExitStack() as cleanup:
+        cleanup.callback(shutil.rmtree, staging)
+        # mkdir applies the inherited umask even to owner bits. Keep only
+        # owner permissions, but ensure we can traverse and clean this tree.
+        staging.chmod(0o700)
+        for name in sorted(DIRECTORIES):
+            directory = staging / name
+            directory.mkdir(mode=0o700)
+            directory.chmod(0o700)
+        snapshot.seek(0)
+        with gzip.GzipFile(fileobj=snapshot) as stream:
+            scan_bundle(stream, staging)
+        yield staging
+        cleanup.pop_all()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--expected-sha256", required=True, help="digest obtained separately")
+    parser.add_argument(
+        "--stage-under", type=Path, metavar="DIRECTORY",
+        help="stage in a new private child of an existing directory you control",
+    )
     args = parser.parse_args()
     if not HEX_DIGEST.fullmatch(args.expected_sha256):
         parser.error("expected 64 lowercase hexadecimal SHA-256 digits")
@@ -135,9 +177,17 @@ def main():
             snapshot_archive(args.archive, snapshot, args.expected_sha256)
             with gzip.GzipFile(fileobj=snapshot) as stream:
                 scan_bundle(stream)
+            if args.stage_under is None:
+                print("Local bundle SHA-256 and layout verified", flush=True)
+            else:
+                with stage_bundle(snapshot, args.stage_under) as staging:
+                    # A shell consumes a pathname, not locale-dependent text.
+                    record = os.fsencode(staging) + b"\n"
+                    if sys.stdout.buffer.write(record) != len(record):
+                        raise OSError("incomplete staging path report")
+                    sys.stdout.buffer.flush()
     except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
         parser.exit(1, f"Bundle verification failed: {error}\n")
-    print("Local bundle SHA-256 and layout verified")
 
 
 if __name__ == "__main__":
