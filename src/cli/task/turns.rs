@@ -890,6 +890,9 @@ mod text_stream_tests {
     use std::io::Cursor;
     use std::rc::Rc;
 
+    #[path = "responses_loopback_test.rs"]
+    mod responses_loopback_test;
+
     #[derive(Default)]
     struct TextDecisionCalls {
         metadata: usize,
@@ -970,6 +973,38 @@ mod text_stream_tests {
         Rc<RefCell<TextDecisionCalls>>,
         crate::test_support::TempDir,
     ) {
+        let calls = Rc::new(RefCell::new(TextDecisionCalls::default()));
+        let model_source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("cli-text-stream-test"),
+            TextDecisionProbe {
+                calls: Rc::clone(&calls),
+                continue_after_text,
+            },
+        );
+        let (run, session, task_id, workspace) = drive_text_source(
+            model_source,
+            stream_text_jsonl,
+            checkpoint_out,
+            continue_after_text,
+            false,
+            stdout,
+        );
+        (run, session, task_id, calls, workspace)
+    }
+
+    fn drive_text_source(
+        model_source: ModelDecisionSource,
+        stream_text_jsonl: bool,
+        checkpoint_out: Option<&Path>,
+        continue_after_text: bool,
+        task_outcome_events: bool,
+        stdout: &mut dyn Write,
+    ) -> (
+        io::Result<TaskTurnRun>,
+        TaskSession,
+        uuid::Uuid,
+        crate::test_support::TempDir,
+    ) {
         let workspace = crate::test_support::TempDir::with_prefix("krypper-cli-text-stream-");
         let mut session = TaskSession::new_in_workspace(workspace.path()).expect("bind workspace");
         let (task_id, turn_id) = {
@@ -981,14 +1016,6 @@ mod text_stream_tests {
                 .expect("start turn");
             (task_id, turn_id)
         };
-        let calls = Rc::new(RefCell::new(TextDecisionCalls::default()));
-        let model_source = ModelDecisionSource::from_source_for_test(
-            AdapterId::new("cli-text-stream-test"),
-            TextDecisionProbe {
-                calls: Rc::clone(&calls),
-                continue_after_text,
-            },
-        );
         assert!(model_source.supports_text_deltas());
         let run = {
             let mut model_source_for_turn = None;
@@ -1021,7 +1048,7 @@ mod text_stream_tests {
                     task_history_events: false,
                     history_start: None,
                     stream_text_jsonl,
-                    task_outcome_events: false,
+                    task_outcome_events,
                     model_usage_jsonl: false,
                 },
                 TaskTurnSources {
@@ -1034,7 +1061,7 @@ mod text_stream_tests {
             )
         };
 
-        (run, session, task_id, calls, workspace)
+        (run, session, task_id, workspace)
     }
 
     fn run_text_decision_turn(
