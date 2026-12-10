@@ -900,7 +900,12 @@ pub(super) fn lock_provider_settings(
 
 pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
     let _settings = lock_provider_settings(paths).map_err(SettingsResetError::Credentials)?;
-    remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials)?;
+    // Attempt both vault removals before touching unrelated settings. A failure
+    // in either vault must not leave the other vault unprocessed.
+    let shared = remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials);
+    let isolated = remove_credentials(&paths.nvidia_nim_credentials())
+        .map_err(SettingsResetError::Credentials);
+    shared?;
     for (path, description) in [
         (paths.provider_profiles.as_path(), "provider profiles"),
         (&paths.model_evidence, "provider evidence"),
@@ -916,11 +921,8 @@ pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsR
     }
     super::task_routing_state::remove_task_routing_states(paths)
         .map_err(SettingsResetError::RoutingState)?;
-    // Delete the model file after the vault is settled; an unreadable
-    // isolated vault must not prevent clearing the defaults or be reported
-    // as a successful reset.
-    let isolated = remove_credentials(&paths.nvidia_nim_credentials())
-        .map_err(SettingsResetError::Credentials);
+    // An unreadable isolated vault must not prevent clearing defaults or
+    // be reported as a successful reset.
     let model = remove_file_if_present(&paths.model, "model configuration")
         .map_err(SettingsResetError::File);
     isolated?;

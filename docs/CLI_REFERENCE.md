@@ -988,7 +988,11 @@ called `nvidia` distinct; its credentials and destination are unchanged.
 When saved by setup, the built-in key uses a separate encrypted credential
 file so older Krypper builds can still read their original credentials. Use
 the current build's `krypper setup --reset` to remove both stores; an older
-build does not know about the NVIDIA NIM credential file.
+build does not know about the NVIDIA NIM credential file. Reset attempts key
+removal in both stores before deleting unrelated settings. If Krypper cannot
+establish its private setup/reset lock, reset stops without deleting settings
+or credentials. Resolve the reported lock error before retrying; do not remove
+or replace a lock while another Krypper setup or reset is running.
 This route uses non-streaming compatible chat decisions. Directory entries
 are not evidence of account entitlement, tool support, or live streaming.
 See the [NVIDIA hosted API reference](https://docs.api.nvidia.com/nim/reference/llm-apis).

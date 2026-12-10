@@ -1232,6 +1232,68 @@ fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
 }
 
 #[test]
+fn nvidia_reset_clears_both_vaults_before_removing_permission_settings() {
+    let directory = TempDir::new();
+    let root = directory.path().join("krypper");
+    let paths = UserSettingsPaths {
+        model: root.join("config.toml"),
+        credentials: root.join(CREDENTIALS_FILE),
+        permission_mode: root.join(PERMISSION_MODE_FILE),
+        provider_profiles: root.join(PROVIDER_PROFILES_FILE),
+        model_evidence: root.join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: root.join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: root.join(OFFLINE_PROCESS_FILE),
+    };
+    save_credentials(
+        &paths.credentials,
+        &mut credentials_with_secret("synthetic-shared-reset"),
+    )
+    .unwrap();
+    let nvidia = paths.nvidia_nim_credentials();
+    let mut values = CredentialStore::empty();
+    values.insert(NVIDIA_NIM_API_KEY, "synthetic-isolated-reset".to_owned());
+    save_credentials(&nvidia, &mut values).unwrap();
+    fs::create_dir(&paths.permission_mode).unwrap();
+
+    let error = remove_settings(&paths).unwrap_err();
+    assert!(matches!(error, SettingsResetError::File(_)));
+    assert!(error.to_string().contains("permission settings"));
+    assert!(paths.permission_mode.is_dir());
+    assert!(load_credentials(&paths.credentials).unwrap().is_none());
+    assert!(load_credentials(&nvidia).unwrap().is_none());
+}
+
+#[test]
+fn nvidia_reset_reports_unusable_serialization_lock_without_changes() {
+    let directory = TempDir::new();
+    let root = directory.path().join("krypper");
+    let paths = UserSettingsPaths {
+        model: root.join("config.toml"),
+        credentials: root.join(CREDENTIALS_FILE),
+        permission_mode: root.join(PERMISSION_MODE_FILE),
+        provider_profiles: root.join(PROVIDER_PROFILES_FILE),
+        model_evidence: root.join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: root.join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: root.join(OFFLINE_PROCESS_FILE),
+    };
+    save_credentials(
+        &paths.credentials,
+        &mut credentials_with_secret("synthetic-guarded-reset"),
+    )
+    .unwrap();
+    fs::write(&paths.model, b"synthetic-defaults").unwrap();
+    let lock = root.join("provider-settings.lock");
+    fs::create_dir(&lock).unwrap();
+
+    let error = remove_settings(&paths).unwrap_err();
+    assert!(matches!(error, SettingsResetError::Credentials(_)));
+    assert!(error.to_string().contains("provider-settings.lock"));
+    assert!(paths.credentials.is_file());
+    assert_eq!(fs::read(&paths.model).unwrap(), b"synthetic-defaults");
+    assert!(lock.is_dir());
+}
+
+#[test]
 fn nvidia_reset_waits_for_the_first_credential_writer() {
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::thread;
@@ -1313,10 +1375,11 @@ fn nvidia_reset_waits_for_the_first_credential_writer() {
         let paths = &paths;
         let reset = scope.spawn(move || finished.send(remove_settings(paths)).unwrap());
         let deadline = Instant::now() + Duration::from_secs(5);
-        while paths.permission_mode.exists() && Instant::now() < deadline {
+        while paths.credentials.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
-        let shared_reset_complete = !paths.permission_mode.exists();
+        let shared_reset_complete = !paths.credentials.exists();
+        let unrelated_settings_untouched = paths.permission_mode.exists();
         let early = exiting.recv_timeout(Duration::from_millis(500));
 
         resume.send(()).unwrap();
@@ -1324,7 +1387,11 @@ fn nvidia_reset_waits_for_the_first_credential_writer() {
         reset.join().unwrap();
         assert!(
             shared_reset_complete,
-            "shared reset should finish before waiting on NVIDIA"
+            "shared vault reset should finish before waiting on NVIDIA"
+        );
+        assert!(
+            unrelated_settings_untouched,
+            "unrelated settings deletion must wait for both vaults"
         );
         assert!(
             matches!(early, Err(RecvTimeoutError::Timeout)),
