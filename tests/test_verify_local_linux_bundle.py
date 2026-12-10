@@ -51,7 +51,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
             if extra is not None:
                 archive.addfile(extra)
 
-    def invoke(self, digest=None, archive=None, stage_under=None):
+    def invoke(self, digest=None, archive=None, stage_under=None, umask=-1):
         if digest is None:
             digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         command = [sys.executable, str(SCRIPT), str(archive or self.archive),
@@ -61,7 +61,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
         return subprocess.run(
             command,
             cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, check=False, timeout=10,
+            text=True, check=False, timeout=10, umask=umask,
         )
 
     def test_verified_archive_is_not_extracted(self):
@@ -243,6 +243,29 @@ class LocalLinuxBundleTest(unittest.TestCase):
         self.assertIn("Bundle verification failed", result.stderr)
         self.assertEqual(list(self.root.iterdir()), [self.archive])
 
+
+    def test_stage_directories_remain_private_and_accessible_under_restrictive_umask(self):
+        self.write_archive()
+        result = self.invoke(stage_under=self.root, umask=0o777)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        staged = Path(result.stdout.rstrip("\n"))
+        for directory in [staged, *(staged / name for name in DIRECTORIES)]:
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_stage_cleanup_with_umask_that_masks_owner_read(self):
+        self.write_archive()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.archive),
+                 "--expected-sha256", digest, "--stage-under", str(self.root)],
+                cwd=self.root, stdin=subprocess.DEVNULL, stdout=full,
+                stderr=subprocess.PIPE, text=True, timeout=10, check=False, umask=0o400,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.root.iterdir()), [self.archive])
 
     def test_stage_prints_path_bytes_independent_of_text_stdout_encoding(self):
         self.write_archive()

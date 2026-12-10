@@ -145,8 +145,13 @@ def stage_bundle(snapshot, parent):
     staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent)).absolute()
     with ExitStack() as cleanup:
         cleanup.callback(shutil.rmtree, staging)
+        # mkdir applies the inherited umask even to owner bits. Keep only
+        # owner permissions, but ensure we can traverse and clean this tree.
+        staging.chmod(0o700)
         for name in sorted(DIRECTORIES):
-            (staging / name).mkdir(mode=0o700)
+            directory = staging / name
+            directory.mkdir(mode=0o700)
+            directory.chmod(0o700)
         snapshot.seek(0)
         with gzip.GzipFile(fileobj=snapshot) as stream:
             scan_bundle(stream, staging)
