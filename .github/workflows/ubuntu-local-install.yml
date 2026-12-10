@@ -41,7 +41,8 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$REHEARSAL_SOURCE"
           cargo build --release --locked --features tui \
             --bin krypper --bin krypper-tui --bin krypper-sandbox-runner
-      - name: Rehearse verified staging, prefix use, and uninstall
+      - name: Rehearse verified local installation, prefix use, and uninstall
         env:
           REHEARSAL_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX: '1'
         run: GITHUB_SHA="$REHEARSAL_SOURCE" bash scripts/smoke-linux-binary-bundle.sh target/release

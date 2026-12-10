@@ -70,9 +70,16 @@ mv -- "$work/$name.partial" "$work/$name"
 python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
 (cd "$work" && sha256sum --check SHA256SUMS)
 read -r expected_archive_hash _ < "$work/SHA256SUMS"
-extracted="$("$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" \
-  "$work/$name" --expected-sha256 "$expected_archive_hash" --stage-under "$work")"
-printf '%s\n' 'Local bundle SHA-256, layout and private staging verified'
+if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
+  extracted="$work/local install prefix"
+  "$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" "$work/$name" \
+    --expected-sha256 "$expected_archive_hash" --install-prefix "$extracted"
+  printf '%s\n' 'Local bundle SHA-256, layout and new local installation verified'
+else
+  extracted="$("$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" \
+    "$work/$name" --expected-sha256 "$expected_archive_hash" --stage-under "$work")"
+  printf '%s\n' 'Local bundle SHA-256, layout and private staging verified'
+fi
 for member in bin/krypper bin/krypper-tui bin/krypper-sandbox-runner LICENSE \
   notices/models-dev/LICENSE notices/models-dev/metadata.json notices/crossterm/LICENSE; do
   cmp "$bundle/$member" "$extracted/$member"
@@ -80,6 +87,23 @@ done
 cmp "$bundle/SOURCE_COMMIT" "$extracted/SOURCE_COMMIT"
 test -x "$extracted/bin/krypper-sandbox-runner"
 check_bundle_target "$extracted/bin"
+if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
+  mkdir "$work/quickstart-home" "$work/quickstart-workspace"
+  (
+    cd "$work/quickstart-workspace"
+    printf '%s\n' 'complete Hello from Krypper' |
+      env -i HOME="$work/quickstart-home" PATH="$extracted/bin" \
+        krypper task --no-config --goal "Try Krypper" --max-actions 1
+  ) > "$work/local-install-quickstart"
+  grep -Fx 'Turn outcome: success: Hello from Krypper' "$work/local-install-quickstart"
+  grep -Fx 'Task outcome: succeeded' "$work/local-install-quickstart"
+  (
+    shopt -s nullglob dotglob
+    files=("$work/quickstart-home"/* "$work/quickstart-workspace"/*)
+    test "${#files[@]}" -eq 0
+  )
+  printf '%s\n' 'Local installation Quickstart succeeded directly through its isolated PATH'
+fi
 cd "$work/workspace"
 env -i PATH="$work/runtime-path" /bin/sh -c '! command -v cargo >/dev/null 2>&1'
 run_krypper() {
