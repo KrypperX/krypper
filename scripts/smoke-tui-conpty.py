@@ -236,13 +236,22 @@ def exercise_compact_thai(c):
     c.write(b"\x1b[HQ")
     c.output.expect("QLก้R".encode("utf-8"), allow_cursor_visibility=True)
 
+    # The caret sits between Q and L, not at the end. Wait for a hint
+    # that cannot fit at 32 columns before inserting the next character.
+    c.resize(80, 24)
+    c.output.expect(b"PgUp/PgDn:", allow_cursor_visibility=True)
+    c.write(b"K")
+    c.output.expect(b"K", allow_cursor_visibility=True)
+    c.write(b"\x1b[HB")
+    c.output.expect("BQKLก้R".encode("utf-8"), allow_cursor_visibility=True)
+
     # Go to the end, then Left to the boundary between the cluster and R.
     # After deleting the cluster and inserting X, shift the draft again to
     # repaint L and R; ConPTY can otherwise leave unchanged cells implicit.
     c.write(b"\x1b[F\x1b[D\x7fX")
     c.output.expect(b"X", allow_cursor_visibility=True)
     c.write(b"\x1b[H!")
-    c.output.expect(b"!QLXR", allow_cursor_visibility=True)
+    c.output.expect(b"!BQKLXR", allow_cursor_visibility=True)
     # No Enter: only the editable draft can satisfy the assertions above.
     exit_with_escape(c)
 
@@ -515,7 +524,7 @@ def main():
     print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
     run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True, thai_control=True)
-    print("Windows ConPTY 32x9: Thai draft grapheme deletion preserves both neighbors before submission")
+    print("Windows ConPTY: Thai draft and caret survive widening before grapheme deletion")
     run(binary, exercise_compact_resize, cols=32, rows=9, no_echo=True)
     print("Windows ConPTY 32x9: draft and caret preserved after shrinking to five rows and back")
 
