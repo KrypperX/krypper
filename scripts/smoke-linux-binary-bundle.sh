@@ -30,12 +30,23 @@ for executable in krypper krypper-tui krypper-sandbox-runner; do
   fi
 done
 python3_path="$(command -v python3)"
+architecture="$(uname -m)"
+check_bundle_target() {
+  # Preserve the existing dry-run behavior on other Linux architectures.
+  case "$architecture" in
+    x86_64|aarch64)
+      "$python3_path" "$checkout/scripts/check-linux-bundle-target.py" "$architecture" \
+        "$1/krypper" "$1/krypper-tui" "$1/krypper-sandbox-runner"
+      ;;
+  esac
+}
+check_bundle_target "$bin"
 work="$(mktemp -d)"
 printf 'Linux bundle dry-run directory: %s\n' "$work"
 cd -- "$checkout"
 
 bundle="$work/bundle"
-name="krypper-local-linux-$(uname -m).tar.gz"
+name="krypper-local-linux-$architecture.tar.gz"
 mkdir -p "$bundle/bin" "$work/extracted" "$work/home" "$work/workspace" "$work/runtime-path"
 cp "$bin/krypper" "$bin/krypper-tui" \
   "$bin/krypper-sandbox-runner" "$bundle/bin/"
@@ -65,6 +76,7 @@ for member in LICENSE notices/models-dev/LICENSE notices/models-dev/metadata.jso
 done
 cmp "$bundle/SOURCE_COMMIT" "$work/extracted/SOURCE_COMMIT"
 test -x "$work/extracted/bin/krypper-sandbox-runner"
+check_bundle_target "$work/extracted/bin"
 cd "$work/workspace"
 env -i PATH="$work/runtime-path" /bin/sh -c '! command -v cargo >/dev/null 2>&1'
 run_krypper() {
