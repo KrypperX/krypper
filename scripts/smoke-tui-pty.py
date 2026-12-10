@@ -1642,6 +1642,10 @@ def smoke_stalled_stderr(binary):
                 f"unexpected diagnostic exit {refused.returncode}; "
                 f"stderr flags before={before:#x}, after={after:#x}"
             )
+        smoke_launcher_requires_viewer(binary, stderr=write_fd)
+        if fcntl.fcntl(write_fd, fcntl.F_GETFL) != before:
+            raise RuntimeError("launcher did not preserve the caller's stderr flags")
+        print("Unix PTY: task launcher exits on setup failure with stalled diagnostics")
     finally:
         os.close(write_fd)
         os.close(read_fd)
@@ -1783,6 +1787,126 @@ def smoke_local_read(binary, measure=False):
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
+def smoke_launcher_requires_viewer(binary, *, stderr=subprocess.PIPE):
+    script = Path(__file__).with_name("follow-cli-task.py")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cli = root / "cli-sentinel"
+        marker = root / "started"
+        cli.write_text('#!/bin/sh\nprintf started > "$HOME/started"\n')
+        cli.chmod(0o700)
+        master, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            before = termios.tcgetattr(slave)
+            # The actual viewer refuses takeover when SIGQUIT is blocked.
+            # The harmless CLI sentinel records whether it was ever started.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGQUIT})
+            try:
+                refused = subprocess.run(
+                    [sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
+                     "--provider", "unused", "--model", "unused", "--workspace", directory,
+                     "--goal", "This task must not start"],
+                    stdin=slave, stdout=slave, stderr=stderr, start_new_session=True,
+                    env={"HOME": directory, "PATH": os.defpath, "TERM": "xterm-256color"},
+                    timeout=10, check=False,
+                )
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            if (
+                refused.returncode != 1
+                or (
+                    stderr == subprocess.PIPE
+                    and (
+                        b"launcher blocks required shutdown signal" not in refused.stderr
+                        or b"no CLI task was started" not in refused.stderr
+                    )
+                )
+                or marker.exists()
+                or select.select([master], [], [], 0)[0]
+                or termios.tcgetattr(slave) != before
+            ):
+                raise RuntimeError("launcher did not refuse an unready viewer without starting a CLI")
+        finally:
+            os.close(slave)
+            os.close(master)
+    if stderr == subprocess.PIPE:
+        print("Unix PTY: task launcher requires a ready viewer before starting the CLI")
+
+
+def smoke_follow_launcher(binary, cli, *, hangup=False):
+    script = Path(__file__).with_name("follow-cli-task.py")
+    replies = [("complete_task", {"result": "fixture completed"})]
+    with tempfile.TemporaryDirectory() as directory, OllamaFixture(replies) as model:
+        root = Path(directory)
+        work = root / "work"
+        work.mkdir()
+        config = root / "krypper"
+        config.mkdir(mode=0o700)
+        profile = config / "provider-profiles.json"
+        with os.fdopen(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump({"version": 1, "profiles": [{
+                "id": "tui-fixture", "label": "Local fixture", "enabled": True,
+                "protocol": "ollama-chat", "endpoint": model.endpoint,
+            }]}, f)
+        master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)
+        process = None
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            process = subprocess.Popen(
+                [sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
+                 "--provider", "tui-fixture", "--model", "fixture-model", "--workspace",
+                 str(work), "--goal", "Complete the fixture", "--max-actions", "1"],
+                stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                env={"HOME": directory, "XDG_CONFIG_HOME": directory,
+                     "PATH": os.defpath, "TERM": "xterm-256color"},
+            )
+            screen = StatusRow(32)
+            screen.feed(wait_for(master, b"read-only"))
+            screen.wait_for(master, b"Task running")
+            if hangup:
+                # Confirm the separate CLI connected before stopping only
+                # the launcher. No reply is sent in this scenario.
+                model.socket.settimeout(5)
+                connection, _ = model.get_request()
+                with connection:
+                    connection.settimeout(5)
+                    if not connection.recv(8192):
+                        raise RuntimeError("fixture CLI did not send its request")
+                    process.send_signal(signal.SIGHUP)
+                    if process.wait(timeout=8) != 128 + signal.SIGHUP:
+                        raise RuntimeError("launcher did not finish handled hangup cleanup")
+                    try:
+                        for _ in range(8):
+                            if not connection.recv(8192):
+                                break
+                        else:
+                            raise RuntimeError("hangup did not close the CLI connection")
+                    except ConnectionResetError:
+                        pass
+                if termios.tcgetattr(slave) != original or list(work.iterdir()):
+                    raise RuntimeError("hangup did not preserve the terminal and workspace")
+            else:
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if process.poll() is not None or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("launcher did not preserve the detached task or terminal")
+                model.step(1)
+                if process.wait(timeout=5) != 0 or list(work.iterdir()):
+                    raise RuntimeError("launcher did not drain the detached task to a clean exit")
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            os.close(slave)
+            os.close(master)
+    if hangup:
+        print("Unix PTY: task launcher closes the separate CLI connection on host hangup")
+    else:
+        print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -1802,7 +1926,11 @@ def main():
     smoke_diff_reply_styles(binary)
     if args.cli_binary:
         check_fragmented_status_row()
-        smoke_live_events(binary, args.cli_binary.resolve(strict=True))
+        cli = args.cli_binary.resolve(strict=True)
+        smoke_live_events(binary, cli)
+        smoke_launcher_requires_viewer(binary)
+        smoke_follow_launcher(binary, cli)
+        smoke_follow_launcher(binary, cli, hangup=True)
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)

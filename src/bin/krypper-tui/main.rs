@@ -94,6 +94,33 @@ fn run() -> io::Result<ExitCode> {
                 ))
             }
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        (Some(take), Some(view), Some(fd), Some(ready))
+            if take == "--take-terminal"
+                && view == "--follow-events-fd"
+                && ready == "--ready-fd" =>
+        {
+            let ready = args.next();
+            let (events, ready) = (
+                fd.to_str().and_then(|value| value.parse::<i32>().ok()),
+                ready
+                    .as_deref()
+                    .and_then(|value| value.to_str())
+                    .and_then(|value| value.parse::<i32>().ok()),
+            );
+            match (events, ready) {
+                (Some(events), Some(ready))
+                    if events >= 3 && ready >= 3 && ready != events && args.next().is_none() =>
+                {
+                    let ready = live::readiness_pipe(ready)?;
+                    run_interactive_with_ready(Some(EventInput::Live(events)), Some(ready))
+                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected distinct live event and readiness descriptors >= 3",
+                )),
+            }
+        }
         (Some(take), Some(view), Some(fd), None)
             if take == "--take-terminal"
                 && (view == "--view-events-fd" || view == "--follow-events-fd") =>
@@ -244,6 +271,13 @@ impl EventView {
 }
 
 fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
+    run_interactive_with_ready(event_input, None)
+}
+
+fn run_interactive_with_ready(
+    event_input: Option<EventInput>,
+    ready: Option<std::fs::File>,
+) -> io::Result<ExitCode> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     if matches!(event_input, Some(EventInput::Recorded(_))) {
         // An interactive terminal cannot make the descriptor backend available.
@@ -296,7 +330,7 @@ fn run_interactive(event_input: Option<EventInput>) -> io::Result<ExitCode> {
         || {
             let mut terminal = Terminal::new(CrosstermBackend::new(display))?;
             match &mut events {
-                Some(events) => view_events(&mut terminal, &shutdown, events),
+                Some(events) => view_events(&mut terminal, &shutdown, events, ready),
                 None => interact(&mut terminal, &shutdown, local.as_ref()),
             }
         },
@@ -512,6 +546,7 @@ fn view_events(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
     events: &mut EventView,
+    mut ready: Option<std::fs::File>,
 ) -> io::Result<ExitCode> {
     let mut viewport = match events {
         EventView::Recorded(_) => view::ReplyViewport::start_at_top(),
@@ -530,6 +565,13 @@ fn view_events(
             terminal.draw(|frame| {
                 view::render_events(frame, heading, status, text, &mut viewport, fold_diffs)
             })?;
+            if let Some(mut pipe) = ready.take() {
+                if let Some(code) = shutdown.exit_code() {
+                    return Ok(code);
+                }
+                // Terminal::draw has flushed the first frame by this point.
+                pipe.write_all(b"R")?;
+            }
             redraw = false;
         }
         if !shutdown.wait_for_event(events.next_poll())? || shutdown.requested() {
