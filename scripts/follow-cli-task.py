@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import selectors
 import signal
 import subprocess
 import sys
@@ -22,26 +23,69 @@ def action_budget(value):
     return count
 
 
-def relay(source, sink):
-    # No partial event is offered to a slow reader. Detach rather than buffer
-    # and always keep draining the authoritative CLI process after detach.
+_POLL_SECONDS = 0.1
+
+
+class Shutdown:
+    def __init__(self):
+        self.signum = None
+
+    def request(self, signum, _frame):
+        # Signal delivery must not interrupt process assignment or cleanup.
+        if self.signum is None:
+            self.signum = signum
+
+    def check(self):
+        if self.signum is not None:
+            raise SystemExit(128 + self.signum)
+
+
+def relay(source, sink, shutdown):
+    # Never offer a partial record to the viewer. Detach rather than buffer
+    # a slow viewer and keep draining until the CLI exits or the host stops.
+    pending = b""
     try:
-        atomic_limit = min(16 * 1024, os.fpathconf(sink, "PC_PIPE_BUF"))
-        while event := source.readline(atomic_limit + 1):
-            if len(event) > atomic_limit or not event.endswith(b"\n"):
-                break
-            try:
-                if os.write(sink, event) != len(event):
-                    break
-            except (BlockingIOError, BrokenPipeError):
-                break
+        limit = min(16 * 1024, os.fpathconf(sink, "PC_PIPE_BUF"))
+        with selectors.DefaultSelector() as ready:
+            ready.register(source, selectors.EVENT_READ)
+            while True:
+                shutdown.check()
+                if not ready.select(_POLL_SECONDS):
+                    continue
+                chunk = os.read(source.fileno(), limit)
+                if not chunk:
+                    return
+                if sink is None:
+                    continue
+                records = (pending + chunk).split(b"\n")
+                pending = records.pop()
+                try:
+                    for event in records:
+                        event += b"\n"
+                        if len(event) > limit or os.write(sink, event) != len(event):
+                            raise BlockingIOError
+                    if len(pending) >= limit:
+                        raise BlockingIOError
+                except (BlockingIOError, BrokenPipeError):
+                    os.close(sink)
+                    sink = None
+                    pending = b""
     finally:
-        os.close(sink)
-    while source.read(8192):
-        pass
+        if sink is not None:
+            os.close(sink)
 
 
-def run(args):
+def wait_child(process, shutdown):
+    while True:
+        shutdown.check()
+        try:
+            return process.wait(timeout=_POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run(args, shutdown):
+    shutdown.check()
     fd, sink = os.pipe()
     producer = viewer = None
     try:
@@ -50,6 +94,7 @@ def run(args):
         viewer = subprocess.Popen(
             [args.tui, "--take-terminal", "--follow-events-fd", str(fd)], pass_fds=(fd,),
         )
+        shutdown.check()
         producer = subprocess.Popen(
             [args.cli, "task", "--json", "--task-start-event", "--task-history-events",
              "--task-outcome-events", "--permission-mode", "ask", "--provider", args.provider,
@@ -58,13 +103,15 @@ def run(args):
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        shutdown.check()
         os.close(fd)
         fd = None
         owned_sink, sink = sink, None
         with producer.stdout:
-            relay(producer.stdout, owned_sink)
-        status = producer.wait()
-        viewer_status = viewer.wait()
+            relay(producer.stdout, owned_sink, shutdown)
+        status = wait_child(producer, shutdown)
+        viewer_status = wait_child(viewer, shutdown)
+        shutdown.check()
         if status:
             print(f"Krypper CLI exited with status {status}; use the CLI directly for diagnostics.",
                   file=sys.stderr)
@@ -87,10 +134,6 @@ def run(args):
                     process.wait()
 
 
-def stop(signum, _frame):
-    raise SystemExit(128 + signum)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=executable, required=True)
@@ -107,12 +150,11 @@ def main():
         parser.error("select an existing absolute workspace directory")
     if not args.provider or not args.model or not args.goal.strip():
         parser.error("provide an explicit provider, model, and nonempty goal")
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGHUP, stop)
+    shutdown = Shutdown()
+    for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, shutdown.request)
     try:
-        return run(args)
-    except KeyboardInterrupt:
-        return 130
+        return run(args, shutdown)
     except OSError as error:
         print(f"Could not run the local viewer host: {error.strerror}", file=sys.stderr)
         return 1
