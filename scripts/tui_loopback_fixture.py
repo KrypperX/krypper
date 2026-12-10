@@ -65,10 +65,15 @@ class _OllamaHandler(BaseHTTPRequestHandler):
                 or request["stream"] is not False
             ):
                 raise ValueError("unexpected local fixture request")
-            name, arguments = next(self.server.replies)
+            reply = next(self.server.replies)
         except (ValueError, KeyError, TypeError, StopIteration, TimeoutError):
             self.send_error(400, "unexpected local fixture request")
             return
+        if reply is None:
+            self.send_error(503, "SYNTHETIC_ONLY-provider-unavailable")
+            self.server.request_count += 1
+            return
+        name, arguments = reply
         body = json.dumps({
             "message": {
                 "role": "assistant",
