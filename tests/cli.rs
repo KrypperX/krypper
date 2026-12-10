@@ -4137,14 +4137,19 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
             path,
         ],
     );
+    let (frontend, task_stdout) = std::os::unix::net::UnixStream::pair().unwrap();
+    let task_stdout = std::os::fd::OwnedFd::from(task_stdout);
     let mut child = first_process
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(task_stdout))
         .stderr(Stdio::piped())
         .spawn()
         .expect("start task with a listening frontend");
-    // Drop the real pipe before allowing the task to reach the pause boundary.
-    drop(child.stdout.take().expect("frontend stdout pipe"));
+    // Shut down the frontend before sending input. Unlike closing one pipe
+    // descriptor, this disconnect is shared by any transient copies in
+    // other processes the parallel test runner is spawning.
+    frontend.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(frontend);
     child
         .stdin
         .take()
