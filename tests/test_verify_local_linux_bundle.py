@@ -386,3 +386,17 @@ class LocalLinuxBundleTest(unittest.TestCase):
         result = self.invoke(install_prefix=link / "new")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(list(writable.iterdir()), [])
+
+
+    def test_successful_install_does_not_clean_up_the_former_staging_name(self):
+        self.install_fixture()
+        spec = importlib.util.spec_from_file_location("bundle_verifier", SCRIPT)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        prefix = self.root / "installed"
+        with self.archive.open("rb") as snapshot:
+            with patch.object(verifier.shutil, "rmtree", wraps=verifier.shutil.rmtree) as cleanup:
+                verifier.install_bundle(snapshot, prefix)
+            cleanup.assert_not_called()
+        self.assertTrue((prefix / "bin" / "krypper").is_file())
+        self.assertEqual(set(self.root.iterdir()), {self.archive, prefix})

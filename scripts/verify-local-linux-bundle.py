@@ -142,12 +142,12 @@ def scan_bundle(stream, staging=None):
 
 
 @contextmanager
-def stage_bundle(snapshot, parent, *, retain=True):
+def stage_bundle(snapshot, parent):
     # The caller chooses an existing directory they control. Create only a
     # fresh, private child there, and never adopt archive permissions.
     staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent)).absolute()
     with ExitStack() as cleanup:
-        cleanup.callback(remove_stage_if_present, staging)
+        cleanup.callback(shutil.rmtree, staging)
         # mkdir applies the inherited umask even to owner bits. Keep only
         # owner permissions, but ensure we can traverse and clean this tree.
         staging.chmod(0o700)
@@ -159,17 +159,7 @@ def stage_bundle(snapshot, parent, *, retain=True):
         with gzip.GzipFile(fileobj=snapshot) as stream:
             scan_bundle(stream, staging)
         yield staging
-        if retain:
-            cleanup.pop_all()
-
-
-def remove_stage_if_present(staging):
-    try:
-        shutil.rmtree(staging)
-    except FileNotFoundError:
-        # A successful atomic installation has moved this private child.
-        if staging.exists():
-            raise
+        cleanup.pop_all()
 
 
 def install_bundle(snapshot, prefix):
@@ -202,7 +192,7 @@ def install_bundle(snapshot, prefix):
         anchored_parent = Path("/proc/self/fd") / str(parent_fd)
         if not os.path.samestat(owner, anchored_parent.stat()):
             raise ValueError("cannot anchor staging to the opened install parent")
-        with stage_bundle(snapshot, anchored_parent, retain=False) as staging:
+        with stage_bundle(snapshot, anchored_parent) as staging:
             checker = Path(__file__).with_name("check-linux-bundle-target.py")
             binaries = sorted(staging / name for name in FILES if name.startswith("bin/"))
             result = subprocess.run(
