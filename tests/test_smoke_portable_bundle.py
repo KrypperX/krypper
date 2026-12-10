@@ -63,6 +63,17 @@ class BundleSourceTest(unittest.TestCase):
         )
         self.assertNotIn("ZIP VERSION matches", result.stdout)
 
+    def test_extracted_cli_help_requires_optional_tui_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            cli, tui = work / "krypper", work / "krypper-tui"
+            result = subprocess.CompletedProcess(
+                [str(cli), "--help"], 0, "usage: krypper [--help]\n", "",
+            )
+            with patch.object(SMOKE.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(RuntimeError, "unexpected help output from extracted krypper"):
+                    SMOKE.check_help(cli, tui, work)
+
     def test_foreign_git_dir_cannot_replace_the_own_checkout_sha(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "own"
