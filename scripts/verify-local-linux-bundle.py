@@ -197,15 +197,17 @@ def install_bundle(snapshot, prefix):
         if owner.st_uid != os.geteuid() or owner.st_mode & 0o022:
             raise ValueError("install parent must be owned by you and not writable by others")
 
-        with stage_bundle(snapshot, parent, retain=False) as staging:
-            if not os.path.samestat(staging.stat(), os.stat(staging.name, dir_fd=parent_fd,
-                                                          follow_symlinks=False)):
-                raise ValueError("install parent changed while staging")
+        # Linux procfs gives the staging helper an inode-anchored path.
+        # Do not resolve this alias or reopen the caller's parent pathname.
+        anchored_parent = Path("/proc/self/fd") / str(parent_fd)
+        if not os.path.samestat(owner, anchored_parent.stat()):
+            raise ValueError("cannot anchor staging to the opened install parent")
+        with stage_bundle(snapshot, anchored_parent, retain=False) as staging:
             checker = Path(__file__).with_name("check-linux-bundle-target.py")
             binaries = sorted(staging / name for name in FILES if name.startswith("bin/"))
             result = subprocess.run(
                 [sys.executable, str(checker), architecture, *map(str, binaries)],
-                capture_output=True, timeout=10, check=False,
+                capture_output=True, timeout=10, check=False, pass_fds=(parent_fd,),
             )
             if result.returncode:
                 raise ValueError("bundle does not contain native Linux executables for this host")

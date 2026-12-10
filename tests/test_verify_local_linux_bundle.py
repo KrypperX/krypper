@@ -366,3 +366,23 @@ class LocalLinuxBundleTest(unittest.TestCase):
             self.assertEqual(list(target.iterdir()), [])
             self.assertTrue(prefix.is_symlink())
             self.assertEqual(set(self.root.iterdir()), {self.archive, target, prefix})
+
+
+    def test_rejects_symlink_and_writable_install_parents(self):
+        self.install_fixture()
+        writable = self.root / "writable"
+        writable.mkdir()
+        link = self.root / "linked"
+        link.symlink_to(writable, target_is_directory=True)
+        for mode in (0o720, 0o702):
+            writable.chmod(mode)
+            for parent in (writable, link):
+                with self.subTest(mode=mode, parent=parent):
+                    result = self.invoke(install_prefix=parent / "new")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(list(writable.iterdir()), [])
+
+        writable.chmod(0o700)
+        result = self.invoke(install_prefix=link / "new")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(writable.iterdir()), [])
