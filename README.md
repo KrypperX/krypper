@@ -49,9 +49,15 @@ See the [CLI and runtime reference](docs/CLI_REFERENCE.md) for scope, prerequisi
 
 ## Quick start
 
-### 1. Build from source
+### 1. Get Krypper CLI
 
-Requires Rust and Cargo. The [contributing guide](CONTRIBUTING.md) describes the supported toolchain. Build from a source checkout; the Cargo package is not configured for registry publication. Use the same Git revision and the checked-in lockfile when repeating a build.
+Krypper is in development. No official installer or package-manager release is
+available yet. If you already have a locally built CLI/TUI test bundle, use its
+`krypper` executable (or `krypper.exe` on Windows) and keep any bundled
+companion executables beside it. Otherwise build from source.
+
+Install the Rust toolchain described in [CONTRIBUTING.md](CONTRIBUTING.md), then
+run:
 
 ```sh
 git clone https://github.com/KrypperX/krypper.git
@@ -59,33 +65,49 @@ cd krypper
 cargo build --release --locked
 ```
 
-The executable is `target/release/krypper`. To work in another directory, change to that workspace and invoke the executable using its absolute path, or add its directory to your PATH.
+### 2. Open the CLI
 
-### 2. Explore a workspace
-
-Run these commands from the cloned repository:
+From the source checkout on Linux or macOS:
 
 ```sh
-./target/release/krypper list
-./target/release/krypper show README.md
+./target/release/krypper --version
 ```
 
-### 3. Run your first task
+From the source checkout in Windows PowerShell:
+
+```powershell
+.\target\release\krypper.exe --version
+```
+
+If you put the executable on your `PATH`, use `krypper` instead of the path
+above.
+
+### 3. Run your first task without an API key
+
+On Linux or macOS:
 
 ```sh
-./target/release/krypper task --no-config --goal "Inspect this workspace" --max-actions 3
+./target/release/krypper task --no-config --goal "Try Krypper" --max-actions 1
 ```
 
-This is a caller-directed task: `--no-config` ignores saved model and permission settings, so the example makes no model request. When prompted, enter an action such as `list`, `read README.md`, or `complete Workspace inspected`. The goal is not automatically executed by a model in caller-directed mode.
+In Windows PowerShell:
+
+```powershell
+.\target\release\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1
+```
+
+At the action prompt, enter `complete Hello from Krypper`. You should see
+`Task outcome: succeeded`. This example makes no model request and does not edit
+the workspace. The caller supplies the action; Krypper does not interpret the
+goal as a model prompt in this mode.
 
 ### 4. Connect a model (optional)
 
-```sh
-./target/release/krypper models
-./target/release/krypper setup
-```
-
-Choose a supported provider and model, then follow the [model-backed task instructions](docs/CLI_REFERENCE.md) to run with a configured model. Keep credentials local and review the provider's data handling before sending workspace context.
+Run `krypper setup`, or run `setup` using the executable path shown above if
+Krypper is not on your `PATH`. Select a supported provider and model. Then
+follow the [model-backed task instructions](docs/CLI_REFERENCE.md) to run a
+model-directed task instead of entering actions yourself. Keep credentials local
+and check the provider's data handling before sending workspace context.
 
 ## Commands at a glance
 
