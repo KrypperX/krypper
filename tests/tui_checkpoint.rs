@@ -34,6 +34,14 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
         text.contains("--read-local WORKSPACE"),
         offers_read_only_modes
     );
+    assert_eq!(
+        text.contains("KRYPPER_TUI_REDUCED_MOTION=1"),
+        offers_read_only_modes
+    );
+    if offers_read_only_modes {
+        assert!(text.contains("hide the local working dot"));
+        assert!(text.contains("keeping the task status visible"));
+    }
     let short = invoke(&["-h"]);
     assert!(short.status.success());
     assert!(short.stderr.is_empty());

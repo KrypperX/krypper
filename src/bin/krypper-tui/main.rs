@@ -151,7 +151,9 @@ fn write_help(mut output: impl Write) -> io::Result<()> {
          Local task pilot (Linux and macOS):\n  \
          krypper-tui --take-terminal --read-local WORKSPACE\n\n\
          Submit one relative file path at a time from an absolute workspace.\n\
-         No model, file contents, or workspace changes."
+         No model, file contents, or workspace changes.\n\
+         Set KRYPPER_TUI_REDUCED_MOTION=1 to hide the local working dot\n\
+         while keeping the task status visible."
     )?;
     output.flush()
 }
