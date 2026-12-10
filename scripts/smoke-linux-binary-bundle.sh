@@ -81,6 +81,26 @@ case "$cli_version_line" in
 esac
 printf 'krypper-tui %s\n' "${cli_version_line#krypper }" > "$work/expected-tui-version"
 cmp "$work/expected-tui-version" "$work/extracted-tui-version"
+mkdir "$work/help-home"
+env -i HOME="$work/help-home" PATH="$work/runtime-path" \
+  "$work/extracted/bin/krypper" --help </dev/null > "$work/cli-help" 2> "$work/cli-help.stderr"
+env -i HOME="$work/help-home" PATH="$work/runtime-path" \
+  "$work/extracted/bin/krypper-tui" --help </dev/null > "$work/tui-help" 2> "$work/tui-help.stderr"
+grep -Fxq '  krypper-tui --help' "$work/cli-help"
+grep -Fxq '  krypper-tui --take-terminal' "$work/tui-help"
+test ! -s "$work/cli-help.stderr"
+test ! -s "$work/tui-help.stderr"
+if LC_ALL=C grep -q $'\e' "$work/cli-help" "$work/tui-help"; then
+  printf '%s\n' 'Unexpected terminal escapes in extracted help.' >&2
+  exit 1
+fi
+# nullglob/dotglob also catch writes to hidden files without invoking user tools.
+(
+  shopt -s nullglob dotglob
+  files=("$work/help-home"/* "$work/workspace"/*)
+  test "${#files[@]}" -eq 0
+)
+printf '%s\n' 'Extracted Linux CLI and TUI help verified without an interactive terminal'
 printf '%s\n' 'create smoke.txt installed bundle' 'complete done' |
   run_krypper task --no-config --goal "Check the local bundle" --max-actions 2 > "$work/outcome"
 grep -Fx 'Task outcome: succeeded' "$work/outcome"
