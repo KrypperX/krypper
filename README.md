@@ -84,13 +84,19 @@ above.
 
 ### 3. Run your first task without an API key
 
-On Linux or macOS:
+If Krypper is on your `PATH` (for example, from a local test bundle), run:
+
+```sh
+krypper task --no-config --goal "Try Krypper" --max-actions 1
+```
+
+For a source build on Linux or macOS:
 
 ```sh
 ./target/release/krypper task --no-config --goal "Try Krypper" --max-actions 1
 ```
 
-In Windows PowerShell:
+For a source build in Windows PowerShell:
 
 ```powershell
 .\target\release\krypper.exe task --no-config --goal "Try Krypper" --max-actions 1
@@ -102,6 +108,10 @@ the workspace. The caller supplies the action; Krypper does not interpret the
 goal as a model prompt in this mode.
 
 ### 4. Connect a model (optional)
+
+Native Windows can run the caller-directed example above, but its workspace
+backend cannot run model-directed tasks. On Windows, use the Linux workflow
+inside WSL2 for the model-directed task.
 
 Run `krypper setup`, or run `setup` using the executable path shown above if
 Krypper is not on your `PATH`. Select a supported provider and model. Then
