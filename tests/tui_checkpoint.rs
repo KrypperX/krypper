@@ -22,6 +22,26 @@ fn cli_help_points_to_optional_tui_without_launching_it() {
 }
 
 #[test]
+fn opt_in_build_exposes_the_same_offline_provider_directory_to_frontends() {
+    let workspace = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_krypper"))
+        .current_dir(workspace.path())
+        .args(["providers", "--provider", "nvidia", "--json"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let from_cli: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let shared = krypper::frontend::provider_directory::browse().unwrap();
+    let from_contract: Vec<_> = shared.iter().filter(|row| row.matches("nvidia")).collect();
+    assert_eq!(from_contract.len(), 1);
+    assert_eq!(from_cli, serde_json::to_value(&from_contract).unwrap());
+    assert!(from_contract[0].connection_methods.is_empty());
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn tui_help_is_available_without_taking_over_a_terminal() {
     let workspace = tempfile::tempdir().unwrap();
     let invoke = |args: &[&str]| {

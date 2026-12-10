@@ -277,7 +277,7 @@ fn help_prints_usage_and_succeeds() {
     assert!(output.status.success());
     let text = stdout(&output);
     assert!(text.contains("usage: krypper"));
-    assert!(text.contains("{show,list,write,task,task-history,models,context,setup}"));
+    assert!(text.contains("{show,list,write,task,task-history,models,providers,context,setup}"));
     assert!(text.contains("--version"));
     assert!(text.contains("If you installed the separate, optional krypper-tui binary"));
     assert!(text.lines().any(|line| line == "  krypper-tui --help"));
@@ -308,7 +308,75 @@ fn missing_command_prints_usage_and_fails() {
     let output = run(None, &[]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("usage: krypper"));
-    assert!(stderr(&output).contains("{show,list,write,task,task-history,models,context,setup}"));
+    assert!(stderr(&output)
+        .contains("{show,list,write,task,task-history,models,providers,context,setup}"));
+}
+
+#[test]
+fn providers_browse_offline_without_using_account_settings() {
+    use std::collections::BTreeSet;
+
+    let workspace = TempDir::new();
+    let config_path = workspace.path().join("config.toml");
+    let invalid_config = b"synthetic-private-value = [invalid";
+    fs::write(&config_path, invalid_config).unwrap();
+    let mut cmd = command(Some(workspace.path()), &["providers", "--json"]);
+    cmd.env("KRYPPER_CONFIG", &config_path);
+    cmd.env("OPENAI_API_KEY", "example-sensitive-value-never-print");
+    let output = cmd.output().expect("browse providers");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(output.stderr.is_empty());
+    let text = stdout(&output);
+    assert!(!text.contains("example-sensitive-value-never-print"));
+    assert!(!text.contains("synthetic-private-value"));
+    assert!(!text.contains("https://"));
+    let rows: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+    let entry = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+    let represented: BTreeSet<_> = rows
+        .iter()
+        .flat_map(|row| row["catalog_ids"].as_array().unwrap())
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    for model in krypper::catalog_data::models().unwrap() {
+        assert!(
+            represented.contains(model.provider.as_str()),
+            "{}",
+            model.provider
+        );
+    }
+    assert_eq!(entry("nvidia")["connection_methods"], serde_json::json!([]));
+    assert_eq!(
+        entry("openai")["connection_methods"],
+        serde_json::json!(["api_key"])
+    );
+    assert_eq!(
+        entry("ollama")["connection_methods"],
+        serde_json::json!(["local_runtime"])
+    );
+    assert!(rows
+        .iter()
+        .all(|row| row["configured"].is_null() && row["live_verified"].is_null()));
+    assert_eq!(fs::read(config_path).unwrap(), invalid_config);
+    assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn providers_filter_by_catalog_id_and_reject_unknown_or_duplicate_options() {
+    let output = run(None, &["providers", "--provider", "google", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "gemini");
+    for args in [
+        &["providers", "--provider", "not-a-listed-provider"][..],
+        &["providers", "--provider", "--json"][..],
+        &["providers", "--json", "--json"][..],
+    ] {
+        let output = run(None, args);
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(output.stdout.is_empty());
+        assert!(stderr(&output).contains("usage: krypper providers"));
+    }
 }
 
 #[test]

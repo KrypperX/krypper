@@ -16,6 +16,7 @@ mod model_selection;
 mod models;
 mod outcome;
 mod provider_profiles;
+mod providers;
 mod settings;
 mod setup;
 mod setup_probe;
@@ -134,6 +135,7 @@ fn run_with(
         "task" => run_task(arguments, input, output, error),
         "task-history" => task_history::run(arguments, output, error),
         "models" => models::run(arguments, output, error),
+        "providers" => providers::run(arguments, output, error),
         "context" => context::run(arguments, output, error),
         "setup" => setup::run(arguments, input, output, error),
         _ if command_name.starts_with('-') => usage_error(
@@ -145,7 +147,7 @@ fn run_with(
             error,
             None,
             &format!(
-                "invalid choice: '{command_name}' (choose from 'show', 'list', 'write', 'task', 'task-history', 'models', 'context', 'setup')"
+                "invalid choice: '{command_name}' (choose from 'show', 'list', 'write', 'task', 'task-history', 'models', 'providers', 'context', 'setup')"
             ),
         ),
     }
