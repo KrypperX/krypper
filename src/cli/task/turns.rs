@@ -340,6 +340,9 @@ pub(super) fn run_task_turns(
                                     cancellation,
                                 )
                             };
+                            // Measure the decision, not delivery to a slow consumer.
+                            let usage_elapsed_ms = model_usage_jsonl
+                                .then(|| model_started.elapsed().as_millis() as u64);
                             if task_cancellation_requested(cancellation) {
                                 return selection_without_id(WorkspaceAction::Cancel);
                             }
@@ -387,7 +390,7 @@ pub(super) fn run_task_turns(
                                 None
                             };
                             if let (Some((provider, model)), Some(usage)) =
-                                (final_usage_route, usage)
+                                (final_usage_route.filter(|_| output_error.is_none()), usage)
                             {
                                 let event = StreamEvent::TaskModelUsageFinal {
                                     task_id: task_id.to_string(),
@@ -406,14 +409,11 @@ pub(super) fn run_task_turns(
                                     write_stream_event(writers, &mut stream_event_sequence, event)
                                 {
                                     record_output_error(&mut output_error, cause);
-                                    return selection_without_id(WorkspaceAction::Unsupported {
-                                        action: "unable to display task model usage event"
-                                            .to_owned(),
-                                    });
+                                    // A delivery failure must not replace the provider action.
+                                    // Reconciliation and an accepted pause still run below.
                                 }
                             }
-                            if model_usage_jsonl {
-                                let elapsed_ms = model_started.elapsed().as_millis() as u64;
+                            if let Some(elapsed_ms) = usage_elapsed_ms {
                                 let event = model_usage_diagnostic(decisions, elapsed_ms, usage);
                                 if let Err(cause) =
                                     writeln!(writers.diagnostic(), "KRYPPER_MODEL_USAGE {event}")
@@ -1217,38 +1217,43 @@ mod text_stream_tests {
         (stdout, turn, calls)
     }
 
-    #[test]
-    fn task_model_usage_event_reports_only_opted_in_final_provider_counts() {
-        struct UsageProbe {
-            report: Option<ModelTokenUsage>,
-            ready: bool,
-        }
-        impl BoundedDecisionSource for UsageProbe {
-            fn choose_action(
-                &mut self,
-                _goal: &str,
-                _observations: &[WorkspaceObservation],
-            ) -> WorkspaceAction {
-                self.ready = true;
+    struct UsageProbe {
+        report: Option<ModelTokenUsage>,
+        ready: bool,
+        continue_after_usage: bool,
+    }
+    impl BoundedDecisionSource for UsageProbe {
+        fn choose_action(
+            &mut self,
+            _goal: &str,
+            _observations: &[WorkspaceObservation],
+        ) -> WorkspaceAction {
+            self.ready = true;
+            if self.continue_after_usage {
+                WorkspaceAction::Continue
+            } else {
                 WorkspaceAction::Complete {
                     result: "task done".to_owned(),
                 }
             }
         }
-        impl ProviderDecisionSource for UsageProbe {
-            fn supports_text_deltas(&self) -> bool {
-                true
-            }
-
-            fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
-                if self.ready {
-                    self.report.take()
-                } else {
-                    None
-                }
-            }
+    }
+    impl ProviderDecisionSource for UsageProbe {
+        fn supports_text_deltas(&self) -> bool {
+            true
         }
 
+        fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+            if self.ready {
+                self.report.take()
+            } else {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn task_model_usage_event_reports_only_opted_in_final_provider_counts() {
         let usage = ModelTokenUsage {
             prompt_tokens: Some(5),
             completion_tokens: Some(2),
@@ -1268,6 +1273,7 @@ mod text_stream_tests {
                 UsageProbe {
                     report,
                     ready: false,
+                    continue_after_usage: false,
                 },
             );
             let (result, _, task_id, _) = drive_text_source_to_outputs(
@@ -1419,6 +1425,58 @@ mod text_stream_tests {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn task_model_usage_delivery_failure_preserves_success_and_pause_checkpoint() {
+        for accepted_pause in [false, true] {
+            let root = crate::test_support::TempDir::with_prefix("krypper-usage-checkpoint-");
+            let checkpoint = root.path().join("paused.json");
+            let mut stdout = BrokenJsonlWriter { writes: 0 };
+            let mut stderr = Vec::new();
+            let source = ModelDecisionSource::from_source_for_test(
+                AdapterId::new("usage-fixture"),
+                UsageProbe {
+                    report: Some(ModelTokenUsage {
+                        prompt_tokens: Some(3),
+                        ..ModelTokenUsage::default()
+                    }),
+                    ready: false,
+                    continue_after_usage: accepted_pause,
+                },
+            );
+            let (result, session, task, workspace) = drive_text_source_to_outputs(
+                source,
+                false,
+                accepted_pause.then_some(checkpoint.as_path()),
+                accepted_pause,
+                true,
+                TestTaskOutput {
+                    stdout: &mut stdout,
+                    stderr: &mut stderr,
+                    usage_route: Some(("groq", "model")),
+                    model_usage_jsonl: true,
+                },
+            );
+            let error = result
+                .err()
+                .expect("usage output failure remains visible to the caller");
+            assert!(error.to_string().contains("JSONL consumer disconnected"));
+            let diagnostic = String::from_utf8(stderr).unwrap();
+            assert_eq!(diagnostic.matches("KRYPPER_MODEL_USAGE ").count(), 1);
+            assert!(stdout.writes >= 1);
+            let state = session.get_task(task).unwrap().state();
+            if accepted_pause {
+                assert_eq!(state, TaskState::Running);
+                let bytes = std::fs::read(&checkpoint).expect("accepted pause is saved");
+                let restored =
+                    TaskSession::restore_checkpoint_in_workspace(&bytes, workspace.path()).unwrap();
+                assert!(restored.get_task(task).is_some());
+            } else {
+                assert_eq!(state, TaskState::Succeeded);
+                assert!(!checkpoint.exists());
+            }
         }
     }
 

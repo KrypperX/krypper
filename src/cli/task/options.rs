@@ -1,6 +1,6 @@
 use super::super::model_selection::{parse_provider_selection, ProviderSelection};
 use super::verified_task::normalize_verification_path;
-use crate::brain::{provider_descriptor, ModelProvider};
+use crate::brain::{provider_descriptor, ModelProvider, OpenAiCompatibleProvider};
 use crate::harness::context::MAX_OBSERVATION_BYTES;
 use crate::harness::verification::MAX_COMPLETION_CHECKS;
 use crate::tools::permission_policy::PermissionMode;
@@ -406,9 +406,21 @@ pub(super) fn parse_task_arguments(
                 _
             )))
         );
+        let is_workers_ai_route = matches!(
+            provider,
+            Some(ProviderSelection::BuiltIn(ModelProvider::OpenAiCompatible(
+                OpenAiCompatibleProvider::Cloudflare
+                    | OpenAiCompatibleProvider::CloudflareAiGateway,
+            )))
+        );
         let bounded_model_id = model.as_deref().is_some_and(|name| {
+            let stem = if is_workers_ai_route {
+                name.strip_prefix("@cf/").unwrap_or(name)
+            } else {
+                name
+            };
             name.len() <= 256
-                && name
+                && stem
                     .as_bytes()
                     .first()
                     .is_some_and(u8::is_ascii_alphanumeric)
@@ -492,6 +504,28 @@ mod usage_tests {
             arguments.final_usage_route(),
             Some(("groq", "openai/gpt-oss-120b"))
         );
+        for provider in ["cloudflare", "cloudflare-ai-gateway"] {
+            let model = "@cf/meta/llama-3.1-8b-instruct";
+            let arguments = parse(&[
+                "--json",
+                "--task-model-usage-events",
+                "--provider",
+                provider,
+                "--model",
+                model,
+            ])
+            .unwrap();
+            assert_eq!(arguments.final_usage_route(), Some((provider, model)));
+        }
+        assert!(parse(&[
+            "--json",
+            "--task-model-usage-events",
+            "--provider",
+            "cloudflare",
+            "--model",
+            "@cf/",
+        ])
+        .is_err());
         for args in [
             vec![
                 "--task-model-usage-events",
