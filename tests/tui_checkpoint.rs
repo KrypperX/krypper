@@ -4,6 +4,24 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 #[test]
+fn cli_help_points_to_optional_tui_without_launching_it() {
+    let workspace = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_krypper"))
+        .current_dir(workspace.path())
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("If you installed the separate, optional krypper-tui binary"));
+    assert!(text.lines().any(|line| line == "  krypper-tui --help"));
+    assert!(!text.contains('\x1b'));
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn tui_help_is_available_without_taking_over_a_terminal() {
     let workspace = tempfile::tempdir().unwrap();
     let invoke = |args: &[&str]| {

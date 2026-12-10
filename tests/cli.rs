@@ -272,11 +272,17 @@ fn assert_lifecycle_transitions(output: &str, terminal_state: &str) {
 
 #[test]
 fn help_prints_usage_and_succeeds() {
-    let output = run(None, &["--help"]);
+    let directory = TempDir::new();
+    let output = run(Some(directory.path()), &["--help"]);
     assert!(output.status.success());
-    assert!(stdout(&output).contains("usage: krypper"));
-    assert!(stdout(&output).contains("{show,list,write,task,task-history,models,context,setup}"));
-    assert!(stdout(&output).contains("--version"));
+    let text = stdout(&output);
+    assert!(text.contains("usage: krypper"));
+    assert!(text.contains("{show,list,write,task,task-history,models,context,setup}"));
+    assert!(text.contains("--version"));
+    assert!(text.contains("If you installed the separate, optional krypper-tui binary"));
+    assert!(text.lines().any(|line| line == "  krypper-tui --help"));
+    assert!(output.stderr.is_empty());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
 }
 
 #[test]
