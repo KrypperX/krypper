@@ -61,18 +61,18 @@ impl ProviderDirectoryEntry {
 /// Joins the shipped model snapshot to trusted built-ins. Does not load user
 /// settings, inspect credentials, refresh the catalog, or make a request.
 pub fn browse() -> io::Result<Vec<ProviderDirectoryEntry>> {
-    let models = catalog_data::models().map_err(|_| {
+    let index = catalog_data::embedded_model_index().map_err(|_| {
         io::Error::new(io::ErrorKind::InvalidData, "invalid embedded model catalog")
     })?;
     let mut counts = BTreeMap::new();
-    for model in models {
-        if !is_catalog_id(&model.provider) {
+    for (id, models) in index.catalog_providers() {
+        if !is_catalog_id(id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid provider ID in embedded model catalog",
             ));
         }
-        *counts.entry(model.provider).or_insert(0) += 1;
+        counts.insert(id.to_owned(), models.len());
     }
     Ok(join(&counts, provider_descriptors()))
 }
