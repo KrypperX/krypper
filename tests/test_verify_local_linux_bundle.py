@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -241,3 +242,22 @@ class LocalLinuxBundleTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Bundle verification failed", result.stderr)
         self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+
+    def test_stage_prints_path_bytes_independent_of_text_stdout_encoding(self):
+        self.write_archive()
+        parent = self.root / "space and ภาษา"
+        parent.mkdir()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.archive),
+             "--expected-sha256", digest, "--stage-under", str(parent)],
+            cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "utf-16"},
+            check=False, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.endswith(b"\n"))
+        staged = Path(os.fsdecode(result.stdout[:-1]))
+        self.assertEqual(staged.parent, parent)
+        self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])

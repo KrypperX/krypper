@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tarfile
 import tempfile
 import zlib
@@ -175,7 +176,9 @@ def main():
                 print("Local bundle SHA-256 and layout verified", flush=True)
             else:
                 with stage_bundle(snapshot, args.stage_under) as staging:
-                    print(staging, flush=True)
+                    # A shell consumes a pathname, not locale-dependent text.
+                    sys.stdout.buffer.write(os.fsencode(staging) + b"\n")
+                    sys.stdout.buffer.flush()
     except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
         parser.exit(1, f"Bundle verification failed: {error}\n")
 
