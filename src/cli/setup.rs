@@ -22,9 +22,10 @@ use status::show_status;
 use super::config::{load_model_defaults, RoutingMode};
 use super::help::{usage_error, write_setup_help};
 use super::settings::{
-    load_credentials, load_legacy_credentials, lock_provider_settings, save_credentials,
-    save_credentials_after_approved_migration, save_model_configuration, user_settings_paths,
-    CredentialStore, CredentialStoreError, UserSettingsPaths, NVIDIA_NIM_API_KEY,
+    ensure_shared_credentials_unchanged, load_credentials, load_legacy_credentials,
+    lock_provider_settings, save_credentials, save_credentials_after_approved_migration,
+    save_model_configuration, user_settings_paths, CredentialStore, CredentialStoreError,
+    UserSettingsPaths, NVIDIA_NIM_API_KEY,
 };
 use super::setup_probe::test_connection;
 use crate::brain::ProviderDescriptor;
@@ -261,6 +262,23 @@ fn configure_with_credentials(
             );
         }
         Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+    }
+    if nvidia_nim {
+        match ensure_shared_credentials_unchanged(
+            &paths.credentials,
+            &credentials,
+            migration_approved,
+        ) {
+            Ok(()) => {}
+            Err(CredentialStoreError::StaleStore(_)) => {
+                return usage_error(
+                    error,
+                    Some("setup"),
+                    "shared credentials changed during setup; run `krypper setup` again",
+                );
+            }
+            Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+        }
     }
     let save_result = (|| {
         if migration_approved {

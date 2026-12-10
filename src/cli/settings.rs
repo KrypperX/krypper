@@ -570,6 +570,33 @@ pub(super) fn load_legacy_credentials(
     }
 }
 
+// Call under the provider settings lock, before committing a setup that
+// confirmed this shared store but may not invoke its guarded writer.
+pub(super) fn ensure_shared_credentials_unchanged(
+    path: &Path,
+    expected: &CredentialStore,
+    expected_legacy: bool,
+) -> Result<(), CredentialStoreError> {
+    let unchanged = match load_credentials(path) {
+        Ok(Some(current)) => {
+            !expected_legacy
+                && current.key_reference == expected.key_reference
+                && current.values == expected.values
+        }
+        Ok(None) => !expected_legacy && expected.key_reference.is_none() && expected.is_empty(),
+        Err(CredentialStoreError::LegacyPlaintext(_)) if expected_legacy => {
+            load_legacy_credentials(path)?.values == expected.values
+        }
+        Err(CredentialStoreError::LegacyPlaintext(_)) => false,
+        Err(error) => return Err(error),
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(CredentialStoreError::StaleStore(path.to_owned()))
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum ModelConfigurationWriteError {
     UnsupportedProvider,

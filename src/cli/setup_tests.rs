@@ -622,6 +622,23 @@ fn nvidia_unreadable_store_does_not_hide_unrelated_setup_status() {
 
 #[test]
 fn nvidia_setup_refuses_to_restore_defaults_after_reset_at_confirmation() {
+    assert_nvidia_setup_rejects_reset_at_confirmation(true, false);
+}
+
+#[test]
+fn nvidia_setup_refuses_to_save_after_reset_without_model_defaults() {
+    assert_nvidia_setup_rejects_reset_at_confirmation(false, false);
+}
+
+#[test]
+fn nvidia_setup_refuses_to_migrate_legacy_credentials_removed_by_reset() {
+    assert_nvidia_setup_rejects_reset_at_confirmation(false, true);
+}
+
+fn assert_nvidia_setup_rejects_reset_at_confirmation(
+    has_model_defaults: bool,
+    legacy_shared_store: bool,
+) {
     use std::io::Cursor;
 
     struct ResetAtConfirmation<'a> {
@@ -647,20 +664,36 @@ fn nvidia_setup_refuses_to_restore_defaults_after_reset_at_confirmation() {
 
     let directory = crate::test_support::TempDir::new();
     let paths = settings_paths(&directory);
-    let mut existing = CredentialStore::empty();
-    existing.insert("OPENAI_API_KEY", "synthetic-existing-key".to_owned());
-    save_credentials(&paths.credentials, &mut existing).unwrap();
-    save_model_configuration(
-        &paths.model,
-        "openai",
-        "gpt-4.1",
-        RoutingMode::Automatic,
-        true,
-        Some(1_000_000),
-    )
-    .unwrap();
+    if legacy_shared_store {
+        super::super::settings::write_private_file(
+            &paths.credentials,
+            br#"{"OPENAI_API_KEY":"synthetic-existing-key"}"#,
+            "credential store",
+        )
+        .unwrap();
+    } else {
+        let mut existing = CredentialStore::empty();
+        existing.insert("OPENAI_API_KEY", "synthetic-existing-key".to_owned());
+        save_credentials(&paths.credentials, &mut existing).unwrap();
+    }
+    if has_model_defaults {
+        save_model_configuration(
+            &paths.model,
+            "openai",
+            "gpt-4.1",
+            RoutingMode::Automatic,
+            true,
+            Some(1_000_000),
+        )
+        .unwrap();
+    }
+    let prefix: &[u8] = if legacy_shared_store {
+        b"y\ny\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n"
+    } else {
+        b"y\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n"
+    };
     let mut input = ResetAtConfirmation {
-        prefix: Cursor::new(&b"y\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n"[..]),
+        prefix: Cursor::new(prefix),
         confirm: Cursor::new(&b"y\nn\n"[..]),
         paths: &paths,
         reset: false,
@@ -681,7 +714,7 @@ fn nvidia_setup_refuses_to_restore_defaults_after_reset_at_confirmation() {
     .unwrap();
     assert!(input.reset);
     assert_eq!(result, 2);
-    assert!(String::from_utf8_lossy(&error).contains("settings changed during setup"));
+    assert!(String::from_utf8_lossy(&error).contains("changed during setup"));
     assert!(!paths.model.exists());
     assert!(!paths.credentials.exists());
     assert!(!paths.nvidia_nim_credentials().exists());
