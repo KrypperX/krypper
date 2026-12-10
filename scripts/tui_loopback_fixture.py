@@ -22,11 +22,13 @@ class OllamaFixture(HTTPServer):
 
 
 class _OllamaHandler(BaseHTTPRequestHandler):
+    # Also bound header parsing, which runs before do_POST.
+    timeout = 5
+
     def log_message(self, *_):
         pass
 
     def do_POST(self):
-        self.connection.settimeout(5)
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 64 * 1024:
