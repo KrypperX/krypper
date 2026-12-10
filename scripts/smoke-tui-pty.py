@@ -1834,9 +1834,9 @@ def smoke_launcher_requires_viewer(binary, *, stderr=subprocess.PIPE):
         print("Unix PTY: task launcher requires a ready viewer before starting the CLI")
 
 
-def smoke_follow_launcher(binary, cli, *, hangup=False):
+def smoke_follow_launcher(binary, cli, *, hangup=False, provider_error=False):
     script = Path(__file__).with_name("follow-cli-task.py")
-    replies = [("complete_task", {"result": "fixture completed"})]
+    replies = [None if provider_error else ("complete_task", {"result": "fixture completed"})]
     with tempfile.TemporaryDirectory() as directory, OllamaFixture(replies) as model:
         root = Path(directory)
         work = root / "work"
@@ -1858,7 +1858,8 @@ def smoke_follow_launcher(binary, cli, *, hangup=False):
                 [sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
                  "--provider", "tui-fixture", "--model", "fixture-model", "--workspace",
                  str(work), "--goal", "Complete the fixture", "--max-actions", "1"],
-                stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                stdin=slave, stdout=slave,
+                stderr=subprocess.PIPE if provider_error else slave, start_new_session=True,
                 env={"HOME": directory, "XDG_CONFIG_HOME": directory,
                      "PATH": os.defpath, "TERM": "xterm-256color"},
             )
@@ -1892,9 +1893,26 @@ def smoke_follow_launcher(binary, cli, *, hangup=False):
                 wait_for(master, b"\x1b[?1049l")
                 if process.poll() is not None or termios.tcgetattr(slave) != original:
                     raise RuntimeError("launcher did not preserve the detached task or terminal")
+                # Release the fixture only after the viewer has detached and
+                # the launcher is still responsible for the pending CLI.
                 model.step(1)
-                if process.wait(timeout=5) != 0 or list(work.iterdir()):
+                if provider_error:
+                    _, diagnostics = process.communicate(timeout=5)
+                    expected = b"Krypper CLI exited with status 1; use the CLI directly for diagnostics."
+                    end = b"<detached-failure-output-end>"
+                    if os.write(slave, end) != len(end):
+                        raise RuntimeError("could not mark the detached launcher output")
+                    tail = wait_for(master, end, timeout=5)
+                    if (
+                        process.returncode != 1
+                        or diagnostics.splitlines() != [expected]
+                        or b"SYNTHETIC_ONLY-provider-unavailable" in tail
+                    ):
+                        raise RuntimeError("launcher did not preserve failure without raw diagnostics")
+                elif process.wait(timeout=5) != 0:
                     raise RuntimeError("launcher did not drain the detached task to a clean exit")
+                if termios.tcgetattr(slave) != original or list(work.iterdir()):
+                    raise RuntimeError("detached task changed the terminal or workspace")
         finally:
             if process is not None and process.poll() is None:
                 process.terminate()
@@ -1903,6 +1921,8 @@ def smoke_follow_launcher(binary, cli, *, hangup=False):
             os.close(master)
     if hangup:
         print("Unix PTY: task launcher closes the separate CLI connection on host hangup")
+    elif provider_error:
+        print("Unix PTY: task launcher returns the CLI failure after viewer exit without raw diagnostics")
     else:
         print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
 
@@ -1931,6 +1951,7 @@ def main():
         smoke_launcher_requires_viewer(binary)
         smoke_follow_launcher(binary, cli)
         smoke_follow_launcher(binary, cli, hangup=True)
+        smoke_follow_launcher(binary, cli, provider_error=True)
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)
