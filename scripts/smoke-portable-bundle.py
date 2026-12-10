@@ -43,6 +43,32 @@ def version(binary, name, cwd):
     return value
 
 
+
+def check_help(cli, tui, work):
+    workspace = work / "help-workspace"
+    home = work / "help-home"
+    runtime_path = work / "help-path"
+    for directory in (workspace, home, runtime_path):
+        directory.mkdir()
+    env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR") if name in os.environ}
+    env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(runtime_path),
+               TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+    for binary, expected in (
+        (cli, "krypper-tui --help"),
+        (tui, "krypper-tui --take-terminal"),
+    ):
+        result = subprocess.run(
+            [str(binary), "--help"], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, check=True, timeout=10, text=True, encoding="utf-8",
+        )
+        if (expected not in {line.strip() for line in result.stdout.splitlines()}
+                or result.stderr or "\x1b" in result.stdout):
+            raise RuntimeError(f"unexpected help output from extracted {binary.name}")
+    if any(workspace.iterdir()) or any(home.iterdir()):
+        raise RuntimeError("extracted CLI/TUI help wrote to the workspace or home")
+    print("Extracted CLI and TUI help verified without an interactive terminal")
+
+
 def check_workspace_unavailable(binary, work):
     workspace = work / "task"
     home = work / "task-home"
@@ -174,6 +200,7 @@ def main():
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
         print(f"ZIP VERSION matches extracted CLI and TUI: {cli_version}")
         print(f"ZIP source checkout verified: {revision}")
+        check_help(cli, tui, work)
         if args.check_workspace_unavailable:
             check_workspace_unavailable(cli, work)
         if args.native_pty:
