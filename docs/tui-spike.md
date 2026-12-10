@@ -246,6 +246,28 @@ pipe. On viewer close or backpressure, detach that relay and keep draining
 the producer until it finishes. The viewer does not supply this relay or
 change the CLI's existing behavior when its output is disconnected.
 
+To start and follow one explicitly configured CLI task without setting up
+descriptors by hand, run the optional source-checkout helper from a standalone
+Linux or macOS terminal. Replace the provider and model with a route you have
+already configured. Set `WORKSPACE` to an existing absolute path to a
+disposable workspace for the first try:
+
+```sh
+python3 scripts/follow-cli-task.py \
+  --cli "$PWD/target/debug/krypper" --tui "$PWD/target/debug/krypper-tui" \
+  --workspace "$WORKSPACE" --provider "$PROVIDER" --model "$MODEL" \
+  --goal "Finish with a short reply without editing any files."
+```
+
+The helper starts a normal model-backed CLI task in its existing Ask permission
+mode. It does not feed interactive approvals, grant extra permissions, accept
+manual input or add credentials. The viewer is read-only; the CLI task is not.
+Escape or Ctrl+C in the viewer restores the terminal and detaches the display.
+The helper keeps draining the task and waits for its exit; use the normal CLI
+for interactive use, cancellation or diagnostics. A frame that cannot be
+forwarded atomically, or a full viewer pipe, ends the display without stopping
+the CLI. This helper uses Python 3 and does not change installed binaries.
+
 With both binaries built as above, the native smoke uses a real local CLI
 and proves both that the view displays activity before the CLI finishes and
 that the host can keep draining through a successful outcome after the view

@@ -1783,6 +1783,53 @@ def smoke_local_read(binary, measure=False):
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
+def smoke_follow_launcher(binary, cli):
+    script = Path(__file__).with_name("follow-cli-task.py")
+    replies = [("complete_task", {"result": "fixture completed"})]
+    with tempfile.TemporaryDirectory() as directory, OllamaFixture(replies) as model:
+        root = Path(directory)
+        work = root / "work"
+        work.mkdir()
+        config = root / "krypper"
+        config.mkdir(mode=0o700)
+        profile = config / "provider-profiles.json"
+        with os.fdopen(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump({"version": 1, "profiles": [{
+                "id": "tui-fixture", "label": "Local fixture", "enabled": True,
+                "protocol": "ollama-chat", "endpoint": model.endpoint,
+            }]}, f)
+        master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)
+        process = None
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+            process = subprocess.Popen(
+                [sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
+                 "--provider", "tui-fixture", "--model", "fixture-model", "--workspace",
+                 str(work), "--goal", "Complete the fixture", "--max-actions", "1"],
+                stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                env={"HOME": directory, "XDG_CONFIG_HOME": directory,
+                     "PATH": os.defpath, "TERM": "xterm-256color"},
+            )
+            screen = StatusRow(32)
+            screen.feed(wait_for(master, b"read-only"))
+            screen.wait_for(master, b"Task running")
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if process.poll() is not None or termios.tcgetattr(slave) != original:
+                raise RuntimeError("launcher did not preserve the detached task or terminal")
+            model.step(1)
+            if process.wait(timeout=5) != 0 or list(work.iterdir()):
+                raise RuntimeError("launcher did not drain the detached task to a clean exit")
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            os.close(slave)
+            os.close(master)
+    print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -1802,7 +1849,9 @@ def main():
     smoke_diff_reply_styles(binary)
     if args.cli_binary:
         check_fragmented_status_row()
-        smoke_live_events(binary, args.cli_binary.resolve(strict=True))
+        cli = args.cli_binary.resolve(strict=True)
+        smoke_live_events(binary, cli)
+        smoke_follow_launcher(binary, cli)
     smoke_blocked_shutdown_signals(binary)
     smoke_stalled_stderr(binary)
     smoke_signal(binary, signal.SIGTERM)
