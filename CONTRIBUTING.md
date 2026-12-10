@@ -192,6 +192,77 @@ CLI invocation, and removal of both binaries from the temporary root. The
 normal Cargo install directory, PATH, and user configuration are not changed
 by the installed binaries. The temporary directory is left for inspection.
 
+### Rehearse replacing both installed binaries without losing a saved task
+
+This Linux dry run replaces an older trusted source build with a newer one
+in a disposable install root. Set `OLD_REV` and `NEW_REV` to two different
+commits already present in the trusted checkout, both with the opt-in TUI.
+Run from the repository root. No published version, automatic update,
+signature verification or compatibility across releases is implied.
+
+```sh
+(
+  set -eu
+  old="$(git --no-replace-objects rev-parse --verify --end-of-options "${OLD_REV:?Set OLD_REV}^{commit}")"
+  new="$(git --no-replace-objects rev-parse --verify --end-of-options "${NEW_REV:?Set NEW_REV}^{commit}")"
+  test "$old" != "$new"
+  pilot="$(mktemp -d)"
+  printf 'Replacement dry run: %s\n' "$pilot"
+  mkdir "$pilot/home" "$pilot/workspace"
+  for rev in "$old" "$new"; do
+    name="krypper-$rev.tar.gz"
+    bash scripts/build-source-archive.sh "$rev" > "$pilot/$name.partial"
+    mv "$pilot/$name.partial" "$pilot/$name"
+  done
+  python3 scripts/release_checksums.py --write "$pilot" \
+    "krypper-$old.tar.gz" "krypper-$new.tar.gz"
+  (cd "$pilot" && sha256sum --check SHA256SUMS)
+  for rev in "$old" "$new"; do
+    tar -xzf "$pilot/krypper-$rev.tar.gz" -C "$pilot"
+  done
+
+  install_pair() {
+    source_dir="$1"
+    shift
+    cargo install --path "$source_dir" --root "$pilot/install" --locked \
+      --debug --features tui --bin krypper --bin krypper-tui "$@"
+  }
+  run_installed() {
+    binary="$1"
+    shift
+    env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/$binary" "$@"
+  }
+  install_pair "$pilot/krypper-$old"
+  cd "$pilot/workspace"
+  printf '%s\n' 'create first.txt before pause' 'continue' |
+    run_installed krypper task --no-config --goal "Rehearse replacement" \
+      --max-actions 3 --checkpoint-out "$pilot/checkpoint.json" > "$pilot/pause.log"
+  grep -Fx 'Task outcome: paused (still running)' "$pilot/pause.log"
+  test "$(cat first.txt)" = 'before pause'
+  printf '%s' 'edited between builds' > first.txt
+  cp "$pilot/checkpoint.json" "$pilot/original.json"
+
+  install_pair "$pilot/krypper-$new" --force
+  run_installed krypper-tui --inspect-checkpoint "$pilot/checkpoint.json" > "$pilot/inspect.log"
+  grep -Fx 'Recorded state: running (saved; not resumed)' "$pilot/inspect.log"
+  cmp "$pilot/original.json" "$pilot/checkpoint.json"
+  test "$(cat first.txt)" = 'edited between builds'
+  test ! -e second.txt
+  printf '%s\n' 'create second.txt after resume' 'complete replacement check' |
+    run_installed krypper task --no-config --resume "$pilot/checkpoint.json" \
+      --max-actions 2 > "$pilot/resume.log"
+  grep -Fx 'Task outcome: succeeded' "$pilot/resume.log"
+  test "$(cat first.txt)" = 'edited between builds'
+  test "$(cat second.txt)" = 'after resume'
+)
+```
+
+The TUI inspects the checkpoint without resuming; only the explicit CLI command
+continues it. The earlier file edit staying in place checks that the first
+action was not replayed. The temporary root remains for inspection or removal
+with the preceding uninstall command (substitute the printed directory for
+`$pilot`). Never use this recipe's `--force` on your normal Cargo root.
+
 ## CI queue and recovery
 
 Verify runs Linux and macOS tests and Windows compile checks on separate standard GitHub-hosted runners. The macOS ARM64 image is pinned to `macos-15` to avoid automatic OS image changes; it does not guarantee shorter runner queues. The required `verify` check succeeds only when all platform jobs succeed. PR and main-push validation remain enabled.
