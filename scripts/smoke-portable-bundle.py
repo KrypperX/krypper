@@ -201,6 +201,11 @@ def main():
         print(f"ZIP VERSION matches extracted CLI and TUI: {cli_version}")
         print(f"ZIP source checkout verified: {revision}")
         check_help(cli, tui, work)
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts/smoke-installed-prefix.py"),
+             str(cli), str(tui), str(extracted / "VERSION")],
+            check=True, timeout=60,
+        )
         if args.check_workspace_unavailable:
             check_workspace_unavailable(cli, work)
         if args.native_pty:

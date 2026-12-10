@@ -110,4 +110,7 @@ mkdir -p "$work/terminal-home"
 env -i HOME="$work/terminal-home" PATH="$work/runtime-path" \
   "$python3_path" "$checkout/scripts/smoke-tui-pty.py" \
   "$work/extracted/bin/krypper-tui" --cli-binary "$work/extracted/bin/krypper"
+"$python3_path" "$checkout/scripts/smoke-installed-prefix.py" \
+  "$work/extracted/bin/krypper" "$work/extracted/bin/krypper-tui" \
+  "$work/extracted/VERSION" --sandbox-runner "$work/extracted/bin/krypper-sandbox-runner"
 printf 'Linux tar checksum, notices, source checkout and extracted CLI/TUI verified: %s\n' "$revision"
