@@ -339,3 +339,92 @@ fn frontend_reader_observes_real_cli_events_before_the_next_turn_completes() {
     assert!(child.0.wait().unwrap().success());
     reader_thread.join().unwrap();
 }
+
+#[test]
+fn start_event_uses_current_turn_and_preserves_default_jsonl() {
+    let temp = TempDir::new();
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temp.path().join("checkpoint.json");
+    let path = checkpoint.to_str().unwrap();
+    let base = [
+        "task",
+        "--no-config",
+        "--max-actions",
+        "2",
+        "--goal",
+        "test start",
+    ];
+    let parse = |output: &Output| -> Vec<serde_json::Value> {
+        assert!(output.status.success(), "{}", stderr(output));
+        stdout(output)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let default = run_with_input(
+        &workspace,
+        &[base.as_slice(), &["--json"]].concat(),
+        b"complete done\n",
+    );
+    assert_eq!(parse(&default)[0]["type"], "activity_position_updated");
+    for args in [
+        vec!["--task-start-event"],
+        vec!["--json", "--task-start-event", "--task-start-event"],
+    ] {
+        let invalid = run_with_input(&workspace, &[base.as_slice(), &args].concat(), b"");
+        assert_eq!(invalid.status.code(), Some(2));
+        assert!(invalid.stdout.is_empty());
+        assert!(stderr(&invalid).contains("--task-start-event"));
+    }
+
+    let saved = run_with_input(
+        &workspace,
+        &[
+            base.as_slice(),
+            &[
+                "--json",
+                "--task-start-event",
+                "--task-outcome-events",
+                "--checkpoint-out",
+                path,
+            ],
+        ]
+        .concat(),
+        b"continue\n",
+    );
+    let paused = parse(&saved);
+    let resumed = run_with_input(
+        &workspace,
+        &[
+            "task",
+            "--no-config",
+            "--json",
+            "--task-start-event",
+            "--task-outcome-events",
+            "--resume",
+            path,
+            "--max-actions",
+            "2",
+        ],
+        b"complete resumed\n",
+    );
+    let completed = parse(&resumed);
+    for (events, result) in [(&paused, "paused"), (&completed, "succeeded")] {
+        assert_eq!(events[0]["sequence"], 1);
+        assert_eq!(events[0]["type"], "turn_started");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "turn_started")
+                .count(),
+            1
+        );
+        assert_eq!(events.last().unwrap()["type"], "task_outcome");
+        assert_eq!(events.last().unwrap()["outcome"], result);
+        assert_eq!(events.last().unwrap()["task_id"], events[0]["task_id"]);
+        assert_eq!(events.last().unwrap()["turn_id"], events[0]["turn_id"]);
+    }
+    assert_eq!(paused[0]["task_id"], completed[0]["task_id"]);
+    assert_ne!(paused[0]["turn_id"], completed[0]["turn_id"]);
+}

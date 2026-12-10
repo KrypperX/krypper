@@ -22,6 +22,7 @@ pub(super) struct TaskArguments {
     pub(super) stream_events_jsonl: bool,
     pub(super) stream_text_jsonl: bool,
     pub(super) json: bool,
+    pub(super) task_start_event: bool,
     pub(super) task_outcome_events: bool,
     pub(super) task_history_events: bool,
     pub(super) task_history_after: Option<String>,
@@ -50,6 +51,7 @@ pub(super) fn parse_task_arguments(
     let mut stream_events_jsonl = false;
     let mut stream_text_jsonl = false;
     let mut json = false;
+    let mut task_start_event = false;
     let mut task_outcome_events = false;
     let mut task_history_events = false;
     let mut task_history_after = None;
@@ -219,6 +221,14 @@ pub(super) fn parse_task_arguments(
                 }
                 json = true;
             }
+            "--task-start-event" => {
+                if task_start_event {
+                    return Err(Cow::Borrowed(
+                        "--task-start-event may be provided only once",
+                    ));
+                }
+                task_start_event = true;
+            }
             "--task-outcome-events" => {
                 if task_outcome_events {
                     return Err(Cow::Borrowed(
@@ -357,6 +367,9 @@ pub(super) fn parse_task_arguments(
             "--json cannot be combined with --stream-events-jsonl",
         ));
     }
+    if task_start_event && !json {
+        return Err(Cow::Borrowed("--task-start-event requires --json"));
+    }
     if task_outcome_events && !json {
         return Err(Cow::Borrowed("--task-outcome-events requires --json"));
     }
@@ -391,6 +404,7 @@ pub(super) fn parse_task_arguments(
         stream_events_jsonl,
         stream_text_jsonl,
         json,
+        task_start_event,
         task_outcome_events,
         task_history_events,
         task_history_after,

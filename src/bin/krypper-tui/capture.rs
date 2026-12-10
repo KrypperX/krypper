@@ -279,8 +279,13 @@ impl EventCapture {
                     self.reported_task_state = Some(to);
                 }
             }
-            StreamEvent::TurnStarted { task_id, .. }
-            | StreamEvent::TurnCompleted { task_id, .. }
+            StreamEvent::TurnStarted { task_id, .. } => {
+                bind_task(&mut self.task, &task_id)?;
+                if self.is_live {
+                    self.reported_task_state.get_or_insert(TaskState::Running);
+                }
+            }
+            StreamEvent::TurnCompleted { task_id, .. }
             | StreamEvent::ProcessOutputDelta { task_id, .. }
             | StreamEvent::ActivityPositionUpdated { task_id, .. } => {
                 bind_task(&mut self.task, &task_id)?;

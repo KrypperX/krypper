@@ -1122,7 +1122,8 @@ def smoke_live_events(binary, cli):
                     screen.feed(wait_for(master, b"read-only"))
                     producer = subprocess.Popen(
                         [str(cli), "task", "--no-config", "--provider", "tui-fixture",
-                         "--model", "fixture-model", "--json", "--task-outcome-events",
+                         "--model", "fixture-model", "--json", "--task-start-event",
+                         "--task-outcome-events",
                          "--task-history-events", "--max-actions", "2", "--goal", "fixture read"],
                         stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.DEVNULL,
                         cwd=workspace,
@@ -1132,6 +1133,10 @@ def smoke_live_events(binary, cli):
                     os.close(fd)
                     os.close(writer)
                 try:
+                    # No response has been sent yet; the state must come
+                    # from the CLI's initial running event, not its outcome.
+                    screen.wait_for(master, b"Task running")
+                    print("Unix PTY: CLI start event reached the live viewer before local provider reply")
                     model.step(1)
                     if producer.poll() is not None:
                         raise RuntimeError("provider task finished without the completion reply")
