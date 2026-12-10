@@ -2,7 +2,7 @@
 
 use super::config::{config_path, load_model_defaults, ModelDefaults};
 use super::provider_profiles::{is_profile_id_candidate, load_provider_profiles, selected_profile};
-use super::settings::{load_credentials, user_settings_paths, CredentialStore};
+use super::settings::{load_credentials, user_settings_paths, CredentialStore, NVIDIA_NIM_API_KEY};
 use crate::brain::{
     provider_descriptor, validate_model_name_for_provider, AdapterId, AuthFieldRole,
     CloudflareAccountId, CloudflareGatewayId, ModelDecisionSource, ModelProvider,
@@ -232,6 +232,11 @@ pub(super) fn prepare_model_source_for_selection(
                         OpenAiCompatibleProvider::Mistral => OpenAiCompatibleCredentials::Mistral {
                             api_key: hosted_api_key_for(provider, &mut credential_resolver)?,
                         },
+                        OpenAiCompatibleProvider::NvidiaNim => {
+                            OpenAiCompatibleCredentials::NvidiaNim {
+                                api_key: hosted_api_key_for(provider, &mut credential_resolver)?,
+                            }
+                        }
                     };
                     ProviderSourceCredentials::OpenAiCompatible(credentials)
                 }
@@ -399,6 +404,20 @@ impl CredentialResolver {
     ) -> Result<String, &'static str> {
         match std::env::var(name) {
             Ok(value) => Ok(value),
+            Err(std::env::VarError::NotPresent) if self.use_saved && name == NVIDIA_NIM_API_KEY => {
+                let store = user_settings_paths()
+                    .map(|paths| load_credentials(&paths.nvidia_nim_credentials()))
+                    .transpose()
+                    .map_err(|_| {
+                        "cannot read saved credentials; run `krypper setup --status` to inspect"
+                    })?
+                    .flatten();
+                configured_value_from_sources(
+                    Err(std::env::VarError::NotPresent),
+                    store.as_ref().and_then(|store| store.get(name)),
+                    missing_message,
+                )
+            }
             Err(std::env::VarError::NotPresent) if self.use_saved => {
                 self.load()?;
                 configured_value_from_sources(
@@ -505,6 +524,52 @@ mod credential_precedence_tests {
         assert_eq!(
             configured_value_from_sources(Ok(String::new()), Some("saved-token"), "missing key"),
             Ok(String::new())
+        );
+    }
+
+    #[test]
+    fn nvidia_nim_resolves_only_its_isolated_saved_key_and_prefers_environment() {
+        use super::super::settings::{save_credentials, user_settings_paths, CredentialStore};
+        use super::NVIDIA_NIM_API_KEY;
+
+        let _environment_lock = lock_environment();
+        let directory = TempDir::new();
+        let _config_home = RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", directory.path());
+        let _without_nvidia = RestoreEnvironmentVariable::remove(NVIDIA_NIM_API_KEY);
+        let _without_custom = RestoreEnvironmentVariable::remove("KRYPPER_PROVIDER_NVIDIA_API_KEY");
+        let paths = user_settings_paths().unwrap();
+        let mut other = CredentialStore::empty();
+        other.insert(
+            "KRYPPER_PROVIDER_NVIDIA_API_KEY",
+            "synthetic-custom-key".to_owned(),
+        );
+        save_credentials(&paths.credentials, &mut other).unwrap();
+        assert!(CredentialResolver::new(true)
+            .required(NVIDIA_NIM_API_KEY, "missing")
+            .is_err());
+
+        let mut native = CredentialStore::empty();
+        native.insert(NVIDIA_NIM_API_KEY, "synthetic-saved-key".to_owned());
+        save_credentials(&paths.nvidia_nim_credentials(), &mut native).unwrap();
+        assert!(CredentialResolver::new(false)
+            .required(NVIDIA_NIM_API_KEY, "missing")
+            .is_err());
+        let mut resolver = CredentialResolver::new(true);
+        assert_eq!(
+            resolver.required(NVIDIA_NIM_API_KEY, "missing").unwrap(),
+            "synthetic-saved-key"
+        );
+        assert_eq!(
+            resolver
+                .required("KRYPPER_PROVIDER_NVIDIA_API_KEY", "missing")
+                .unwrap(),
+            "synthetic-custom-key"
+        );
+
+        let _env = RestoreEnvironmentVariable::set(NVIDIA_NIM_API_KEY, "synthetic-environment-key");
+        assert_eq!(
+            resolver.required(NVIDIA_NIM_API_KEY, "missing").unwrap(),
+            "synthetic-environment-key"
         );
     }
 

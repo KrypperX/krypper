@@ -314,17 +314,25 @@ impl CredentialFileWriter for PrivateCredentialFileWriter {
     }
 }
 
-struct CredentialFileLock(File);
+pub(super) struct CredentialFileLock(File);
 
 impl CredentialFileLock {
     fn acquire(path: &Path) -> Result<Self, CredentialStoreError> {
+        Self::acquire_named(path, CREDENTIAL_LOCK_FILE, "credential transaction lock")
+    }
+
+    fn acquire_named(
+        path: &Path,
+        file_name: &str,
+        description: &str,
+    ) -> Result<Self, CredentialStoreError> {
         let parent = path
             .parent()
             .ok_or_else(|| CredentialStoreError::InvalidValue(path.to_owned()))?;
         create_private_directory(parent)
             .map_err(|cause| CredentialStoreError::io(SettingsIoAction::Inspect, parent, cause))?;
         set_private_directory_permissions(parent).map_err(CredentialStoreError::Permissions)?;
-        let lock_path = path.with_file_name(CREDENTIAL_LOCK_FILE);
+        let lock_path = path.with_file_name(file_name);
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
         #[cfg(unix)]
@@ -343,12 +351,8 @@ impl CredentialFileLock {
         if !metadata.is_file() {
             return Err(CredentialStoreError::NotRegularFile(lock_path));
         }
-        ensure_private_permissions_with_source(
-            &lock_path,
-            &metadata,
-            "credential transaction lock",
-        )
-        .map_err(CredentialStoreError::Permissions)?;
+        ensure_private_permissions_with_source(&lock_path, &metadata, description)
+            .map_err(CredentialStoreError::Permissions)?;
         FileExt::lock_exclusive(&file).map_err(|cause| {
             CredentialStoreError::io(SettingsIoAction::Inspect, &lock_path, cause)
         })?;
@@ -452,6 +456,18 @@ pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     })
 }
 
+// Keep newer NVIDIA credentials separate so previous Krypper builds can
+// still decrypt, validate, use and reset their original credential file.
+pub(super) const NVIDIA_NIM_API_KEY: &str = "NVIDIA_API_KEY";
+
+impl UserSettingsPaths {
+    pub(super) fn nvidia_nim_credentials(&self) -> PathBuf {
+        self.credentials
+            .with_file_name("nvidia-nim")
+            .join(CREDENTIALS_FILE)
+    }
+}
+
 pub(super) fn load_credentials(
     path: &Path,
 ) -> Result<Option<CredentialStore>, CredentialStoreError> {
@@ -551,6 +567,33 @@ pub(super) fn load_legacy_credentials(
         ExistingCredentialDocument::Encrypted(_) | ExistingCredentialDocument::Missing => {
             Err(CredentialStoreError::InvalidJson(path.to_owned()))
         }
+    }
+}
+
+// Call under the provider settings lock, before committing a setup that
+// confirmed this shared store but may not invoke its guarded writer.
+pub(super) fn ensure_shared_credentials_unchanged(
+    path: &Path,
+    expected: &CredentialStore,
+    expected_legacy: bool,
+) -> Result<(), CredentialStoreError> {
+    let unchanged = match load_credentials(path) {
+        Ok(Some(current)) => {
+            !expected_legacy
+                && current.key_reference == expected.key_reference
+                && current.values == expected.values
+        }
+        Ok(None) => !expected_legacy && expected.key_reference.is_none() && expected.is_empty(),
+        Err(CredentialStoreError::LegacyPlaintext(_)) if expected_legacy => {
+            load_legacy_credentials(path)?.values == expected.values
+        }
+        Err(CredentialStoreError::LegacyPlaintext(_)) => false,
+        Err(error) => return Err(error),
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(CredentialStoreError::StaleStore(path.to_owned()))
     }
 }
 
@@ -847,6 +890,19 @@ pub(super) enum SettingsResetError {
     Credentials(CredentialStoreError),
     File(SettingsFileRemovalError),
     RoutingState(super::task_routing_state::TaskRoutingStateError),
+    Multiple(Box<Self>, Box<Self>),
+}
+
+impl SettingsResetError {
+    fn combine(first: Result<(), Self>, second: Result<(), Self>) -> Result<(), Self> {
+        match (first, second) {
+            (Err(primary), Err(additional)) => {
+                Err(Self::Multiple(Box::new(primary), Box::new(additional)))
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
 }
 
 impl fmt::Display for SettingsResetError {
@@ -855,6 +911,9 @@ impl fmt::Display for SettingsResetError {
             Self::Credentials(cause) => fmt::Display::fmt(cause, formatter),
             Self::File(cause) => fmt::Display::fmt(cause, formatter),
             Self::RoutingState(cause) => fmt::Display::fmt(cause, formatter),
+            Self::Multiple(primary, additional) => {
+                write!(formatter, "{primary}; additionally: {additional}")
+            }
         }
     }
 }
@@ -865,12 +924,41 @@ impl std::error::Error for SettingsResetError {
             Self::Credentials(cause) => Some(cause),
             Self::File(cause) => Some(cause),
             Self::RoutingState(cause) => Some(cause),
+            Self::Multiple(primary, _) => Some(primary.as_ref()),
         }
     }
 }
 
+// Serialize the confirmed setup commit (credential + model files) against a
+// reset. Acquire this before any vault lock; do not hold it for prompts or I/O
+// to a provider.
+pub(super) fn lock_provider_settings(
+    paths: &UserSettingsPaths,
+) -> Result<CredentialFileLock, CredentialStoreError> {
+    CredentialFileLock::acquire_named(
+        &paths.model,
+        "provider-settings.lock",
+        "provider settings lock",
+    )
+}
+
 pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
-    remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials)?;
+    let _settings = lock_provider_settings(paths).map_err(SettingsResetError::Credentials)?;
+    // Attempt both vault removals before touching unrelated settings. A failure
+    // in either vault must not leave the other vault unprocessed.
+    let shared = remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials);
+    let isolated = remove_credentials(&paths.nvidia_nim_credentials())
+        .map_err(SettingsResetError::Credentials);
+    if shared.is_err() {
+        return SettingsResetError::combine(shared, isolated);
+    }
+    // Preserve the legacy cleanup order, but do not let a cleanup error
+    // hide a failed credential removal.
+    let cleanup = remove_noncredential_settings(paths);
+    SettingsResetError::combine(isolated, cleanup)
+}
+
+fn remove_noncredential_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
     for (path, description) in [
         (paths.provider_profiles.as_path(), "provider profiles"),
         (&paths.model_evidence, "provider evidence"),

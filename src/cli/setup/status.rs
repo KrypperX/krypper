@@ -38,7 +38,14 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
             return Ok(2);
         }
     };
-    let credential_count = credentials.as_ref().map_or(0, |store| store.len());
+    let isolated = load_credentials(&paths.nvidia_nim_credentials());
+    let isolated_unavailable = isolated.is_err();
+    let shared_count = credentials.as_ref().map_or(0, |store| store.len());
+    let isolated_count = isolated
+        .ok()
+        .flatten()
+        .as_ref()
+        .map_or(0, |store| store.len());
     let permission_mode = match load_permission_mode(&paths.permission_mode) {
         Ok(mode) => mode,
         Err(cause) => {
@@ -95,7 +102,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
             }),
             Err(message) => serde_json::json!({ "error": message.to_string() }),
         });
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "provider": defaults.as_ref().and_then(|value| value.provider.as_deref()).unwrap_or("ollama"),
             "model": defaults.as_ref().map(|value| value.model.as_str()),
             "routing_mode": defaults.as_ref().map(|value| value.routing_mode.as_str()),
@@ -108,7 +115,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
                 "stale": catalog.stale,
                 "provenance": catalog.view.provenance,
             },
-            "credential_count": credential_count,
+            "credential_count": shared_count + isolated_count,
             "provider_profile_count": profile_count,
             "permission_mode": permission_mode.as_str(),
             "offline_process_profile": {
@@ -122,6 +129,9 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
             "full_access_task_confirmation_required": true,
             "config_override": has_config_override(),
         });
+        if isolated_unavailable {
+            value["nvidia_nim_credentials"] = serde_json::json!("unavailable");
+        }
         serde_json::to_writer_pretty(&mut *output, &value)?;
         writeln!(output)?;
         return Ok(0);
@@ -130,11 +140,14 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
     write_status(
         output,
         defaults.as_ref(),
-        credential_count,
+        [shared_count, isolated_count],
         profile_count,
         &paths,
         has_config_override(),
     )?;
+    if isolated_unavailable {
+        writeln!(output, "Saved NVIDIA NIM credentials: unavailable")?;
+    }
     writeln!(output, "Permission mode: {}", permission_mode.as_str())?;
     writeln!(
         output,
@@ -198,7 +211,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
 pub(super) fn write_status(
     output: &mut dyn Write,
     defaults: Option<&ModelDefaults>,
-    credential_count: usize,
+    [shared_count, isolated_count]: [usize; 2],
     profile_count: usize,
     paths: &UserSettingsPaths,
     config_override: bool,
@@ -236,6 +249,7 @@ pub(super) fn write_status(
         }
         None => writeln!(output, "No saved provider/model defaults.")?,
     }
+    let credential_count = shared_count + isolated_count;
     if credential_count == 0 {
         writeln!(output, "Stored credentials: none")?;
     } else {
@@ -243,11 +257,20 @@ pub(super) fn write_status(
             output,
             "Stored credentials: present ({credential_count} field(s); values hidden)"
         )?;
-        writeln!(
-            output,
-            "Encrypted credential file: {}",
-            paths.credentials.display()
-        )?;
+        if shared_count != 0 {
+            writeln!(
+                output,
+                "Encrypted credential file: {}",
+                paths.credentials.display()
+            )?;
+        }
+        if isolated_count != 0 {
+            writeln!(
+                output,
+                "Encrypted NVIDIA NIM credential file: {}",
+                paths.nvidia_nim_credentials().display()
+            )?;
+        }
     }
     if config_override {
         writeln!(

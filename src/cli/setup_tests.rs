@@ -358,6 +358,37 @@ fn model_picker_keeps_the_saved_model_and_shows_catalog_names_with_ids() {
 }
 
 #[test]
+fn nvidia_nim_setup_reuses_picker_and_keeps_a_saved_secret_private() {
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    let mut input = &b"NVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n\n"[..];
+    let mut output = Vec::new();
+    let provider = choose_provider(&mut input, &mut output, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(provider.selector, "nvidia_nim");
+    let model = choose_model(&mut input, &mut output, provider, &paths, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(model, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning");
+    assert!(provider
+        .auth_fields
+        .iter()
+        .any(|field| field.name == "NVIDIA_API_KEY" && field.secret));
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("NVIDIA_API_KEY", "synthetic-nvidia-secret".to_owned());
+    collect_credentials(&mut input, &mut output, provider, &mut credentials).unwrap();
+    assert_eq!(
+        credentials.get("NVIDIA_API_KEY"),
+        Some("synthetic-nvidia-secret")
+    );
+    assert!(!String::from_utf8(output)
+        .unwrap()
+        .contains("synthetic-nvidia-secret"));
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn credential_prompt_keeps_an_existing_secret_by_default() {
     let provider = provider_descriptor_by_selector("openai").unwrap();
     let field = provider.auth_fields[0];
@@ -435,7 +466,7 @@ fn setup_status_does_not_render_saved_credential_values() {
     write_status(
         &mut output,
         Some(&defaults),
-        credentials.len(),
+        [credentials.len(), 0],
         0,
         &paths,
         false,
@@ -465,7 +496,7 @@ fn setup_review_hides_credential_values() {
         .find(|provider| provider.selector == "openai")
         .unwrap();
     let mut output = Vec::new();
-    write_review(&mut output, &paths, *provider, "gpt-4.1", 1, 0).unwrap();
+    write_review(&mut output, &paths, *provider, "gpt-4.1", 1, 0, false).unwrap();
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("OpenAI"));
     assert!(output.contains("gpt-4.1"));
@@ -492,7 +523,199 @@ fn setup_status_preserves_writer_errors() {
 
     let directory = crate::test_support::TempDir::new();
     let paths = settings_paths(&directory);
-    let error = write_status(&mut ClosedOutput, None, 0, 0, &paths, false).unwrap_err();
+    let error = write_status(&mut ClosedOutput, None, [0, 0], 0, &paths, false).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     assert_eq!(error.to_string(), "status output closed");
+}
+
+#[test]
+fn nvidia_builtin_setup_preserves_the_original_encrypted_credential_generation() {
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    let mut existing = CredentialStore::empty();
+    existing.insert("OPENAI_API_KEY", "synthetic-existing-openai-key".to_owned());
+    save_credentials(&paths.credentials, &mut existing).unwrap();
+    let before = fs::read(&paths.credentials).unwrap();
+
+    // Reuse a preconfigured NVIDIA key to drive the real setup routine without a
+    // real terminal's masked prompt or any network request.
+    let mut settings = CredentialStore::empty();
+    settings.insert(NVIDIA_NIM_API_KEY, "synthetic-nvidia-key".to_owned());
+    let isolated = paths.nvidia_nim_credentials();
+    save_credentials(&isolated, &mut settings).unwrap();
+
+    let mut input = &b"y\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n\ny\nn\n"[..];
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+    assert_eq!(
+        configure(&paths, &mut input, &mut output, &mut error).unwrap(),
+        0
+    );
+    let output_text = String::from_utf8_lossy(&output);
+    assert!(output_text.contains("Saved NVIDIA NIM"));
+    assert!(output_text.contains(&format!(
+        "Encrypted NVIDIA NIM credential file: {}",
+        isolated.display()
+    )));
+    assert!(!String::from_utf8_lossy(&output).contains("synthetic-nvidia-key"));
+    // Old binaries must be able to read their original bytes while the new
+    // provider remains configured.
+    assert!(
+        fs::read(&paths.credentials).unwrap() == before,
+        "NVIDIA NIM setup changed the shared credential generation"
+    );
+    assert!(load_credentials(&paths.credentials)
+        .unwrap()
+        .unwrap()
+        .get(NVIDIA_NIM_API_KEY)
+        .is_none());
+    let saved = load_credentials(&isolated).unwrap().unwrap();
+    assert!(saved.get(NVIDIA_NIM_API_KEY) == Some("synthetic-nvidia-key"));
+    assert_eq!(saved.len(), 1);
+    assert!(
+        !String::from_utf8_lossy(&fs::read(&isolated).unwrap()).contains("synthetic-nvidia-key")
+    );
+    let mut status = Vec::new();
+    write_status(&mut status, None, [0, 1], 0, &paths, false).unwrap();
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("Encrypted NVIDIA NIM credential file:"));
+    assert!(!status.contains("Encrypted credential file:"));
+    assert!(!status.contains("synthetic-nvidia-key"));
+    super::super::settings::remove_settings(&paths).unwrap();
+    assert!(!isolated.exists());
+    assert!(!paths.credentials.exists());
+}
+
+#[test]
+fn nvidia_unreadable_store_does_not_hide_unrelated_setup_status() {
+    use crate::test_support::{lock_environment, RestoreEnvironmentVariable, TempDir};
+    let _environment_lock = lock_environment();
+    let directory = TempDir::new();
+    let _config_home = RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", directory.path());
+    let _openai_env = RestoreEnvironmentVariable::remove("OPENAI_API_KEY");
+    let paths = user_settings_paths().unwrap();
+    let mut existing = CredentialStore::empty();
+    existing.insert(
+        "OPENAI_API_KEY",
+        "synthetic-openai-status-do-not-print".to_owned(),
+    );
+    save_credentials(&paths.credentials, &mut existing).unwrap();
+    save_model_configuration(
+        &paths.model,
+        "openai",
+        "gpt-4.1",
+        RoutingMode::Manual,
+        false,
+        None,
+    )
+    .unwrap();
+    fs::create_dir_all(paths.nvidia_nim_credentials()).unwrap();
+    let mut output = Vec::new();
+    assert_eq!(show_status(&mut output, true).unwrap(), 0);
+    assert!(!String::from_utf8_lossy(&output).contains("synthetic-openai-status"));
+    let status: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(status["provider"], "openai");
+    assert_eq!(status["credential_count"], 1);
+    assert_eq!(status["nvidia_nim_credentials"], "unavailable");
+    assert_eq!(status["provider_readiness"]["configured"], true);
+}
+
+#[test]
+fn nvidia_setup_refuses_to_restore_defaults_after_reset_at_confirmation() {
+    assert_nvidia_setup_rejects_reset_at_confirmation(true, false);
+}
+
+#[test]
+fn nvidia_setup_refuses_to_save_after_reset_without_model_defaults() {
+    assert_nvidia_setup_rejects_reset_at_confirmation(false, false);
+}
+
+#[test]
+fn nvidia_setup_refuses_to_migrate_legacy_credentials_removed_by_reset() {
+    assert_nvidia_setup_rejects_reset_at_confirmation(false, true);
+}
+
+fn assert_nvidia_setup_rejects_reset_at_confirmation(
+    has_model_defaults: bool,
+    legacy_shared_store: bool,
+) {
+    use std::io::Cursor;
+
+    struct ResetAtConfirmation<'a> {
+        prefix: Cursor<&'a [u8]>,
+        confirm: Cursor<&'a [u8]>,
+        paths: &'a UserSettingsPaths,
+        reset: bool,
+    }
+
+    impl Read for ResetAtConfirmation<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let count = self.prefix.read(bytes)?;
+            if count != 0 {
+                return Ok(count);
+            }
+            if !self.reset {
+                super::super::settings::remove_settings(self.paths).unwrap();
+                self.reset = true;
+            }
+            self.confirm.read(bytes)
+        }
+    }
+
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    if legacy_shared_store {
+        super::super::settings::write_private_file(
+            &paths.credentials,
+            br#"{"OPENAI_API_KEY":"synthetic-existing-key"}"#,
+            "credential store",
+        )
+        .unwrap();
+    } else {
+        let mut existing = CredentialStore::empty();
+        existing.insert("OPENAI_API_KEY", "synthetic-existing-key".to_owned());
+        save_credentials(&paths.credentials, &mut existing).unwrap();
+    }
+    if has_model_defaults {
+        save_model_configuration(
+            &paths.model,
+            "openai",
+            "gpt-4.1",
+            RoutingMode::Automatic,
+            true,
+            Some(1_000_000),
+        )
+        .unwrap();
+    }
+    let prefix: &[u8] = if legacy_shared_store {
+        b"y\ny\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n"
+    } else {
+        b"y\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n"
+    };
+    let mut input = ResetAtConfirmation {
+        prefix: Cursor::new(prefix),
+        confirm: Cursor::new(&b"y\nn\n"[..]),
+        paths: &paths,
+        reset: false,
+    };
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+    let result = configure_with_credentials(
+        &paths,
+        &mut input,
+        &mut output,
+        &mut error,
+        |_, _, _, credentials| {
+            assert!(credentials.is_empty());
+            credentials.insert(NVIDIA_NIM_API_KEY, "synthetic-first-nvidia".to_owned());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(input.reset);
+    assert_eq!(result, 2);
+    assert!(String::from_utf8_lossy(&error).contains("changed during setup"));
+    assert!(!paths.model.exists());
+    assert!(!paths.credentials.exists());
+    assert!(!paths.nvidia_nim_credentials().exists());
 }

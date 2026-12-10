@@ -696,6 +696,7 @@ Built-in providers use fixed HTTPS endpoints and do not accept custom API URLs:
 | DeepSeek | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/chat/completions` |
 | Z.AI Standard API | `ZAI_API_KEY` | `https://api.z.ai/api/paas/v4/chat/completions` |
 | Mistral | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1/chat/completions` |
+| NVIDIA NIM | `NVIDIA_API_KEY` | `https://integrate.api.nvidia.com/v1/chat/completions` |
 
 Built-in hosted model requests connect directly to the fixed endpoints above;
 provider profiles connect directly to their configured endpoints. Krypper
@@ -975,6 +976,26 @@ not the model catalog. The catalog count describes models, not account access
 or verified tool or streaming support. Account configuration and live
 verification are not checked. Existing setup, custom profiles and routing
 are unchanged.
+
+### NVIDIA NIM
+
+Choose **NVIDIA NIM** in `krypper setup` and select a model; no endpoint or
+profile file is required for the built-in route. With `NVIDIA_API_KEY` supplied
+by a secure environment, use `--provider nvidia_nim --model <model-id>`.
+Browse the bundled NVIDIA records with `krypper providers --provider nvidia`.
+The underscore in the built-in selector keeps any existing custom profile
+called `nvidia` distinct; its credentials and destination are unchanged.
+When saved by setup, the built-in key uses a separate encrypted credential
+file so older Krypper builds can still read their original credentials. Use
+the current build's `krypper setup --reset` to remove both stores; an older
+build does not know about the NVIDIA NIM credential file. Reset attempts key
+removal in both stores before deleting unrelated settings. If Krypper cannot
+establish its private setup/reset lock, reset stops without deleting settings
+or credentials. Resolve the reported lock error before retrying; do not remove
+or replace a lock while another Krypper setup or reset is running.
+This route uses non-streaming compatible chat decisions. Directory entries
+are not evidence of account entitlement, tool support, or live streaming.
+See the [NVIDIA hosted API reference](https://docs.api.nvidia.com/nim/reference/llm-apis).
 
 ### Trusted provider profiles
 

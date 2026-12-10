@@ -182,12 +182,17 @@ mod tests {
         let entries = join(&counts, provider_descriptors());
         assert!(entries.windows(2).all(|pair| pair[0].id < pair[1].id));
         let entry = |id| entries.iter().find(|entry| entry.id == id).unwrap();
-        for id in ["nvidia", "openai-chatgpt"] {
-            assert!(entry(id).connection_methods.is_empty());
-            assert!(entry(id).connection_fields.is_empty());
-            assert_eq!(entry(id).protocol, None);
-        }
-        assert_eq!(entry("nvidia").catalog_model_count, 3);
+        let advisory = entry("openai-chatgpt");
+        assert!(advisory.connection_methods.is_empty());
+        assert!(advisory.connection_fields.is_empty());
+        assert_eq!(advisory.protocol, None);
+        let nvidia = entry("nvidia_nim");
+        assert_eq!(nvidia.catalog_model_count, 3);
+        assert!(nvidia.matches("nvidia"));
+        assert_eq!(
+            nvidia.connection_methods,
+            [ProviderConnectionMethod::ApiKey]
+        );
         assert!(entry("gemini").matches("google"));
         assert_eq!(entry("gemini").catalog_model_count, 7);
         assert!(!entries.iter().any(|entry| entry.id == "google"));

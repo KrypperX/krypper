@@ -344,7 +344,14 @@ fn providers_browse_offline_without_using_account_settings() {
             model.provider
         );
     }
-    assert_eq!(entry("nvidia")["connection_methods"], serde_json::json!([]));
+    assert_eq!(
+        entry("nvidia_nim")["connection_methods"],
+        serde_json::json!(["api_key"])
+    );
+    assert_eq!(
+        entry("nvidia_nim")["catalog_ids"],
+        serde_json::json!(["nvidia"])
+    );
     assert_eq!(
         entry("openai")["connection_methods"],
         serde_json::json!(["api_key"])
@@ -2241,7 +2248,7 @@ fn task_help_lists_checkpoint_options_and_describes_the_invocation_budget() {
     assert!(stdout(&output).contains("--observation-context-budget-bytes N"));
     assert!(stdout(&output).contains("raw TaskSession observations are unchanged"));
     assert!(stdout(&output).contains(
-        "choose ollama, gemini, openai, xai, anthropic, cloudflare, cloudflare-ai-gateway, groq, openrouter, deepseek, zai, or mistral"
+        "choose ollama, gemini, openai, xai, anthropic, cloudflare, cloudflare-ai-gateway, groq, openrouter, deepseek, zai, mistral, or nvidia_nim"
     ));
     assert!(stdout(&output).contains("XAI_API_KEY -> https://api.x.ai/v1/responses"));
     assert!(stdout(&output).contains("CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN"));

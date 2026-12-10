@@ -22,9 +22,10 @@ use status::show_status;
 use super::config::{load_model_defaults, RoutingMode};
 use super::help::{usage_error, write_setup_help};
 use super::settings::{
-    load_credentials, load_legacy_credentials, save_credentials,
-    save_credentials_after_approved_migration, save_model_configuration, user_settings_paths,
-    CredentialStore, CredentialStoreError, UserSettingsPaths,
+    ensure_shared_credentials_unchanged, load_credentials, load_legacy_credentials,
+    lock_provider_settings, save_credentials, save_credentials_after_approved_migration,
+    save_model_configuration, user_settings_paths, CredentialStore, CredentialStoreError,
+    UserSettingsPaths, NVIDIA_NIM_API_KEY,
 };
 use super::setup_probe::test_connection;
 use crate::brain::ProviderDescriptor;
@@ -110,6 +111,21 @@ fn configure(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> io::Result<i32> {
+    configure_with_credentials(paths, input, output, error, collect_credentials)
+}
+
+fn configure_with_credentials(
+    paths: &UserSettingsPaths,
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+    collect: impl FnOnce(
+        &mut dyn Read,
+        &mut dyn Write,
+        ProviderDescriptor,
+        &mut CredentialStore,
+    ) -> Result<(), input::SetupInputError>,
+) -> io::Result<i32> {
     let mut migration_approved = false;
     let existing_defaults =
         match load_model_defaults(&paths.model).map_err(|cause| cause.to_string()) {
@@ -177,16 +193,39 @@ fn configure(
         write_cancelled_setup(output, migration_approved)?;
         return Ok(0);
     };
-    if let Err(message) = collect_credentials(input, output, provider, &mut credentials) {
+    let nvidia_nim = provider
+        .auth_fields
+        .iter()
+        .any(|field| field.name == NVIDIA_NIM_API_KEY);
+    let isolated_path = paths.nvidia_nim_credentials();
+    let mut isolated = if nvidia_nim {
+        match load_credentials(&isolated_path) {
+            Ok(store) => store,
+            Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+        }
+        .unwrap_or_else(CredentialStore::empty)
+    } else {
+        CredentialStore::empty()
+    };
+    let selected = if nvidia_nim {
+        &mut isolated
+    } else {
+        &mut credentials
+    };
+    if let Err(message) = collect(input, output, provider, selected) {
         return usage_error(error, Some("setup"), &message.to_string());
     }
 
     let selected_credential_count = provider
         .auth_fields
         .iter()
-        .filter(|field| credentials.get(field.name).is_some())
+        .filter(|field| selected.get(field.name).is_some())
         .count();
-    let retained_credential_count = credentials.len().saturating_sub(selected_credential_count);
+    let retained_credential_count = if nvidia_nim {
+        credentials.len()
+    } else {
+        credentials.len().saturating_sub(selected_credential_count)
+    };
     write_review(
         output,
         paths,
@@ -194,6 +233,7 @@ fn configure(
         &model,
         selected_credential_count,
         retained_credential_count,
+        nvidia_nim,
     )?;
     if !prompt_yes_no(
         input,
@@ -205,11 +245,52 @@ fn configure(
         return Ok(0);
     }
 
-    let save_result = if migration_approved {
-        save_credentials_after_approved_migration(&paths.credentials, &mut credentials)
-    } else {
-        save_credentials(&paths.credentials, &mut credentials)
+    let settings_lock = match lock_provider_settings(paths) {
+        Ok(lock) => lock,
+        Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
     };
+    // The confirmation above was made against this snapshot. Reset or a
+    // routing update may have invalidated it while setup waited for input.
+    // Check before writing credentials, not just before writing defaults.
+    match load_model_defaults(&paths.model) {
+        Ok(current) if current == existing_defaults => {}
+        Ok(_) => {
+            return usage_error(
+                error,
+                Some("setup"),
+                "saved model settings changed during setup; run `krypper setup` again",
+            );
+        }
+        Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+    }
+    if nvidia_nim {
+        match ensure_shared_credentials_unchanged(
+            &paths.credentials,
+            &credentials,
+            migration_approved,
+        ) {
+            Ok(()) => {}
+            Err(CredentialStoreError::StaleStore(_)) => {
+                return usage_error(
+                    error,
+                    Some("setup"),
+                    "shared credentials changed during setup; run `krypper setup` again",
+                );
+            }
+            Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+        }
+    }
+    let save_result = (|| {
+        if migration_approved {
+            save_credentials_after_approved_migration(&paths.credentials, &mut credentials)?;
+        } else if !nvidia_nim {
+            save_credentials(&paths.credentials, &mut credentials)?;
+        }
+        if nvidia_nim {
+            save_credentials(&isolated_path, &mut isolated)?;
+        }
+        Ok::<(), CredentialStoreError>(())
+    })();
     if let Err(message) = save_result {
         return usage_error(error, Some("setup"), &message.to_string());
     }
@@ -224,6 +305,8 @@ fn configure(
     ) {
         return usage_error(error, Some("setup"), &message.to_string());
     }
+    // Interactive diagnostics and optional provider calls do not hold the lock.
+    drop(settings_lock);
     if migration_approved {
         writeln!(
             output,
@@ -261,7 +344,8 @@ fn configure(
         "Send one short request to test this provider? It sends a prompt to the selected service and may incur charges. [y/N] "
     };
     if prompt_yes_no(input, output, test_prompt, false)? {
-        test_connection(provider, &model, paths, &credentials, output)?;
+        let selected = if nvidia_nim { &isolated } else { &credentials };
+        test_connection(provider, &model, paths, selected, output)?;
     }
     Ok(0)
 }
@@ -284,6 +368,7 @@ fn write_review(
     model: &str,
     selected_credential_count: usize,
     retained_credential_count: usize,
+    nvidia_nim: bool,
 ) -> io::Result<()> {
     writeln!(output, "\nReview your setup:")?;
     writeln!(output, "  Provider: {}", provider.setup_label)?;
@@ -303,11 +388,20 @@ fn write_review(
         )?;
     }
     if selected_credential_count + retained_credential_count > 0 {
-        writeln!(
-            output,
-            "  Encrypted credential file: {}",
-            paths.credentials.display()
-        )?;
+        if nvidia_nim && selected_credential_count > 0 {
+            writeln!(
+                output,
+                "  Encrypted NVIDIA NIM credential file: {}",
+                paths.nvidia_nim_credentials().display()
+            )?;
+        }
+        if retained_credential_count > 0 || !nvidia_nim {
+            writeln!(
+                output,
+                "  Encrypted credential file: {}",
+                paths.credentials.display()
+            )?;
+        }
         writeln!(
             output,
             "  A key stored in the system credential vault protects the credential values."

@@ -10,6 +10,52 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 #[test]
+fn nvidia_nim_mock_routes_one_nonstreaming_tool_call() {
+    let key = "synthetic-nvidia-key";
+    let response = compatible_chat_response(vec![compatible_chat_function_call(
+        "complete_task",
+        json!({"result":"mock complete"}),
+    )]);
+    let (action, request) =
+        run_compatible_profile(OpenAiCompatibleProvider::NvidiaNim, key, response);
+    assert_eq!(
+        action,
+        WorkspaceAction::Complete {
+            result: "mock complete".to_owned()
+        }
+    );
+    assert!(request.starts_with(b"POST /v1/chat/completions "));
+    assert_eq!(
+        request_header(&request, "authorization"),
+        Some(format!("Bearer {key}"))
+    );
+    let body = request_body(&request);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["stream"], false);
+    assert!(body.get("n").is_none() && body.get("parallel_tool_calls").is_none());
+    assert!(body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "complete_task"));
+    assert!(!body.to_string().contains(key));
+}
+
+#[test]
+fn nvidia_nim_mock_rejects_multiple_requested_actions() {
+    let response = compatible_chat_response(vec![
+        compatible_chat_function_call("complete_task", json!({"result": "one"})),
+        compatible_chat_function_call("complete_task", json!({"result": "two"})),
+    ]);
+    let (action, _) = run_compatible_profile(
+        OpenAiCompatibleProvider::NvidiaNim,
+        "synthetic-nvidia-key",
+        response,
+    );
+    assert!(matches!(action, WorkspaceAction::Unsupported { .. }));
+}
+
+#[test]
 fn mistral_chat_profile_uses_auto_tool_choice_and_accepts_one_supported_call() {
     let key = "local-mistral-test-key";
     let response = compatible_chat_response(vec![compatible_chat_function_call(
