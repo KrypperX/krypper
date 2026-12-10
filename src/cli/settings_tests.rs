@@ -1174,3 +1174,59 @@ fn nvidia_interrupted_save_never_replays_against_shared_credentials() {
         assert_eq!(key_store.key_count(), 1 + usize::from(shared_exists));
     }
 }
+
+#[test]
+fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
+    let directory = TempDir::new();
+    let root = directory.path().join("krypper");
+    let paths = UserSettingsPaths {
+        model: root.join("config.toml"),
+        credentials: root.join(CREDENTIALS_FILE),
+        permission_mode: root.join(PERMISSION_MODE_FILE),
+        provider_profiles: root.join(PROVIDER_PROFILES_FILE),
+        model_evidence: root.join(MODEL_EVIDENCE_FILE),
+        model_evidence_key: root.join(MODEL_EVIDENCE_KEY_FILE),
+        offline_process: root.join(OFFLINE_PROCESS_FILE),
+    };
+    save_credentials(
+        &paths.credentials,
+        &mut credentials_with_secret("synthetic-reset-key"),
+    )
+    .unwrap();
+    for file in [
+        &paths.model,
+        &paths.provider_profiles,
+        &paths.model_evidence,
+        &paths.model_evidence_key,
+        &paths.offline_process,
+        &paths.permission_mode,
+    ] {
+        fs::write(file, b"synthetic-settings").unwrap();
+    }
+    let broken_store = paths.nvidia_nim_credentials();
+    fs::create_dir_all(&broken_store).unwrap();
+
+    let error = remove_settings(&paths).unwrap_err();
+    assert!(
+        matches!(error, SettingsResetError::Credentials(CredentialStoreError::NotRegularFile(ref path)) if path == &broken_store)
+    );
+    for file in [
+        &paths.credentials,
+        &paths.model,
+        &paths.provider_profiles,
+        &paths.model_evidence,
+        &paths.model_evidence_key,
+        &paths.offline_process,
+        &paths.permission_mode,
+    ] {
+        assert!(
+            !file.exists(),
+            "unrelated settings should be removed: {}",
+            file.display()
+        );
+    }
+    assert!(
+        broken_store.is_dir(),
+        "do not silently remove or ignore the unsupported store"
+    );
+}

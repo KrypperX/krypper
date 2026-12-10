@@ -883,12 +883,6 @@ impl std::error::Error for SettingsResetError {
 
 pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsResetError> {
     remove_credentials(&paths.credentials).map_err(SettingsResetError::Credentials)?;
-    let nvidia_credentials = paths.nvidia_nim_credentials();
-    if credential_file_or_journal_exists(&nvidia_credentials)
-        .map_err(SettingsResetError::Credentials)?
-    {
-        remove_credentials(&nvidia_credentials).map_err(SettingsResetError::Credentials)?;
-    }
     for (path, description) in [
         (paths.provider_profiles.as_path(), "provider profiles"),
         (&paths.model_evidence, "provider evidence"),
@@ -904,7 +898,18 @@ pub(super) fn remove_settings(paths: &UserSettingsPaths) -> Result<(), SettingsR
     }
     super::task_routing_state::remove_task_routing_states(paths)
         .map_err(SettingsResetError::RoutingState)?;
-    remove_file_if_present(&paths.model, "model configuration").map_err(SettingsResetError::File)
+    remove_file_if_present(&paths.model, "model configuration")
+        .map_err(SettingsResetError::File)?;
+
+    // An isolated NVIDIA store fault must not block resetting the existing
+    // shared defaults, permissions or other providers' settings.
+    let nvidia_credentials = paths.nvidia_nim_credentials();
+    if credential_file_or_journal_exists(&nvidia_credentials)
+        .map_err(SettingsResetError::Credentials)?
+    {
+        remove_credentials(&nvidia_credentials).map_err(SettingsResetError::Credentials)?;
+    }
+    Ok(())
 }
 
 fn credential_file_or_journal_exists(path: &Path) -> Result<bool, CredentialStoreError> {
