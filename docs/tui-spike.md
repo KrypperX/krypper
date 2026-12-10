@@ -143,6 +143,17 @@ no text. If you need to keep a capture after the viewer exits, use a private
 directory and a new owner-only file from the start, not a pre-existing file
 that might already be readable by others.
 
+By default, a recorded capture must end with a complete JSONL record. If an
+interrupted writer left a partial last line, add `--recover-incomplete-tail`
+after the descriptor, for example
+`krypper-tui --take-terminal --view-events-fd 3 --recover-incomplete-tail 3<capture.jsonl`.
+This read-only option validates every complete line using the usual size,
+sequence and task-identity checks, and discards only the final unterminated
+bytes. It marks the view as an incomplete capture and does not infer a task
+outcome. It rejects a capture with no complete records, an invalid complete
+record, or trailing bytes after a recorded outcome. It does not modify the
+capture, recover missing data, or resume the task.
+
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
 outcome independently, if one exists. Complete code blocks get

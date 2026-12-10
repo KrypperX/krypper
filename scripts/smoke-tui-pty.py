@@ -320,12 +320,15 @@ def smoke_event_capture(binary):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / "events.jsonl"
-            def args(fd):
-                return [str(binary), "--take-terminal", "--view-events-fd", str(fd)]
+            def args(fd, *, recover=False):
+                command = [str(binary), "--take-terminal", "--view-events-fd", str(fd)]
+                if recover:
+                    command.append("--recover-incomplete-tail")
+                return command
 
-            def reject(fd, diagnostic, *, inherit=True):
+            def reject(fd, diagnostic, *, inherit=True, recover=False):
                 rejected = subprocess.run(
-                    args(fd), stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                    args(fd, recover=recover), stdin=slave, stdout=slave, stderr=subprocess.PIPE,
                     pass_fds=(fd,) if inherit else (),
                     start_new_session=True, timeout=5, check=False,
                 )
@@ -353,6 +356,38 @@ def smoke_event_capture(binary):
                 reject(source.fileno(), b"event record")
             with capture.open("rb+") as source:
                 reject(source.fileno(), b"capture descriptor must be read-only")
+
+            recovered_reply = dict(version=1, sequence=1, type="text_delta",
+                                   item_id="reply", text="RECOVERED-REPLY")
+            damaged = (json.dumps(recovered_reply) + "\n").encode() + b'{"type":"task_model_usage_final"'
+            capture.write_bytes(damaged)
+            with capture.open("rb") as source:
+                source.seek(1)
+                fd = source.fileno()
+                reject(fd, b"event record")
+                proc = subprocess.Popen(
+                    args(fd, recover=True), stdin=slave, stdout=slave, stderr=slave,
+                    pass_fds=(fd,), start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+                )
+                output = wait_for(master, b"RECOVERED-REPLY")
+                screen = StatusRow(80, rows=(2, 3, 4))
+                screen.feed(output)
+                if (
+                    screen.rows[3].strip() != b"Incomplete capture: no outcome recorded"
+                    or screen.rows[4].strip() != b"RECOVERED-REPLY"
+                ):
+                    raise RuntimeError("recovery did not mark the visible reply as incomplete")
+                os.write(master, b"\x1b")
+                output += wait_for(master, b"\x1b[?1049l")
+                if (
+                    proc.wait(timeout=5) != 0
+                    or termios.tcgetattr(slave) != original
+                    or source.tell() != 1
+                    or capture.read_bytes() != damaged
+                ):
+                    raise RuntimeError("recovery changed its input or did not restore the terminal")
+                assert_viewer_never_toggled_paste(master, slave, output, "recovered recorded")
+            print("Unix PTY: recovery shows the validated reply and marks the recording incomplete")
 
             events = [
                 dict(version=1, sequence=1, type="text_delta", item_id="reply",

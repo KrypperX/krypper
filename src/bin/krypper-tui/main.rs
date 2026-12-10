@@ -121,16 +121,20 @@ fn run() -> io::Result<ExitCode> {
                 )),
             }
         }
-        (Some(take), Some(view), Some(fd), None)
+        (Some(take), Some(view), Some(fd), tail)
             if take == "--take-terminal"
-                && (view == "--view-events-fd" || view == "--follow-events-fd") =>
+                && (view == "--view-events-fd"
+                    && (tail.is_none()
+                        || tail.as_deref() == Some(std::ffi::OsStr::new("--recover-incomplete-tail")))
+                    || view == "--follow-events-fd" && tail.is_none())
+                && args.next().is_none() =>
         {
             let fd = fd.to_str().and_then(|text| text.parse::<i32>().ok());
             let fd = fd.filter(|fd| *fd >= 3).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "expected a capture descriptor >= 3 (or a live event descriptor >= 3)")
             })?;
             if view == "--view-events-fd" {
-                return run_interactive(Some(EventInput::Recorded(fd)));
+                return run_interactive(Some(EventInput::Recorded { fd, recover_tail: tail.is_some() }));
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
@@ -169,12 +173,14 @@ fn write_help(mut output: impl Write) -> io::Result<()> {
     writeln!(
         output,
         "\nRead-only modes (Linux and macOS):\n  \
-         krypper-tui --take-terminal --view-events-fd FD\n  \
+         krypper-tui --take-terminal --view-events-fd FD [--recover-incomplete-tail]\n  \
          krypper-tui --take-terminal --follow-events-fd FD\n  \
          krypper-tui --inspect-checkpoint FILE\n\n\
          Use an inherited read-only descriptor (FD >= 3): a regular file for\n\
          recorded events or a nonblocking pipe for live events. Checkpoint\n\
-         inspection prints saved identity and state without resuming the task.\n\n\
+         inspection prints saved identity and state without resuming the task.\n\
+         Use --recover-incomplete-tail only to inspect the complete prefix of a\n\
+         truncated recording; this never infers a task outcome.\n\n\
          Local task pilot (Linux and macOS):\n  \
          krypper-tui --take-terminal --read-local WORKSPACE\n\n\
          Submit one relative file path at a time from an absolute workspace.\n\
@@ -186,7 +192,10 @@ fn write_help(mut output: impl Write) -> io::Result<()> {
 }
 
 enum EventInput {
-    Recorded(i32),
+    Recorded {
+        fd: i32,
+        recover_tail: bool,
+    },
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Live(i32),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -279,7 +288,7 @@ fn run_interactive_with_ready(
     ready: Option<std::fs::File>,
 ) -> io::Result<ExitCode> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    if matches!(event_input, Some(EventInput::Recorded(_))) {
+    if matches!(event_input, Some(EventInput::Recorded { .. })) {
         // An interactive terminal cannot make the descriptor backend available.
         return Err(capture::unsupported_capture_view());
     }
@@ -294,7 +303,9 @@ fn run_interactive_with_ready(
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let local: Option<LocalReadWorkspace> = None;
     let mut events = match event_input {
-        Some(EventInput::Recorded(fd)) => Some(EventView::Recorded(EventCapture::from_fd(fd)?)),
+        Some(EventInput::Recorded { fd, recover_tail }) => Some(EventView::Recorded(
+            EventCapture::from_fd(fd, recover_tail)?,
+        )),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some(EventInput::Live(fd)) => Some(EventView::Live(live::LiveEvents::from_fd(fd)?)),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
