@@ -69,6 +69,9 @@ env -u TAR_OPTIONS -u GZIP LC_ALL=C tar --format=ustar --sort=name \
 mv -- "$work/$name.partial" "$work/$name"
 python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
 (cd "$work" && sha256sum --check SHA256SUMS)
+read -r expected_archive_hash _ < "$work/SHA256SUMS"
+"$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" "$work/$name" \
+  --expected-sha256 "$expected_archive_hash"
 
 env -u TAR_OPTIONS -u GZIP tar -xzf "$work/$name" -C "$work/extracted"
 for member in LICENSE notices/models-dev/LICENSE notices/models-dev/metadata.json notices/crossterm/LICENSE; do

@@ -73,3 +73,21 @@ distribution; the executable smoke tests still run separately.
 A checksum is not a signature. Before distributing a real release, verify the complete
 third-party notice set (including Rust dependencies), runtime
 prerequisites, and target coverage.
+
+
+## Verify one local archive without unpacking it
+
+From a trusted checkout, set `EXPECTED_SHA256` to the lowercase digest obtained
+from a trusted source separate from the archive, then run:
+
+```sh
+python3 scripts/verify-local-linux-bundle.py ./krypper-local-linux-x86_64.tar.gz \
+  --expected-sha256 "$EXPECTED_SHA256"
+```
+
+The verifier checks a bounded private temporary snapshot against the digest
+before parsing it. It then checks the expected USTAR members and the format
+of `VERSION` and `SOURCE_COMMIT`. It does not extract or execute the bundle,
+install anything, authenticate the publisher, or establish runtime
+compatibility. The packaging smoke runs this check on its own disposable
+output before extracting it.
