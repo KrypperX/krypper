@@ -358,6 +358,37 @@ fn model_picker_keeps_the_saved_model_and_shows_catalog_names_with_ids() {
 }
 
 #[test]
+fn nvidia_nim_setup_reuses_picker_and_keeps_a_saved_secret_private() {
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    let mut input = &b"NVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n\n"[..];
+    let mut output = Vec::new();
+    let provider = choose_provider(&mut input, &mut output, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(provider.selector, "nvidia_nim");
+    let model = choose_model(&mut input, &mut output, provider, &paths, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(model, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning");
+    assert!(provider
+        .auth_fields
+        .iter()
+        .any(|field| field.name == "NVIDIA_API_KEY" && field.secret));
+    let mut credentials = CredentialStore::empty();
+    credentials.insert("NVIDIA_API_KEY", "synthetic-nvidia-secret".to_owned());
+    collect_credentials(&mut input, &mut output, provider, &mut credentials).unwrap();
+    assert_eq!(
+        credentials.get("NVIDIA_API_KEY"),
+        Some("synthetic-nvidia-secret")
+    );
+    assert!(!String::from_utf8(output)
+        .unwrap()
+        .contains("synthetic-nvidia-secret"));
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn credential_prompt_keeps_an_existing_secret_by_default() {
     let provider = provider_descriptor_by_selector("openai").unwrap();
     let field = provider.auth_fields[0];

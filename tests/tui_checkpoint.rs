@@ -37,7 +37,12 @@ fn opt_in_build_exposes_the_same_offline_provider_directory_to_frontends() {
     let from_contract: Vec<_> = shared.iter().filter(|row| row.matches("nvidia")).collect();
     assert_eq!(from_contract.len(), 1);
     assert_eq!(from_cli, serde_json::to_value(&from_contract).unwrap());
-    assert!(from_contract[0].connection_methods.is_empty());
+    assert_eq!(from_contract[0].id, "nvidia_nim");
+    assert_eq!(
+        from_contract[0].connection_methods,
+        [krypper::frontend::provider_directory::ProviderConnectionMethod::ApiKey]
+    );
+    assert!(from_contract[0].live_verified.is_none());
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
 }
 

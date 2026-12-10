@@ -34,6 +34,8 @@ pub enum OpenAiCompatibleProvider {
     Zai,
     /// Mistral.
     Mistral,
+    /// NVIDIA NIM hosted inference.
+    NvidiaNim,
 }
 
 impl OpenAiCompatibleProvider {
@@ -135,6 +137,9 @@ pub(crate) enum OpenAiCompatibleCredentials {
     Mistral {
         api_key: String,
     },
+    NvidiaNim {
+        api_key: String,
+    },
 }
 
 pub(crate) struct OpenAiCompatibleParts {
@@ -154,6 +159,7 @@ impl OpenAiCompatibleCredentials {
             Self::DeepSeek { .. } => OpenAiCompatibleProvider::DeepSeek,
             Self::Zai { .. } => OpenAiCompatibleProvider::Zai,
             Self::Mistral { .. } => OpenAiCompatibleProvider::Mistral,
+            Self::NvidiaNim { .. } => OpenAiCompatibleProvider::NvidiaNim,
         }
     }
 
@@ -212,6 +218,12 @@ impl OpenAiCompatibleCredentials {
             Self::Mistral { api_key } => Ok(OpenAiCompatibleParts {
                 provider: OpenAiCompatibleProvider::Mistral,
                 endpoint: OpenAiCompatibleProvider::Mistral.endpoint(None)?,
+                api_key,
+                extra_headers: Vec::new(),
+            }),
+            Self::NvidiaNim { api_key } => Ok(OpenAiCompatibleParts {
+                provider: OpenAiCompatibleProvider::NvidiaNim,
+                endpoint: OpenAiCompatibleProvider::NvidiaNim.endpoint(None)?,
                 api_key,
                 extra_headers: Vec::new(),
             }),
@@ -357,6 +369,7 @@ fn build_compatible_chat_request_with_retrieval_context_for_streaming(
             OpenAiCompatibleProvider::DeepSeek
                 | OpenAiCompatibleProvider::Zai
                 | OpenAiCompatibleProvider::Mistral
+                | OpenAiCompatibleProvider::NvidiaNim
         )
     ) {
         "auto"
@@ -379,6 +392,15 @@ fn build_compatible_chat_request_with_retrieval_context_for_streaming(
         "n": 1,
         "stream": streaming
     });
+    // NVIDIA's hosted model routes do not uniformly document these optional
+    // OpenAI fields. Keep their existing defaults; the parser still rejects
+    // ambiguous responses with more than one action.
+    if provider == Some(OpenAiCompatibleProvider::NvidiaNim) {
+        if let Some(fields) = request.as_object_mut() {
+            fields.remove("parallel_tool_calls");
+            fields.remove("n");
+        }
+    }
     if streaming && provider == Some(OpenAiCompatibleProvider::DeepSeek) {
         request["thinking"] = json!({"type": "disabled"});
     }

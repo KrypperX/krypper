@@ -1024,6 +1024,25 @@ fn explicit_ollama_provider_keeps_the_local_model_path() {
 }
 
 #[test]
+fn nvidia_nim_builtin_keeps_the_existing_nvidia_profile_namespace() {
+    use crate::cli::model_selection::{parse_provider_selection, ProviderSelection};
+    assert_eq!(
+        parse_provider_selection("nvidia"),
+        Some(ProviderSelection::Profile("nvidia".to_owned()))
+    );
+    assert!(super::provider_profiles::is_profile_id_candidate("nvidia"));
+    let built_in = ModelProvider::parse("nvidia_nim").expect("NVIDIA NIM built-in");
+    assert_eq!(
+        parse_provider_selection("nvidia_nim"),
+        Some(ProviderSelection::BuiltIn(built_in))
+    );
+    assert_eq!(
+        super::provider_profiles::credential_name("nvidia"),
+        "KRYPPER_PROVIDER_NVIDIA_API_KEY"
+    );
+}
+
+#[test]
 fn mistral_credentials_are_loaded_only_for_explicit_selection() {
     let _lock = crate::test_support::lock_environment();
     let key = "local-mistral-test-key";
@@ -1532,7 +1551,7 @@ fn task_help_documents_provider_selection_and_network_disclosure() {
     assert!(help.contains("--provider NAME"));
     assert!(help.contains("--model-usage-jsonl"));
     assert!(help.contains(
-        "choose ollama, gemini, openai, xai, anthropic, cloudflare, cloudflare-ai-gateway, groq, openrouter, deepseek, zai, or mistral"
+        "choose ollama, gemini, openai, xai, anthropic, cloudflare, cloudflare-ai-gateway, groq, openrouter, deepseek, zai, mistral, or nvidia_nim"
     ));
     assert!(help.contains("cf-aig-gateway-id"));
     for credential in [

@@ -267,6 +267,17 @@ const MISTRAL_KEY: &[ProviderAuthField] = &[ProviderAuthField {
     help_note: None,
 }];
 
+const NVIDIA_NIM_KEY: &[ProviderAuthField] = &[ProviderAuthField {
+    role: AuthFieldRole::ApiKey,
+    name: "NVIDIA_API_KEY",
+    required: true,
+    secret: true,
+    setup_prompt: "NVIDIA API key: ",
+    missing_message: Some("NVIDIA_API_KEY must be set and nonempty for --provider nvidia_nim"),
+    invalid_utf8_message: None,
+    help_note: None,
+}];
+
 const BUILT_IN_PROVIDERS: &[ProviderDescriptor] = &[
     ProviderDescriptor {
         provider: ModelProvider::Ollama,
@@ -462,6 +473,25 @@ const BUILT_IN_PROVIDERS: &[ProviderDescriptor] = &[
         help_note: None,
         postscript: &[],
     },
+    ProviderDescriptor {
+        provider: ModelProvider::OpenAiCompatible(OpenAiCompatibleProvider::NvidiaNim),
+        // An underscore is outside the existing custom-profile ID grammar.
+        // In particular, an existing custom profile named nvidia stays valid.
+        selector: "nvidia_nim",
+        aliases: &[],
+        label: "NVIDIA NIM",
+        setup_label: "NVIDIA NIM",
+        protocol: DecisionProtocol::CompatibleChat,
+        native_decision_streaming: false,
+        adapter_id: AdapterId::OPENAI_COMPATIBLE,
+        endpoint: ProviderEndpoint::Fixed("https://integrate.api.nvidia.com/v1/chat/completions"),
+        auth_fields: NVIDIA_NIM_KEY,
+        catalog_provider_ids: &["nvidia"],
+        help_note: Some(
+            "NVIDIA NIM uses non-streaming chat decisions; model support depends on the account.",
+        ),
+        postscript: &[],
+    },
 ];
 
 pub(crate) fn all() -> &'static [ProviderDescriptor] {
@@ -550,6 +580,7 @@ mod tests {
             "deepseek",
             "zai",
             "mistral",
+            "nvidia_nim",
         ];
         assert_eq!(
             all()

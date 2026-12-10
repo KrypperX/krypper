@@ -18,6 +18,7 @@ fn built_in_provider_selectors_remain_complete_and_case_sensitive() {
         "deepseek",
         "zai",
         "mistral",
+        "nvidia_nim",
     ];
 
     for selector in selectors {
@@ -2836,4 +2837,30 @@ fn mistral_credentials_bind_to_the_fixed_endpoint() {
     assert_eq!(endpoint, "https://api.mistral.ai/v1/chat/completions");
     assert_eq!(api_key, key);
     assert!(headers.is_empty());
+}
+
+#[test]
+fn nvidia_nim_binds_authorization_to_the_fixed_host_and_disables_native_streaming() {
+    let key = "synthetic-nvidia-key".to_owned();
+    let parts = OpenAiCompatibleCredentials::NvidiaNim {
+        api_key: key.clone(),
+    }
+    .into_parts()
+    .unwrap();
+    assert_eq!(parts.provider, OpenAiCompatibleProvider::NvidiaNim);
+    assert_eq!(
+        parts.endpoint,
+        "https://integrate.api.nvidia.com/v1/chat/completions"
+    );
+    assert_eq!(parts.api_key, key);
+    assert!(parts.extra_headers.is_empty());
+    let source = super::OpenAiCompatibleDecisionSource::new(
+        "nvidia/nemotron-3-nano-30b-a3b",
+        OpenAiCompatibleCredentials::NvidiaNim { api_key: key },
+        1,
+    )
+    .unwrap();
+    assert!(!super::ProviderDecisionSource::supports_text_deltas(
+        &source
+    ));
 }

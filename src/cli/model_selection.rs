@@ -232,6 +232,11 @@ pub(super) fn prepare_model_source_for_selection(
                         OpenAiCompatibleProvider::Mistral => OpenAiCompatibleCredentials::Mistral {
                             api_key: hosted_api_key_for(provider, &mut credential_resolver)?,
                         },
+                        OpenAiCompatibleProvider::NvidiaNim => {
+                            OpenAiCompatibleCredentials::NvidiaNim {
+                                api_key: hosted_api_key_for(provider, &mut credential_resolver)?,
+                            }
+                        }
                     };
                     ProviderSourceCredentials::OpenAiCompatible(credentials)
                 }
