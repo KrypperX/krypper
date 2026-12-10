@@ -335,6 +335,8 @@ mod tests {
                     prompt_tokens: Some(2),
                     completion_tokens: Some(3),
                     total_tokens: Some(5),
+                    cached_prompt_tokens: None,
+                    reasoning_completion_tokens: None,
                 }),
             },
         )

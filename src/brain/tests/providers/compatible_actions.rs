@@ -108,6 +108,8 @@ fn cloudflare_compatible_response_exposes_token_usage_to_the_caller() {
             prompt_tokens: Some(123),
             completion_tokens: Some(17),
             total_tokens: Some(140),
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
         })
     );
     assert_eq!(server.join().expect("join Cloudflare mock").len(), 1);

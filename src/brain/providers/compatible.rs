@@ -4,11 +4,15 @@ use crate::brain::AdvertisedToolNames;
 use crate::contracts::goal_turn::DecisionSelection;
 
 /// Token counts returned by a provider response. Missing fields stay unknown.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ModelTokenUsage {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    /// Provider-reported subset of prompt tokens, not additional input.
+    pub cached_prompt_tokens: Option<u64>,
+    /// Provider-reported subset of completion tokens, not additional output.
+    pub reasoning_completion_tokens: Option<u64>,
 }
 
 pub(crate) struct CompatibleRequestContext<'a> {
@@ -561,15 +565,27 @@ fn parse_compatible_chat_response_for_with_metadata(
 fn parse_model_token_usage(response: &[u8]) -> Option<ModelTokenUsage> {
     let response: Value = serde_json::from_slice(response).ok()?;
     let value = response.get("usage")?;
-    let usage = ModelTokenUsage {
-        prompt_tokens: value.get("prompt_tokens").and_then(Value::as_u64),
-        completion_tokens: value.get("completion_tokens").and_then(Value::as_u64),
-        total_tokens: value.get("total_tokens").and_then(Value::as_u64),
+    let prompt_tokens = value.get("prompt_tokens").and_then(Value::as_u64);
+    let completion_tokens = value.get("completion_tokens").and_then(Value::as_u64);
+    let subset = |field: &str, name: &str, aggregate: Option<u64>| {
+        value
+            .get(field)?
+            .get(name)?
+            .as_u64()
+            .filter(|amount| aggregate.is_none_or(|total| *amount <= total))
     };
-    (usage.prompt_tokens.is_some()
-        || usage.completion_tokens.is_some()
-        || usage.total_tokens.is_some())
-    .then_some(usage)
+    let usage = ModelTokenUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: value.get("total_tokens").and_then(Value::as_u64),
+        cached_prompt_tokens: subset("prompt_tokens_details", "cached_tokens", prompt_tokens),
+        reasoning_completion_tokens: subset(
+            "completion_tokens_details",
+            "reasoning_tokens",
+            completion_tokens,
+        ),
+    };
+    (usage != ModelTokenUsage::default()).then_some(usage)
 }
 
 /// Bounded OpenAI-compatible chat decision source with extensions.
@@ -876,3 +892,65 @@ impl OpenAiCompatibleDecisionSource {
 }
 
 super::impl_hosted_bounded_decision_source!(OpenAiCompatibleDecisionSource);
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn compatible_usage_details_do_not_inflate_provider_aggregates() {
+        let usage = parse_model_token_usage(
+            br#"{"usage":{
+            "prompt_tokens":12,"completion_tokens":7,"total_tokens":19,
+            "prompt_tokens_details":{"cached_tokens":4},
+            "completion_tokens_details":{"reasoning_tokens":2}
+        }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            usage,
+            ModelTokenUsage {
+                prompt_tokens: Some(12),
+                completion_tokens: Some(7),
+                total_tokens: Some(19),
+                cached_prompt_tokens: Some(4),
+                reasoning_completion_tokens: Some(2),
+            }
+        );
+    }
+
+    #[test]
+    fn compatible_usage_details_keep_zero_and_reject_invalid_subsets() {
+        let detail_only = parse_model_token_usage(
+            br#"{"usage":{
+            "prompt_tokens_details":{"cached_tokens":0},
+            "completion_tokens_details":{"reasoning_tokens":"2"}
+        }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detail_only,
+            ModelTokenUsage {
+                cached_prompt_tokens: Some(0),
+                ..ModelTokenUsage::default()
+            }
+        );
+        let impossible = parse_model_token_usage(
+            br#"{"usage":{
+            "prompt_tokens":2,"completion_tokens":3,
+            "prompt_tokens_details":{"cached_tokens":3},
+            "completion_tokens_details":{"reasoning_tokens":-1}
+        }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            impossible,
+            ModelTokenUsage {
+                prompt_tokens: Some(2),
+                completion_tokens: Some(3),
+                ..ModelTokenUsage::default()
+            }
+        );
+        assert_eq!(parse_model_token_usage(br#"{"usage":{}}"#), None);
+    }
+}

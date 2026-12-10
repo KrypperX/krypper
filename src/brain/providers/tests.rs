@@ -109,6 +109,8 @@ fn decision_source_registry_builds_and_forwards_a_fake_adapter() {
                 prompt_tokens: Some(3),
                 completion_tokens: Some(2),
                 total_tokens: Some(5),
+                cached_prompt_tokens: None,
+                reasoning_completion_tokens: None,
             })
         }
     }
@@ -150,6 +152,8 @@ fn decision_source_registry_builds_and_forwards_a_fake_adapter() {
             prompt_tokens: Some(3),
             completion_tokens: Some(2),
             total_tokens: Some(5),
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
         })
     );
 }
@@ -203,6 +207,8 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
                 prompt_tokens: Some(10),
                 completion_tokens: Some(2),
                 total_tokens: Some(12),
+                cached_prompt_tokens: None,
+                reasoning_completion_tokens: None,
             });
             on_text("first".to_owned());
             on_text(" second".to_owned());
@@ -1031,6 +1037,8 @@ fn groq_opt_in_streaming_builds_one_validated_tool_action_and_propagates_usage()
             prompt_tokens: Some(123),
             completion_tokens: Some(17),
             total_tokens: Some(140),
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
         })
     );
 }
@@ -1051,7 +1059,11 @@ fn groq_stream_preserves_x_groq_usage_on_the_terminal_choice_chunk() {
             "data: {}\n\n",
             serde_json::json!({
                 "choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
-                "x_groq":{"usage":{"prompt_tokens":321,"completion_tokens":29,"total_tokens":350}}
+                "x_groq":{"usage":{
+                    "prompt_tokens":321,"completion_tokens":29,"total_tokens":350,
+                    "prompt_tokens_details":{"cached_tokens":23},
+                    "completion_tokens_details":{"reasoning_tokens":4}
+                }}
             }),
         ),
         "data: [DONE]\n\n".to_owned(),
@@ -1081,6 +1093,8 @@ fn groq_stream_preserves_x_groq_usage_on_the_terminal_choice_chunk() {
             prompt_tokens: Some(321),
             completion_tokens: Some(29),
             total_tokens: Some(350),
+            cached_prompt_tokens: Some(23),
+            reasoning_completion_tokens: Some(4),
         })
     );
 }
@@ -1362,7 +1376,9 @@ fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
                 Some(super::ModelTokenUsage {
                     prompt_tokens: Some(4),
                     completion_tokens: Some(3),
-                    total_tokens: Some(7)
+                    total_tokens: Some(7),
+                    cached_prompt_tokens: None,
+                    reasoning_completion_tokens: None,
                 })
             );
             assert_eq!(
