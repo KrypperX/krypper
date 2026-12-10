@@ -196,19 +196,16 @@ fn embedded_catalog() -> Result<LoadedCatalog, ModelCatalogError> {
         retrieved_at_unix,
         schema_version: descriptor.schema_version,
     };
-    let embedded_models =
-        crate::catalog_data::models().map_err(|_| ModelCatalogError::EmbeddedCatalogInvalid)?;
-    let provider_count = embedded_models
-        .iter()
-        .map(|model| model.provider.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len();
-    if embedded_models.len() != metadata.model_count || provider_count != metadata.provider_count {
+    let index = crate::catalog_data::embedded_model_index()
+        .map_err(|_| ModelCatalogError::EmbeddedCatalogInvalid)?;
+    let provider_count = index.catalog_providers().count();
+    if index.rows().len() != metadata.model_count || provider_count != metadata.provider_count {
         return Err(ModelCatalogError::EmbeddedCatalogCountsMismatch);
     }
-    let models = embedded_models
-        .into_iter()
-        .map(|model| embedded_model(model, &provenance))
+    let models = index
+        .rows()
+        .iter()
+        .map(|model| embedded_model(model.clone(), &provenance))
         .collect::<Vec<_>>();
     let view = CatalogView {
         provenance: vec![provenance.clone()],
