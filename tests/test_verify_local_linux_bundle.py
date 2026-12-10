@@ -1,5 +1,6 @@
 """Check the read-only bundle verifier through its CLI."""
 
+import gzip
 import hashlib
 import io
 from pathlib import Path
@@ -137,3 +138,39 @@ class LocalLinuxBundleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Bundle verification failed", result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def raw_tar_and_end(self):
+        self.write_archive()
+        raw = gzip.decompress(self.archive.read_bytes())
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+            last = tar.getmembers()[-1]
+        end = last.offset_data + ((last.size + 511) // 512) * 512
+        return raw, last, end
+
+    def assert_invalid_tar(self, raw, diagnostic):
+        self.archive.write_bytes(gzip.compress(raw))
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(diagnostic, result.stderr)
+
+    def test_rejects_nonzero_member_padding(self):
+        raw, last, _ = self.raw_tar_and_end()
+        offset = last.offset_data + last.size
+        self.assertEqual(raw[offset], 0)
+        self.assert_invalid_tar(raw[:offset] + b"x" + raw[offset + 1:],
+                                "nonzero member padding")
+
+    def test_requires_both_zero_end_blocks(self):
+        raw, _, end = self.raw_tar_and_end()
+        self.assert_invalid_tar(raw[:end + 512], "truncated tar data")
+        self.assert_invalid_tar(raw[:end + 512] + b"x" * 512,
+                                "expected two tar end blocks")
+
+    def test_rejects_nonzero_partial_or_excessive_trailing_data(self):
+        raw, _, end = self.raw_tar_and_end()
+        empty_ended = raw[:end + 1024]
+        for tail in (b"x" + bytes(511), bytes(1), bytes(21 * 512)):
+            with self.subTest(tail_size=len(tail)):
+                self.assert_invalid_tar(empty_ended + tail,
+                                        "unexpected data after the tar end blocks")

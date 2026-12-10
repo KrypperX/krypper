@@ -87,7 +87,10 @@ python3 scripts/verify-local-linux-bundle.py ./krypper-local-linux-x86_64.tar.gz
 
 The verifier checks a bounded private temporary snapshot against the digest
 before parsing it. It then checks the expected USTAR members and the format
-of `VERSION` and `SOURCE_COMMIT`. It does not extract or execute the bundle,
+of `VERSION` and `SOURCE_COMMIT`. It keeps the compressed input under a 128 MiB
+limit. The per-executable limit is 192 MiB and the aggregate file content
+limit is 384 MiB so the same bounded check admits ordinary unstripped Linux
+CI debug bundles without changing their binaries. It does not extract or execute the bundle,
 install anything, authenticate the publisher, or establish runtime
 compatibility. The packaging smoke runs this check on its own disposable
 output before extracting it.

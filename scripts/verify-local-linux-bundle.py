@@ -16,13 +16,16 @@ import zlib
 BLOCK = 512
 MIB = 1024 * 1024
 MAX_COMPRESSED = 128 * MIB
-MAX_CONTENT = 256 * MIB
+# The Linux dry run packages the existing default Cargo debug binaries too.
+# Keep fixed limits without copying the complete decoded archive into memory.
+MAX_EXECUTABLE = 192 * MIB
+MAX_CONTENT = 384 * MIB
 MAX_TRAILING_PADDING = 20 * BLOCK
 DIRECTORIES = {"bin", "notices", "notices/crossterm", "notices/models-dev"}
 FILES = {
-    "bin/krypper": 128 * MIB,
-    "bin/krypper-tui": 128 * MIB,
-    "bin/krypper-sandbox-runner": 128 * MIB,
+    "bin/krypper": MAX_EXECUTABLE,
+    "bin/krypper-tui": MAX_EXECUTABLE,
+    "bin/krypper-sandbox-runner": MAX_EXECUTABLE,
     "LICENSE": MIB,
     "SOURCE_COMMIT": 41,
     "VERSION": 128,
@@ -80,8 +83,13 @@ def scan_bundle(stream):
             if member.type != tarfile.DIRTYPE or member.size != 0:
                 raise ValueError("expected a zero-size directory record")
         elif name in FILES:
-            if member.type != tarfile.REGTYPE or not 0 < member.size <= FILES[name]:
-                raise ValueError("expected a regular file within its member size limit")
+            if member.type != tarfile.REGTYPE:
+                raise ValueError(f"{name}: expected a regular file")
+            if not 0 < member.size <= FILES[name]:
+                raise ValueError(
+                    f"{name}: size {member.size} is not within its member size limit "
+                    f"({FILES[name]} bytes)"
+                )
         else:
             raise ValueError("unexpected bundle member")
         if member.mode & 0o7000 or member.linkname:
