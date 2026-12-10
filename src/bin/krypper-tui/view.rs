@@ -21,12 +21,20 @@ pub(super) struct ReplyViewport {
     reading_row: Option<u16>,
     last_top: u16,
     height: u16,
+    recorded_layout: Option<RecordedLayout>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RecordedLayout {
+    width: u16,
+    folded_diffs: bool,
 }
 
 impl ReplyViewport {
     pub(super) fn start_at_top() -> Self {
         Self {
             reading_row: Some(0),
+            recorded_layout: Some(RecordedLayout::default()),
             ..Self::default()
         }
     }
@@ -38,6 +46,41 @@ impl ReplyViewport {
         self.last_top =
             u16::try_from(wrapped_rows.saturating_sub(usize::from(height))).unwrap_or(u16::MAX);
         self.top()
+    }
+
+    fn reflow_recorded(&mut self, text: &Text<'_>, width: u16, folded_diffs: bool) {
+        let Some(layout) = self.recorded_layout.as_mut() else {
+            return;
+        };
+        let previous = *layout;
+        *layout = RecordedLayout {
+            width,
+            folded_diffs,
+        };
+        let Some(row) = self.reading_row.filter(|row| *row > 0) else {
+            return;
+        };
+        if previous.width == 0 || previous.width == width || previous.folded_diffs != folded_diffs {
+            return;
+        }
+
+        // The capture is bounded and immutable. Walk only as far as the
+        // selected text line, and only on a width change. Use the renderer's
+        // own wrapping rules so wide glyphs, styles and blank lines agree.
+        let mut old = usize::from(row);
+        let mut new = 0usize;
+        for line in &text.lines {
+            let paragraph = Paragraph::new(line.clone()).wrap(Wrap { trim: false });
+            let old_rows = paragraph.line_count(previous.width);
+            let new_rows = paragraph.line_count(width);
+            if old < old_rows {
+                new += old.min(new_rows.saturating_sub(1));
+                self.reading_row = Some(u16::try_from(new).unwrap_or(u16::MAX));
+                return;
+            }
+            old -= old_rows;
+            new += new_rows;
+        }
     }
 
     fn top(&self) -> u16 {
@@ -194,6 +237,8 @@ pub(super) fn render_events<'a>(
     );
     frame.render_widget(Line::raw(outcome.label(status.width)), status);
     if !body.is_empty() {
+        let text = text.into();
+        reply.reflow_recorded(&text, body.width, folded_diffs);
         let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
         let offset = reply.measure(paragraph.line_count(body.width), body.height);
         frame.render_widget(paragraph.scroll((offset, 0)), body);
@@ -926,6 +971,32 @@ mod tests {
         let latest = draw(&extended, &mut live);
         assert!(latest.contains("LATEST TAIL"));
         assert!(!latest.contains("End: latest"));
+    }
+
+    #[test]
+    fn recorded_reflow_keeps_the_reading_line_but_does_not_pin_the_tail() {
+        let text = Text::from("one twothree\n\nANCHOR\ntail");
+        let mut recorded = ReplyViewport::start_at_top();
+        recorded.reflow_recorded(&text, 16, false);
+        assert_eq!(recorded.measure(4, 1), 0);
+        assert!(recorded.line_down());
+        assert!(recorded.line_down());
+
+        recorded.reflow_recorded(&text, 8, false);
+        assert_eq!(recorded.measure(5, 1), 3);
+        recorded.reflow_recorded(&text, 16, false);
+        assert_eq!(recorded.measure(4, 1), 2);
+
+        assert!(recorded.follow_tail());
+        recorded.reflow_recorded(&text, 8, false);
+        assert_eq!(recorded.measure(5, 1), 4);
+
+        let mut live = ReplyViewport::default();
+        live.reflow_recorded(&text, 16, false);
+        live.measure(4, 2);
+        assert!(live.line_up());
+        live.reflow_recorded(&text, 8, false);
+        assert_eq!(live.measure(5, 2), 1);
     }
 
     #[test]
