@@ -2,12 +2,17 @@
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import socket
+import threading
+
+
+_REQUEST_SECONDS = 5
 
 
 class OllamaFixture(HTTPServer):
     def __init__(self, replies):
         super().__init__(("127.0.0.1", 0), _OllamaHandler)
-        self.timeout = 5
+        self.timeout = _REQUEST_SECONDS
         self.replies = iter(replies)
         self.request_count = 0
 
@@ -20,10 +25,29 @@ class OllamaFixture(HTTPServer):
         if self.request_count != expected_requests:
             raise RuntimeError("the CLI did not make the expected fixture request")
 
+    def process_request(self, request, client_address):
+        # An inactivity timeout does not limit the entire exchange. Close the
+        # accepted connection at the deadline so the synchronous step returns.
+        deadline = threading.Timer(_REQUEST_SECONDS, _disconnect, args=(request,))
+        deadline.start()
+        try:
+            super().process_request(request, client_address)
+        finally:
+            deadline.cancel()
+            deadline.join()
+
+
+def _disconnect(request):
+    try:
+        request.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        # The handler may have already closed the connection.
+        pass
+
 
 class _OllamaHandler(BaseHTTPRequestHandler):
     # Also bound header parsing, which runs before do_POST.
-    timeout = 5
+    timeout = _REQUEST_SECONDS
 
     def log_message(self, *_):
         pass
