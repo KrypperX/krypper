@@ -403,7 +403,10 @@ def smoke_event_capture(binary):
             # A short recorded capture cannot distinguish initial top from tail.
             # On a fresh compact screen, cover both ends of a multi-page capture.
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
-            events[0]["text"] = "\n".join(f"CAPTURE-ROW-{n:02d}" for n in range(1, 17))
+            def capture_row(n):
+                return f"CAPTURE-ROW-{n:02d}" + (" ccccccccccccccccc" if n < 7 else "")
+
+            events[0]["text"] = "\n".join(capture_row(n) for n in range(1, 17))
             payload = "".join(json.dumps(event) + "\n" for event in events)
             capture.write_text(payload, encoding="utf-8")
             with capture.open("rb") as source:
@@ -414,15 +417,15 @@ def smoke_event_capture(binary):
                     start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
                 )
                 screen = StatusRow(32, rows=(2, 3, 4, 8, 9))
-                screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
+                screen.wait_for(master, capture_row(1).encode(), row=3)
                 screen.wait_for(master, b"End: latest d:hide Esc/^C", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[B")
-                screen.wait_for(master, b"CAPTURE-ROW-02", row=3)
+                screen.wait_for(master, capture_row(2).encode(), row=3)
                 screen.wait_for(master, b"CAPTURE-ROW-07", row=8)
                 os.write(master, b"\x1b[A")
-                screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
-                screen.wait_for(master, b"CAPTURE-ROW-06", row=8)
+                screen.wait_for(master, capture_row(1).encode(), row=3)
+                screen.wait_for(master, capture_row(6).encode(), row=8)
                 print("Unix PTY: recorded viewer scrolls one row with Up and Down")
                 os.write(master, b"\x1b[F")
                 screen.wait_for(master, b"CAPTURE-ROW-11", row=3)
@@ -430,8 +433,8 @@ def smoke_event_capture(binary):
                 screen.wait_for(master, b"Up/Down PgUp/Dn d:hide Esc/^C", row=9)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
                 os.write(master, b"\x1b[H")
-                screen.wait_for(master, b"CAPTURE-ROW-01", row=3)
-                screen.wait_for(master, b"CAPTURE-ROW-06", row=8)
+                screen.wait_for(master, capture_row(1).encode(), row=3)
+                screen.wait_for(master, capture_row(6).encode(), row=8)
                 screen.wait_for(master, b"Recorded outcome: succeeded")
 
                 # Start reading a middle page before resizing. The detached
@@ -450,6 +453,22 @@ def smoke_event_capture(binary):
                 screen.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(9, 32))
                 screen.wait_for(master, b"CAPTURE-ROW-07", row=3)
                 screen.wait_for(master, b"CAPTURE-ROW-12", row=8)
+
+                # The six earlier lines each wrap at 24 columns. A raw
+                # wrapped-row index would jump backwards to the fourth line.
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 24, 0, 0))
+                proc.send_signal(signal.SIGWINCH)
+                narrow = StatusRow(24, rows=(2, 3, 8))
+                narrow.wait_for(master, b"Succeeded", row=2, cursor=(9, 24))
+                narrow.wait_for(master, b"CAPTURE-ROW-07", row=3)
+                narrow.wait_for(master, b"CAPTURE-ROW-12", row=8)
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+                proc.send_signal(signal.SIGWINCH)
+                wide_again = StatusRow(32, rows=(2, 3, 8))
+                wide_again.wait_for(master, b"Recorded outcome: succeeded", row=2, cursor=(9, 32))
+                wide_again.wait_for(master, b"CAPTURE-ROW-07", row=3)
+                wide_again.wait_for(master, b"CAPTURE-ROW-12", row=8)
+                print("Unix PTY: recorded viewer keeps its reading line across width reflow")
                 os.write(master, b"\x03")
                 wait_for(master, b"\x1b[?1049l")
                 if (
