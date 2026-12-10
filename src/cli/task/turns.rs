@@ -145,6 +145,7 @@ pub(super) struct TaskTurnRun {
     pub(super) verified_report: Option<VerifiedTaskReport>,
     pub(super) paused_checkpoint: Option<PathBuf>,
     pub(super) actions_taken: usize,
+    pub(super) usage_delivery_error: Option<io::Error>,
 }
 
 pub(super) fn run_task_turns(
@@ -313,7 +314,7 @@ pub(super) fn run_task_turns(
                             let selection = if stream_text_jsonl {
                                 let item_id = format!("decision-{decisions}");
                                 let mut emit_text = |text| {
-                                    if output_error.is_none() {
+                                    if output_error.is_none() && !usage_stream_damaged {
                                         let event = StreamEvent::TextDelta {
                                             item_id: item_id.clone(),
                                             text,
@@ -356,9 +357,11 @@ pub(super) fn run_task_turns(
                             } else {
                                 None
                             };
-                            if let (Some((provider, model)), Some(usage)) =
-                                (final_usage_route.filter(|_| output_error.is_none()), usage)
-                            {
+                            if let (Some((provider, model)), Some(usage)) = (
+                                final_usage_route
+                                    .filter(|_| output_error.is_none() && !usage_stream_damaged),
+                                usage,
+                            ) {
                                 let event = StreamEvent::TaskModelUsageFinal {
                                     task_id: task_id.to_string(),
                                     turn_id: turn_id.to_string(),
@@ -379,10 +382,8 @@ pub(super) fn run_task_turns(
                                 ) {
                                     // A wholly unsent advisory event must not prevent normal
                                     // events or the next turn. A started frame may be partial.
-                                    if started {
-                                        usage_stream_damaged = true;
-                                        record_output_error(&mut output_error, cause);
-                                    } else if usage_delivery_error.is_none() {
+                                    usage_stream_damaged |= started;
+                                    if usage_delivery_error.is_none() {
                                         usage_delivery_error = Some(cause);
                                     }
                                 }
@@ -579,7 +580,7 @@ pub(super) fn run_task_turns(
             last_stream_positions = positions;
         }
 
-        if task_history_events && output_error.is_none() {
+        if task_history_events && output_error.is_none() && !usage_stream_damaged {
             if let Err(cause) = write_live_history(
                 session,
                 task_id,
@@ -629,15 +630,12 @@ pub(super) fn run_task_turns(
         }
     }
 
-    if task_outcome_events {
+    if task_outcome_events && !usage_stream_damaged {
         if let Some(event) =
             project_task_outcome(session, task_id, turn_id, paused_checkpoint.is_some())?
         {
             write_stream_event(writers, &mut stream_event_sequence, event)?;
         }
-    }
-    if let Some(cause) = usage_delivery_error {
-        return Err(cause);
     }
     Ok(TaskTurnRun {
         turn_id,
@@ -645,6 +643,7 @@ pub(super) fn run_task_turns(
         verified_report,
         paused_checkpoint,
         actions_taken,
+        usage_delivery_error,
     })
 }
 
@@ -1577,8 +1576,10 @@ mod text_stream_tests {
                 cancellation: None,
             },
         );
-        assert!(result
-            .err()
+        let run = result.expect("the optional event cannot veto the task result");
+        assert!(run
+            .usage_delivery_error
+            .as_ref()
             .unwrap()
             .to_string()
             .contains("advisory writer unavailable"));
@@ -1639,7 +1640,7 @@ mod text_stream_tests {
                     ..ModelTokenUsage::default()
                 }),
                 ready: false,
-                continue_after_usage: false,
+                continue_after_usage: true,
                 cancel_after_usage: None,
             },
         );
@@ -1651,7 +1652,7 @@ mod text_stream_tests {
             source,
             false,
             None,
-            false,
+            true,
             true,
             TestTaskOutput {
                 stdout: &mut stdout,
@@ -1661,11 +1662,15 @@ mod text_stream_tests {
                 cancellation: None,
             },
         );
-        assert!(result
-            .err()
+        let run = result.expect("a partial advisory frame cannot veto the task result");
+        assert!(run
+            .usage_delivery_error
+            .as_ref()
             .unwrap()
             .to_string()
             .contains("usage frame interrupted"));
+        assert_eq!(run.turn_results.len(), 2);
+        assert!(usage_test_task_report(&run, &session, task).contains("Task outcome: succeeded"));
         assert_eq!(
             session.get_task(task).unwrap().state(),
             TaskState::Succeeded
@@ -1673,6 +1678,67 @@ mod text_stream_tests {
         assert_eq!(stdout.writes, 2);
         assert_eq!(stdout.bytes.len(), 7);
         assert!(!stdout.bytes.contains(&b'\n'));
+    }
+
+    fn usage_test_task_report(
+        run: &TaskTurnRun,
+        session: &TaskSession,
+        task: uuid::Uuid,
+    ) -> String {
+        let mut report = Vec::new();
+        super::super::report::write_task_report(
+            &mut report,
+            session,
+            task,
+            run.turn_id,
+            super::super::report::TaskReport {
+                turn_results: &run.turn_results,
+                paused_checkpoint: run.paused_checkpoint.as_deref(),
+                verified_report: run.verified_report.as_ref(),
+                actions_taken: run.actions_taken,
+                max_actions: 2,
+            },
+        )
+        .unwrap();
+        String::from_utf8(report).unwrap()
+    }
+
+    #[test]
+    fn task_model_usage_failure_retains_the_normal_pause_confirmation() {
+        let root = crate::test_support::TempDir::with_prefix("krypper-usage-report-");
+        let checkpoint = root.path().join("paused.json");
+        let source = ModelDecisionSource::from_source_for_test(
+            AdapterId::new("usage-pause-report"),
+            UsageProbe {
+                report: Some(ModelTokenUsage {
+                    prompt_tokens: Some(4),
+                    ..ModelTokenUsage::default()
+                }),
+                ready: false,
+                continue_after_usage: true,
+                cancel_after_usage: None,
+            },
+        );
+        let (result, session, task, _) = drive_text_source_to_outputs(
+            source,
+            false,
+            Some(&checkpoint),
+            true,
+            false,
+            TestTaskOutput {
+                stdout: &mut UsageTransientWriter::default(),
+                stderr: &mut Vec::new(),
+                usage_route: Some(("groq", "model")),
+                model_usage_jsonl: false,
+                cancellation: None,
+            },
+        );
+        let run = result.expect("the advisory failure must preserve the pause report");
+        assert!(run.usage_delivery_error.is_some());
+        let report = usage_test_task_report(&run, &session, task);
+        assert!(report.contains("Task outcome: paused (still running)"));
+        assert!(report.contains("Checkpoint saved:"));
+        assert!(checkpoint.is_file());
     }
 
     struct BrokenJsonlWriter {

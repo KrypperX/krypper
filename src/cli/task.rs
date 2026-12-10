@@ -526,6 +526,7 @@ where
         verified_report,
         paused_checkpoint,
         actions_taken,
+        usage_delivery_error,
     } = run_task_turns(
         &mut session,
         reader,
@@ -581,6 +582,12 @@ where
         if let Some(paths) = user_settings_paths() {
             remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
         }
+    }
+
+    if let Some(cause) = usage_delivery_error {
+        // Report the actual task state or saved pause before surfacing the
+        // optional usage stream's delivery error.
+        return Err(cause);
     }
 
     Ok(if succeeded || paused_checkpoint.is_some() {

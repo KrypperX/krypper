@@ -690,11 +690,12 @@ are omitted. These records are not persisted or replayed as task history.
 The default stream and separate `--model-usage-jsonl` stderr diagnostic are
 unchanged; enabling both emits the same reported counts on both surfaces.
 If a cancelled decision has already received reported counts, stdout can still
-contain that final usage without implying task success. A usage event that
-could not start writing is not retried; the task and its normal events can
-continue, and the invocation reports the delivery error. A partial or uncertain
-write follows normal stream error handling. Check the task outcome or a saved
-checkpoint before repeating work.
+contain that final usage without implying task success. A failed usage write is
+not retried and does not change the task's actions or checkpoint handling. If
+the usage frame may have been partially written, no later JSONL is appended
+to that stream, including a terminal outcome. Use the normal task report on
+stderr for the task state or a saved checkpoint; it is printed before the
+usage delivery error is returned. Check that result before repeating work.
 
 For controlled evaluations, pass `--repository-context-json PATH` with a JSON file written by `krypper context`. Krypper adds it as a separate, untrusted advisory block without changing the task goal. It accepts context objects containing a `snippets` or `modules` array, caps the declared context at 4 KiB and the encoded JSON at 8 KiB, and supports OpenAI-compatible providers. The file's context is sent with the task request. This option cannot be combined with checkpoint or resume options.
 
