@@ -1,0 +1,57 @@
+"""One bounded, credential-free local provider fixture for the native TUI smoke."""
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+
+
+class OllamaFixture(HTTPServer):
+    def __init__(self, replies):
+        super().__init__(("127.0.0.1", 0), _OllamaHandler)
+        self.timeout = 5
+        self.replies = iter(replies)
+        self.request_count = 0
+
+    @property
+    def endpoint(self):
+        return f"http://127.0.0.1:{self.server_port}"
+
+    def step(self, expected_requests):
+        self.handle_request()
+        if self.request_count != expected_requests:
+            raise RuntimeError("the CLI did not make the expected fixture request")
+
+
+class _OllamaHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        self.connection.settimeout(5)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 64 * 1024:
+                raise ValueError("unexpected request size")
+            request = json.loads(self.rfile.read(length))
+            if (
+                self.path != "/api/chat"
+                or self.headers.get("Authorization") is not None
+                or request["model"] != "fixture-model"
+                or request["stream"] is not False
+            ):
+                raise ValueError("unexpected local fixture request")
+            name, arguments = next(self.server.replies)
+        except (ValueError, KeyError, TypeError, StopIteration, TimeoutError):
+            self.send_error(400, "unexpected local fixture request")
+            return
+        body = json.dumps({
+            "message": {
+                "role": "assistant",
+                "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
+            }
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.server.request_count += 1
