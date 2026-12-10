@@ -110,6 +110,21 @@ fn configure(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> io::Result<i32> {
+    configure_with_credentials(paths, input, output, error, collect_credentials)
+}
+
+fn configure_with_credentials(
+    paths: &UserSettingsPaths,
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+    collect: impl FnOnce(
+        &mut dyn Read,
+        &mut dyn Write,
+        ProviderDescriptor,
+        &mut CredentialStore,
+    ) -> Result<(), input::SetupInputError>,
+) -> io::Result<i32> {
     let mut migration_approved = false;
     let existing_defaults =
         match load_model_defaults(&paths.model).map_err(|cause| cause.to_string()) {
@@ -196,7 +211,7 @@ fn configure(
     } else {
         &mut credentials
     };
-    if let Err(message) = collect_credentials(input, output, provider, selected) {
+    if let Err(message) = collect(input, output, provider, selected) {
         return usage_error(error, Some("setup"), &message.to_string());
     }
 
@@ -233,6 +248,20 @@ fn configure(
         Ok(lock) => lock,
         Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
     };
+    // The confirmation above was made against this snapshot. Reset or a
+    // routing update may have invalidated it while setup waited for input.
+    // Check before writing credentials, not just before writing defaults.
+    match load_model_defaults(&paths.model) {
+        Ok(current) if current == existing_defaults => {}
+        Ok(_) => {
+            return usage_error(
+                error,
+                Some("setup"),
+                "saved model settings changed during setup; run `krypper setup` again",
+            );
+        }
+        Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+    }
     let save_result = (|| {
         if migration_approved {
             save_credentials_after_approved_migration(&paths.credentials, &mut credentials)?;

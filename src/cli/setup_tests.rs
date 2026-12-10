@@ -619,3 +619,70 @@ fn nvidia_unreadable_store_does_not_hide_unrelated_setup_status() {
     assert_eq!(status["nvidia_nim_credentials"], "unavailable");
     assert_eq!(status["provider_readiness"]["configured"], true);
 }
+
+#[test]
+fn nvidia_setup_refuses_to_restore_defaults_after_reset_at_confirmation() {
+    use std::io::Cursor;
+
+    struct ResetAtConfirmation<'a> {
+        prefix: Cursor<&'a [u8]>,
+        confirm: Cursor<&'a [u8]>,
+        paths: &'a UserSettingsPaths,
+        reset: bool,
+    }
+
+    impl Read for ResetAtConfirmation<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let count = self.prefix.read(bytes)?;
+            if count != 0 {
+                return Ok(count);
+            }
+            if !self.reset {
+                super::super::settings::remove_settings(self.paths).unwrap();
+                self.reset = true;
+            }
+            self.confirm.read(bytes)
+        }
+    }
+
+    let directory = crate::test_support::TempDir::new();
+    let paths = settings_paths(&directory);
+    let mut existing = CredentialStore::empty();
+    existing.insert("OPENAI_API_KEY", "synthetic-existing-key".to_owned());
+    save_credentials(&paths.credentials, &mut existing).unwrap();
+    save_model_configuration(
+        &paths.model,
+        "openai",
+        "gpt-4.1",
+        RoutingMode::Automatic,
+        true,
+        Some(1_000_000),
+    )
+    .unwrap();
+    let mut input = ResetAtConfirmation {
+        prefix: Cursor::new(&b"y\nNVIDIA NIM\nnvidia/nemotron-3-nano-omni-30b-a3b-reasoning\n"[..]),
+        confirm: Cursor::new(&b"y\nn\n"[..]),
+        paths: &paths,
+        reset: false,
+    };
+    let mut output = Vec::new();
+    let mut error = Vec::new();
+    let result = configure_with_credentials(
+        &paths,
+        &mut input,
+        &mut output,
+        &mut error,
+        |_, _, _, credentials| {
+            assert!(credentials.is_empty());
+            credentials.insert(NVIDIA_NIM_API_KEY, "synthetic-first-nvidia".to_owned());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(input.reset);
+    assert_eq!(result, 2);
+    assert!(String::from_utf8_lossy(&error).contains("settings changed during setup"));
+    assert!(!paths.model.exists());
+    assert!(!paths.credentials.exists());
+    assert!(!paths.nvidia_nim_credentials().exists());
+}

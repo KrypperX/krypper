@@ -3,8 +3,9 @@ use super::super::config::{
 };
 use super::super::help::usage_error;
 use super::super::settings::{
-    remove_settings, save_model_configuration, save_offline_process_configuration,
-    save_permission_mode, user_settings_paths, UserSettingsPaths,
+    lock_provider_settings, remove_settings, save_model_configuration,
+    save_offline_process_configuration, save_permission_mode, user_settings_paths,
+    UserSettingsPaths,
 };
 use super::{has_config_override, prompt_yes_no};
 use crate::tools::permission_policy::PermissionMode;
@@ -225,6 +226,10 @@ pub(super) fn set_routing_mode(
             "cannot find a user configuration directory; set XDG_CONFIG_HOME or HOME",
         );
     };
+    let settings_lock = match lock_provider_settings(&paths) {
+        Ok(lock) => lock,
+        Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
+    };
     let defaults = match load_model_defaults(&paths.model).map_err(|cause| cause.to_string()) {
         Ok(Some(defaults)) => defaults,
         Ok(None) => {
@@ -247,6 +252,7 @@ pub(super) fn set_routing_mode(
     ) {
         return usage_error(error, Some("setup"), &message.to_string());
     }
+    drop(settings_lock);
     let mode_name = routing_mode.as_str();
     writeln!(output, "Saved {mode_name} routing for this user.")?;
     if routing_mode == RoutingMode::Automatic {
