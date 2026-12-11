@@ -43,7 +43,8 @@ fn serve_fixture() -> io::Result<()> {
     task.create_turn().unwrap();
     let other = session.create_task("OTHER_SYNTHETIC_HISTORY_TASK");
     other.transition(TaskState::Running).unwrap();
-    let before = session.export_checkpoint().unwrap();
+    // Check in-memory state without requiring a platform workspace backend.
+    let before = session.snapshot();
 
     let mut after = None;
     // The fixture serves at most two frames. Cursor ownership and page bounds
@@ -90,7 +91,7 @@ fn serve_fixture() -> io::Result<()> {
         )?;
         after = Some(progress.acknowledged);
     }
-    assert_eq!(session.export_checkpoint().unwrap(), before);
+    assert_eq!(session.snapshot(), before);
     Ok(())
 }
 
