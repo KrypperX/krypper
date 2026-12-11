@@ -249,8 +249,8 @@ pub(super) fn render_events<'a>(
         Line::styled(title, Style::default().fg(Color::Cyan)),
         heading,
     );
-    let label = outcome.label(status.width);
-    let line = match outcome.usage_suffix(status.width) {
+    let (label, usage) = outcome.label_and_usage(status.width);
+    let line = match usage {
         Some(suffix) => Line::from(vec![Span::raw(label), Span::raw(suffix)]),
         None => Line::raw(label),
     };
