@@ -2157,14 +2157,14 @@ def smoke_builtin_ollama_final_usage(binary, cli):
                      "PATH": os.defpath, "TERM": "xterm-256color"},
             )
             screen = StatusRow(80, rows=(3,))
-            screen.wait_for(master, b" Task running", row=3)
-            if screen.rows[3].rstrip() != b" Task running":
-                raise RuntimeError("the viewer showed a report before the provider replied")
+            # The wide view leaves a one-cell inset and ends its draw by
+            # moving the cursor to the lower-right cell inside that inset.
+            # Require the frame-end cursor (one-based), not a partial status row.
+            frame_end = (23, 79)
+            screen.wait_for(master, b" Task running", row=3, cursor=frame_end)
             provider.step(1)
             expected = b" Outcome: succeeded | Last token report: in 7 out 0"
-            screen.wait_for(master, expected, row=3)
-            if screen.rows[3].rstrip() != expected:
-                raise RuntimeError("Ollama status showed an unreported field")
+            screen.wait_for(master, expected, row=3, cursor=frame_end)
             os.write(master, b"\x1b")
             wait_for(master, b"\x1b[?1049l")
             if (
