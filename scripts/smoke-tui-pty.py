@@ -2184,6 +2184,10 @@ def smoke_local_model_pilot(binary):
                 ("complete_task", {"result": "fixture completed"}),
             ]
         )
+        if case == "cancelled":
+            # The cancelled turn may receive its one in-flight response. A
+            # subsequent submission must get its own read and completion.
+            replies = [replies[0], *replies]
         # Bind first: do not contact an Ollama service the user already runs.
         with OllamaFixture(replies, port=11434, literal_goal=goal) as model, tempfile.TemporaryDirectory() as directory:
             work = Path(directory) / "workspace"
@@ -2224,6 +2228,16 @@ def smoke_local_model_pilot(binary):
                         raise RuntimeError("a cancelled turn sent a follow-up provider request")
                     if any(b"[File read]" in row for row in screen.rows.values()):
                         raise RuntimeError("a cancelled turn reported that it read the file")
+                    os.write(master, b"fixture alpha\x0ffixture beta")
+                    screen.feed(wait_for(master, b"lines)"))
+                    if select.select([model.socket], [], [], 0)[0]:
+                        raise RuntimeError("editing after cancellation contacted the provider")
+                    os.write(master, b"\r")
+                    screen.wait_for(master, b" running", row=21)
+                    model.step(2)
+                    model.step(3)
+                    screen.feed(wait_for(master, b"[File"))
+                    screen.wait_for(master, b" succeeded", row=21)
                 else:
                     model.step(1)
                     if case == "denied":
@@ -2244,7 +2258,7 @@ def smoke_local_model_pilot(binary):
                     process.wait(timeout=5)
                 os.close(master)
                 os.close(slave)
-    print("Unix PTY: local model composer completes a read, refuses a write and cancels a delayed turn")
+    print("Unix PTY: local model composer completes a read, refuses a write and submits a fresh successful turn after cancellation")
 
 
 def smoke_builtin_ollama_final_usage(binary, cli):
