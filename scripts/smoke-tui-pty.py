@@ -722,7 +722,7 @@ def smoke_diff_reply_styles(binary):
     print("Unix PTY: recorded and settled live diff lines retain markers and distinct foreground")
 
 
-def smoke_live_final_token_report(binary):
+def smoke_live_final_token_report(binary, *, compact=False):
     """Drive the existing nonblocking-viewer pipe without a provider connection."""
     task, first, second = [
         f"00000000-0000-4000-8000-{index:012d}" for index in (1, 2, 3)
@@ -731,6 +731,11 @@ def smoke_live_final_token_report(binary):
     read_fd, writer = os.pipe()
     proc = None
     sequence = 0
+    width, status_row = (36, 2) if compact else (80, 3)
+    inset = b"" if compact else b" "
+
+    def expect(screen, status, full=b"", short=b""):
+        screen.wait_for(master, inset + status + (short if compact else full), row=status_row)
 
     def send(event_type, turn, **fields):
         nonlocal sequence
@@ -745,31 +750,31 @@ def smoke_live_final_token_report(binary):
 
     try:
         original = termios.tcgetattr(slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
         os.set_blocking(read_fd, False)
         proc = subprocess.Popen(
             [str(binary), "--take-terminal", "--follow-events-fd", str(read_fd)],
             stdin=slave, stdout=slave, stderr=slave, pass_fds=(read_fd,),
             start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
         )
-        screen = StatusRow(80, rows=(3,))
-        screen.wait_for(master, b" Waiting for task activity", row=3)
+        screen = StatusRow(width, rows=(status_row,))
+        expect(screen, b"Waiting for task activity")
         send("turn_started", first)
-        screen.wait_for(master, b" Task running", row=3)
+        expect(screen, b"Task running")
         usage(first, 1, prompt_tokens=18, completion_tokens=4, total_tokens=22)
-        screen.wait_for(master, b" Task running | Last token report: in 18 out 4 total 22", row=3)
+        expect(screen, b"Task running", b" | Last token report: in 18 out 4 total 22", b" | Last I:18 O:4 T:22")
         usage(first, 2, completion_tokens=0)
-        screen.wait_for(master, b" Task running | Last token report: out 0", row=3)
+        expect(screen, b"Task running", b" | Last token report: out 0", b" | Last O:0")
         # Model a wholly unsent start for the second turn. Activity is
         # visible immediately, but cannot carry or authorize usage.
         send("task_activity_recorded", second, activity_position=1, kind="file_read")
-        screen.wait_for(master, b" Activity: file read", row=3)
+        expect(screen, b"Activity: file read")
         usage(first, 3, completion_tokens=99)
         send("turn_started", second)
         usage(second, 1, total_tokens=14)
-        screen.wait_for(master, b" Activity: file read | Last token report: total 14", row=3)
+        expect(screen, b"Activity: file read", b" | Last token report: total 14", b" | Last T:14")
         send("task_outcome", second, outcome="failed")
-        screen.wait_for(master, b" Outcome: failed | Last token report: total 14", row=3)
+        expect(screen, b"Outcome: failed", b" | Last token report: total 14", b" | Last T:14")
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
         if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
@@ -780,6 +785,9 @@ def smoke_live_final_token_report(binary):
             proc.wait(timeout=5)
         for fd in (master, slave, read_fd, writer):
             os.close(fd)
+    if compact:
+        print("Unix PTY 36 columns: compact live token reports keep exact counts and status")
+        return
     print("Unix PTY: live final token reports follow the observed turn and preserve separate outcome")
     print("Unix PTY: new activity without a start clears the prior live token report")
 
@@ -2137,6 +2145,7 @@ def main():
     smoke_event_capture(binary)
     smoke_diff_reply_styles(binary)
     smoke_live_final_token_report(binary)
+    smoke_live_final_token_report(binary, compact=True)
     smoke_follow_launcher_token_option(binary)
     if args.cli_binary:
         check_fragmented_status_row()

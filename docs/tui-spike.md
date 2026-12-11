@@ -160,8 +160,11 @@ recorded token report beside, but independent of, the recorded outcome.
 The producer must opt in with `--task-model-usage-events` on a supported
 route. Only reported input/output/total counts are shown, including zero.
 The viewer never fills missing counts, adds cached or reasoning subsets,
-or treats these numbers as session totals. Narrow terminals and recovered
-incomplete captures retain the status without the optional counts.
+or treats these numbers as session totals. In both read-only viewers, a
+narrower terminal can show a shortened report such as `Last I:18 O:4 T:22`
+(input, output, total) without rounding. If the full status and every known
+count cannot fit, only the status is shown. Recovered incomplete captures
+always leave counts hidden.
 
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
@@ -216,7 +219,7 @@ separate from the pipe; Windows does not provide this mode yet.
 The screen shows bounded text and an indicator when task activity arrives.
 With the CLI's opt-in `--json --task-start-event`, the viewer can show
 `Task running` before the first provider decision or action returns.
-On an eligible producer route, adding `--task-model-usage-events` lets a wide
+On an eligible producer route, adding `--task-model-usage-events` lets the
 live viewer display the latest final token report for the observed turn as
 it arrives. With both flags, the CLI announces the start of each continued
 turn in the same invocation before sending that turn's report. The row keeps
@@ -289,7 +292,7 @@ python3 scripts/follow-cli-task.py \
 ```
 
 Add `--task-model-usage-events` to that helper command to show final
-provider-reported counts on a wide terminal. Use an explicit built-in
+provider-reported counts when they fit next to the status. Use an explicit built-in
 OpenAI-compatible provider/model that supports the CLI flag. The CLI rejects
 unsupported routes; the helper does not substitute another model or rerun the
 task. If it exits with a missing outcome, check the task state or saved
