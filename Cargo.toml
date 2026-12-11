@@ -91,3 +91,7 @@ crossterm = { path = "vendor/crossterm-0.29.0" }
 [[example]]
 name = "tui_windows_key_probe"
 required-features = ["tui"]
+
+[[example]]
+name = "app_server_probe"
+required-features = ["app-server"]

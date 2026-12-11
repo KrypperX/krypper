@@ -1,5 +1,5 @@
 mod app_server_support;
-#[path = "app_server_support/client.rs"]
+#[path = "../examples/app_server_probe/client.rs"]
 mod client;
 
 use client::{HandshakeError, Initialize, Rejection};
@@ -83,13 +83,13 @@ fn typed_client_checks_a_real_one_shot_initialize_exchange() {
     two_frames.extend_from_slice(&request.encode());
     // Leave stdin open: the actual probe must exit after its single reply.
     assert_eq!(
-        client::verify_initialize(&exchange(&two_frames, false), 42),
+        client::verify_initialize(exchange(&two_frames, false).as_slice(), 42),
         Ok(())
     );
 
     request.version = 2;
     assert_eq!(
-        client::verify_initialize(&exchange(&request.encode(), false), 42),
+        client::verify_initialize(exchange(&request.encode(), false).as_slice(), 42),
         Err(HandshakeError::Rejected(Rejection::UnsupportedVersion))
     );
 }
@@ -145,10 +145,10 @@ fn typed_client_requires_exactly_one_bounded_complete_response() {
     let mut boundary = valid.to_vec();
     boundary.resize(4096, b' ');
     boundary.push(b'\n');
-    assert_eq!(client::verify_initialize(&boundary, 42), Ok(()));
+    assert_eq!(client::verify_initialize(boundary.as_slice(), 42), Ok(()));
     boundary.insert(4096, b' ');
     assert_eq!(
-        client::verify_initialize(&boundary, 42),
+        client::verify_initialize(boundary.as_slice(), 42),
         Err(HandshakeError::InvalidFrame)
     );
 }

@@ -5,6 +5,7 @@ mod wire;
 
 use krypper::frontend::FRONTEND_PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
+use std::io::BufRead;
 
 #[derive(Serialize)]
 pub(super) struct Initialize {
@@ -17,7 +18,7 @@ pub(super) struct Initialize {
 impl Initialize {
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut frame = Vec::new();
-        wire::write_reply(&mut frame, self).expect("serialize bounded test initialize");
+        wire::write_reply(&mut frame, self).expect("serialize bounded initialize");
         frame
     }
 }
@@ -56,11 +57,11 @@ pub(super) enum HandshakeError {
     Rejected(Rejection),
 }
 
-/// Checks a completed one-shot exchange, not an arbitrary stream or running
-/// child. A null ID (valid for an uncorrelatable server error) cannot establish
+/// Checks one reply and EOF. Calls on process pipes must run off the deadline
+/// thread. A null ID (valid for an uncorrelatable server error) cannot establish
 /// this handshake. Error variants do not retain the raw reply or client values.
 pub(super) fn verify_initialize(
-    mut stdout: &[u8],
+    mut stdout: impl BufRead,
     expected_request_id: u32,
 ) -> Result<(), HandshakeError> {
     let wire::Frame::Complete(frame) =
@@ -69,7 +70,11 @@ pub(super) fn verify_initialize(
         return Err(HandshakeError::InvalidFrame);
     };
     // Keep one-shot exit and a single response distinct from a session.
-    if !stdout.is_empty() {
+    if !stdout
+        .fill_buf()
+        .map_err(|_| HandshakeError::InvalidFrame)?
+        .is_empty()
+    {
         return Err(HandshakeError::InvalidFrame);
     }
     let reply =
