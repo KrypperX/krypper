@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,16 @@ def version(binary, name, cwd):
         raise RuntimeError(f"unexpected version output from {name}")
     return value
 
+
+
+def verify_extracted_versions(cli, tui, version_file, work):
+    cli_version = version(cli, "krypper", work)
+    if (
+        f"krypper {cli_version}\n".encode("utf-8") != version_file.read_bytes()
+        or version(tui, "krypper-tui", work) != cli_version
+    ):
+        raise RuntimeError("ZIP VERSION does not match extracted CLI and TUI package versions")
+    return cli_version
 
 
 def check_help(cli, tui, work):
@@ -123,28 +134,56 @@ def native_pty_smoke(cli, tui, work):
     print("Native PTY smoke passed with the extracted CLI and TUI")
 
 
-def rehearse_windows_install(archive, expected_digest, work):
+def rehearse_local_install(archive, expected_digest, work, platform_name, script):
     prefix = work / "local install prefix"
     command = [
-        sys.executable, str(ROOT / "scripts/install-windows-local.py"),
+        sys.executable, str(ROOT / "scripts" / script),
         str(archive), "--expected-sha256", expected_digest, "--prefix", str(prefix),
     ]
+    # Prove the macOS installer sets all file and directory permissions,
+    # even if the inherited mask removes every permission bit.
+    options = {"umask": 0o777} if platform_name == "macOS" else {}
+    if platform_name == "macOS":
+        acl_parent = work / "acl parent"
+        acl_parent.mkdir()
+        acl_prefix = acl_parent / "new prefix"
+        # This disposable fixture adds only a deny rule, not write access.
+        subprocess.run(["/bin/chmod", "+a", "everyone deny delete", str(acl_parent)], check=True, timeout=10)
+        try:
+            result = subprocess.run(
+                [*command[:-1], str(acl_prefix)], capture_output=True, text=True,
+                check=False, timeout=60, **options,
+            )
+            if (not result.returncode or "must not have an extended ACL" not in result.stderr
+                    or list(acl_parent.iterdir())):
+                raise RuntimeError("macOS installer did not refuse a parent with an extended ACL")
+        finally:
+            subprocess.run(["/bin/chmod", "-N", str(acl_parent)], check=True, timeout=10)
+        print("Native macOS refused ACL-bearing install parent before staging", flush=True)
     bad_digest = command.copy()
     bad_digest[4] = "0" * 64
-    result = subprocess.run(bad_digest, capture_output=True, text=True, check=False, timeout=60)
+    result = subprocess.run(bad_digest, capture_output=True, text=True, check=False, timeout=60, **options)
     if not result.returncode or "SHA-256 mismatch" not in result.stderr or prefix.exists():
-        raise RuntimeError("the Windows installer did not reject a wrong digest before installation")
-    subprocess.run(command, check=True, timeout=60)
+        raise RuntimeError(f"the {platform_name} installer did not reject a wrong digest before installation")
+    # A replacing Unix rename can silently replace an empty directory.
+    prefix.mkdir()
+    empty_identity = prefix.stat()
+    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60, **options)
+    if (not result.returncode or f"Local {platform_name} installation failed" not in result.stderr
+            or not os.path.samestat(empty_identity, prefix.stat()) or list(prefix.iterdir())):
+        raise RuntimeError(f"the {platform_name} installer did not preserve an empty existing prefix")
+    prefix.rmdir()
+    subprocess.run(command, check=True, timeout=60, **options)
     sentinel = prefix / "unrelated.txt"
     sentinel.write_bytes(b"keep existing user files")
-    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
-    if not result.returncode or "Local Windows installation failed" not in result.stderr:
-        raise RuntimeError("the Windows installer did not refuse an existing prefix")
+    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60, **options)
+    if not result.returncode or f"Local {platform_name} installation failed" not in result.stderr:
+        raise RuntimeError(f"the {platform_name} installer did not refuse an existing prefix")
     if sentinel.read_bytes() != b"keep existing user files":
-        raise RuntimeError("the Windows installer modified an existing prefix")
+        raise RuntimeError(f"the {platform_name} installer modified an existing prefix")
     if list(work.glob("krypper-stage-*")):
-        raise RuntimeError("local Windows installer left staging behind")
-    print("Native Windows local ZIP installed and existing prefix was not replaced", flush=True)
+        raise RuntimeError(f"local {platform_name} installer left staging behind")
+    print(f"Native {platform_name} local ZIP installed and existing prefix was not replaced", flush=True)
     return prefix
 
 
@@ -216,23 +255,30 @@ def main():
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(content)
 
-        if os.name == "nt":
-            installed = rehearse_windows_install(artifact, match[1].decode("ascii"), work)
+        installers = {
+            "win32": ("Windows", "install-windows-local.py"),
+            "darwin": ("macOS", "install-macos-local.py"),
+        }
+        if sys.platform in installers:
+            installed = rehearse_local_install(
+                artifact, match[1].decode("ascii"), work, *installers[sys.platform],
+            )
             for name in expected_members:
                 if (installed / name).read_bytes() != (extracted / name).read_bytes():
-                    raise RuntimeError(f"installed Windows member differs from verified ZIP: {name}")
+                    raise RuntimeError(f"installed member differs from verified ZIP: {name}")
             extracted = installed
 
         cli, tui = extracted / cli_name, extracted / tui_name
-        if os.name != "nt":
+        if sys.platform == "darwin":
+            for executable in (cli, tui):
+                if stat.S_IMODE(executable.stat().st_mode) != 0o700:
+                    raise RuntimeError("installed macOS executable is not owner-only executable")
+            print("Native macOS installed executable modes verified without repair", flush=True)
+        elif os.name != "nt":
+            # Raw ZIP extraction does not retain executable modes.
             cli.chmod(0o755)
             tui.chmod(0o755)
-        cli_version = version(cli, "krypper", work)
-        if (
-            f"krypper {cli_version}\n".encode("utf-8") != (extracted / "VERSION").read_bytes()
-            or version(tui, "krypper-tui", work) != cli_version
-        ):
-            raise RuntimeError("ZIP VERSION does not match extracted CLI and TUI package versions")
+        cli_version = verify_extracted_versions(cli, tui, extracted / "VERSION", work)
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
         print(f"ZIP VERSION matches extracted CLI and TUI: {cli_version}")
         print(f"ZIP source checkout verified: {revision}")

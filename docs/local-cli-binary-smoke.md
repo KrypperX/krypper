@@ -187,3 +187,26 @@ It verifies the local archive and checks both executable machine headers
 before moving the staged files into the new prefix. It does not run them,
 download anything, change PATH or the registry, or perform upgrades. No
 published package or macOS installation is provided by this command.
+
+## Install a local test ZIP on macOS
+
+From a trusted checkout with Python 3, obtain the SHA-256 independently of
+the ZIP and choose a new prefix under an existing directory you own. The
+parent must not be writable by others or have an extended ACL (an additional
+access policy beyond the Unix permission bits). Use a private subdirectory
+instead of changing your home directory's permissions:
+
+```sh
+mkdir -m 700 "$HOME/krypper-tests"
+python3 scripts/install-macos-local.py ./krypper-cli-tui-smoke.zip \
+  --expected-sha256 "$EXPECTED_SHA256" --prefix "$HOME/krypper-tests/local"
+```
+
+After installation, run `"$HOME/krypper-tests/local/bin/krypper" --version`.
+The installer checks the archive and both executable headers for the
+architecture of the running Python interpreter (arm64 or x86_64). It accepts
+the same thin binaries as the local CI ZIP, not universal binaries. It refuses
+to replace even an empty existing directory and requires a filesystem with
+the native exclusive rename operation. Use a stable parent directory and
+run without `sudo`. The command does not start the binaries, modify PATH,
+download a file, or publish a package.
