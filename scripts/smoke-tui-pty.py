@@ -8,6 +8,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -1914,8 +1915,9 @@ def smoke_follow_launcher_token_option(binary):
     script = Path(__file__).with_name("follow-cli-task.py")
     with tempfile.TemporaryDirectory() as directory:
         cli = Path(directory) / "fixture-cli"
-        cli.write_text(
-            "#!/usr/bin/env python3\n"
+        # Packaged smoke intentionally starts without interpreters on PATH.
+        # Reuse the test runner's interpreter; the shell only quotes argv.
+        producer_fixture = (
             "import json, sys\n"
             "args = sys.argv[1:]\n"
             "assert args[:7] == ['task', '--json', '--task-start-event', '--task-history-events',"
@@ -1931,10 +1933,15 @@ def smoke_follow_launcher_token_option(binary):
             " provider='groq', model='SYNTHETIC_ONLY', completion_tokens=0, total_tokens=12))\n"
             "events.append(dict(type='task_outcome', outcome='succeeded'))\n"
             "for sequence, event in enumerate(events, 1):\n"
-            "    print(json.dumps(dict(version=1, sequence=sequence, task_id=task, turn_id=turn, **event)))\n",
+            "    print(json.dumps(dict(version=1, sequence=sequence, task_id=task, turn_id=turn, **event)))\n"
+        )
+        cli.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -S -c {shlex.quote(producer_fixture)} "$@"\n',
             encoding="utf-8",
         )
         cli.chmod(0o700)
+        runtime_path = Path(directory) / "empty-path"
+        runtime_path.mkdir()
         for enabled in (False, True):
             master, slave = pty.openpty()
             proc = None
@@ -1948,7 +1955,8 @@ def smoke_follow_launcher_token_option(binary):
                     command.append("--task-model-usage-events")
                 proc = subprocess.Popen(
                     command, stdin=slave, stdout=slave, stderr=slave,
-                    start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+                    start_new_session=True,
+                    env={"HOME": directory, "PATH": str(runtime_path), "TERM": "xterm-256color"},
                 )
                 expected = b" Outcome: succeeded"
                 if enabled:
