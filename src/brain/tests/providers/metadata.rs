@@ -224,3 +224,35 @@ fn gemini_response_without_id_does_not_inherit_a_previous_providers_id() {
     );
     assert_eq!(server.join().expect("join Gemini mock").len(), 2);
 }
+
+#[test]
+fn cancelled_ollama_decision_discards_unread_final_usage() {
+    let mut response: serde_json::Value = serde_json::from_str(&ollama_response(None)).unwrap();
+    response["done"] = json!(true);
+    response["prompt_eval_count"] = json!(7);
+    let (address, server) = mock_server(vec![ok(response.to_string()), ok(response.to_string())]);
+    let mut source = OllamaDecisionSource::with_endpoint("test-model", 3, address);
+
+    assert_selection_id(
+        source.choose_action_with_metadata("goal", &[], None, None),
+        None,
+    );
+    let usage = source
+        .take_token_usage()
+        .expect("one-sided input was reported");
+    assert_eq!(
+        (usage.prompt_tokens, usage.completion_tokens),
+        (Some(7), None)
+    );
+    assert_selection_id(
+        source.choose_action_with_metadata("goal", &[], None, None),
+        None,
+    );
+
+    let cancelled = AtomicBool::new(true);
+    let cancelled_selection =
+        source.choose_action_with_metadata("goal", &[], None, Some(&cancelled));
+    assert_eq!(cancelled_selection.action, WorkspaceAction::Cancel);
+    assert!(source.take_token_usage().is_none());
+    assert_eq!(server.join().expect("join Ollama mock").len(), 2);
+}

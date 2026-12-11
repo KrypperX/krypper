@@ -269,12 +269,12 @@ where
     if usage_route.is_some()
         && model_source
             .as_ref()
-            .is_none_or(|source| !source.supports_token_usage())
+            .is_none_or(|source| !source.supports_final_token_usage())
     {
         return usage_error(
             error,
             Some("task"),
-            "--task-model-usage-events requires a provider that reports compatible token usage",
+            "--task-model-usage-events requires a provider that reports final token usage",
         );
     }
     let ResolvedTaskOptions {

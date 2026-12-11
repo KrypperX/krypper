@@ -682,15 +682,18 @@ To enter Cloudflare values without putting the token in shell history or writing
 Pass `--model-usage-jsonl` to a model-backed task to emit one `KRYPPER_MODEL_USAGE` JSON record per decision to stderr. Compatible providers can report prompt, completion and total token counts; absent fields are `null`. When the provider reports compatible usage details, the record also includes `cached_prompt_tokens` or `reasoning_completion_tokens`. Unknown details are omitted, and known zero values are preserved. These details are subsets of the prompt or completion counts; do not add them to the total. The record also includes decision latency and contains no prompt, response text or credentials. This option is useful for evaluations and requires an OpenAI-compatible provider such as Cloudflare Workers AI.
 
 Add `--task-model-usage-events` with `--json` and an explicit built-in
-OpenAI-compatible provider and model to receive a `task_model_usage_final`
-record on stdout when a decision returns provider usage. A record identifies
+Ollama or OpenAI-compatible provider and model to receive a
+`task_model_usage_final` record on stdout when a decision returns provider usage. A record identifies
 the task, turn, invocation decision number, and selected provider/model.
 `attempt: 1` denotes the single provider dispatch slot for that decision;
-automatic routing and custom profiles are not included in this option.
+automatic routing, custom profiles and `--verified` are not included.
+For Ollama, only input and output from an accepted terminal chat response
+are included; the record does not infer a total or count tokens during streaming.
 Absent usage produces no record, and unknown fields within known usage
 are omitted. These records are not persisted or replayed as task history.
-The default stream and separate `--model-usage-jsonl` stderr diagnostic are
-unchanged; enabling both emits the same reported counts on both surfaces.
+The default stream is unchanged. The separate `--model-usage-jsonl` stderr
+diagnostic remains OpenAI-compatible only; enabling both on a supported
+compatible route emits the same reported counts on both surfaces.
 If a cancelled decision has already received reported counts, stdout can still
 contain that final usage without implying task success. A failed usage write is
 not retried and does not by itself change the task's actions or checkpoint
