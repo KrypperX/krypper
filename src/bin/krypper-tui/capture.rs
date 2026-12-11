@@ -26,11 +26,11 @@ pub(super) struct EventStatus {
     full: &'static str,
     compact: &'static str,
     narrow_marker: &'static str,
-    recorded_usage: Option<RecordedUsage>,
+    token_report: Option<TokenReport>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RecordedUsage {
+struct TokenReport {
     input: Option<u64>,
     output: Option<u64>,
     total: Option<u64>,
@@ -42,7 +42,7 @@ impl EventStatus {
             full,
             compact,
             narrow_marker: "",
-            recorded_usage: None,
+            token_report: None,
         }
     }
 
@@ -67,7 +67,7 @@ impl EventStatus {
     }
 
     pub(super) fn usage_suffix(self, width: u16) -> Option<String> {
-        let usage = self.recorded_usage?;
+        let usage = self.token_report?;
         // Do not replace an outcome with counts or leave a partial label.
         if self.full.len() > usize::from(width) {
             return None;
@@ -93,11 +93,15 @@ pub(super) struct EventCapture {
     normalized_tab_offsets: Vec<usize>,
     outcome: Option<TaskInvocationOutcome>,
     recovered_incomplete_tail: bool,
-    recorded_usage: Option<RecordedUsage>,
+    token_report: Option<TokenReport>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     task: Option<Uuid>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     is_live: bool,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    active_usage_turn: Option<Uuid>,
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    last_usage_decision: Option<u64>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     reply_bytes: usize,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -269,9 +273,14 @@ impl EventCapture {
                 }
             }
             StreamEvent::TaskOutcome {
-                task_id, outcome, ..
+                task_id,
+                turn_id,
+                outcome,
             } => {
                 bind_task(&mut self.task, &task_id)?;
+                if self.is_live && self.active_usage_turn != Uuid::parse_str(&turn_id).ok() {
+                    self.token_report = None;
+                }
                 self.outcome = Some(outcome);
             }
             StreamEvent::TaskActivityRecorded {
@@ -281,6 +290,21 @@ impl EventCapture {
                 ..
             } => {
                 bind_task(&mut self.task, &task_id)?;
+                let live_activity_turn = if self.is_live {
+                    Uuid::parse_str(&turn_id).ok()
+                } else {
+                    None
+                };
+                if let (Some(active), Some(observed)) = (self.active_usage_turn, live_activity_turn)
+                {
+                    if active != observed {
+                        // Activity can reveal a missed boundary, but cannot
+                        // establish the start needed for that turn's report.
+                        self.active_usage_turn = None;
+                        self.last_usage_decision = None;
+                        self.token_report = None;
+                    }
+                }
                 // Only use fixed labels for authoritative metadata. Never show a
                 // path, argument, tool-call identifier, or raw process output.
                 let label = match kind {
@@ -304,7 +328,7 @@ impl EventCapture {
                 if let Some(label) = label.filter(|_| self.is_live) {
                     // A turn divider describes a visible activity boundary,
                     // not the start, completion or outcome of an invocation.
-                    if let Ok(turn) = Uuid::parse_str(&turn_id) {
+                    if let Some(turn) = live_activity_turn {
                         if self
                             .last_visible_activity_turn
                             .replace(turn)
@@ -347,27 +371,47 @@ impl EventCapture {
                     self.reported_task_state = Some(to);
                 }
             }
-            StreamEvent::TurnStarted { task_id, .. } => {
+            StreamEvent::TurnStarted { task_id, turn_id } => {
                 bind_task(&mut self.task, &task_id)?;
                 if self.is_live {
                     self.reported_task_state.get_or_insert(TaskState::Running);
+                    let turn = Uuid::parse_str(&turn_id).ok();
+                    if self.active_usage_turn != turn {
+                        self.active_usage_turn = turn;
+                        self.last_usage_decision = None;
+                        self.token_report = None;
+                    }
                 }
             }
             StreamEvent::TaskModelUsageFinal {
                 task_id,
+                turn_id,
+                decision,
+                attempt,
                 prompt_tokens,
                 completion_tokens,
                 total_tokens,
                 ..
             } => {
                 bind_task(&mut self.task, &task_id)?;
-                if !self.is_live {
+                // The live pipe can start mid-turn. Do not label a report
+                // current without a matching start, or replace it with replay.
+                let fresh_live_report = self.is_live
+                    && self
+                        .active_usage_turn
+                        .is_some_and(|active| Uuid::parse_str(&turn_id).ok() == Some(active))
+                    && attempt == 1
+                    && self.last_usage_decision.is_none_or(|last| decision > last);
+                if fresh_live_report {
+                    self.last_usage_decision = Some(decision);
+                }
+                if !self.is_live || fresh_live_report {
                     // Replace the entire report. Never fill missing counts from
                     // an earlier turn, infer a total or add cached subsets.
-                    self.recorded_usage = [prompt_tokens, completion_tokens, total_tokens]
+                    self.token_report = [prompt_tokens, completion_tokens, total_tokens]
                         .iter()
                         .any(Option::is_some)
-                        .then_some(RecordedUsage {
+                        .then_some(TokenReport {
                             input: prompt_tokens,
                             output: completion_tokens,
                             total: total_tokens,
@@ -396,7 +440,7 @@ impl EventCapture {
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(super) fn live_status(&self, ended: bool) -> EventStatus {
-        match self.outcome {
+        let mut status = match self.outcome {
             Some(TaskInvocationOutcome::Paused) => EventStatus::new("Outcome: paused", "Paused"),
             Some(TaskInvocationOutcome::Succeeded) => {
                 EventStatus::new("Outcome: succeeded", "Succeeded")
@@ -418,7 +462,11 @@ impl EventCapture {
                     .last_activity
                     .unwrap_or(EventStatus::new("Waiting for task activity", "Waiting")),
             },
+        };
+        if !ended || self.outcome.is_some() {
+            status.token_report = self.token_report;
         }
+        status
     }
 
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -462,7 +510,7 @@ impl EventCapture {
             }
             None => EventStatus::new("No outcome recorded", "Unknown"),
         };
-        status.recorded_usage = self.recorded_usage;
+        status.token_report = self.token_report;
         status
     }
 }
@@ -626,6 +674,93 @@ mod tests {
         assert!(view.display_text().is_none());
         assert_eq!(view.recorded_status().label(32), "No outcome recorded");
         assert!(EventCapture::decode(&encode([usage, outcome(Uuid::new_v4())])).is_err());
+    }
+
+    #[test]
+    fn live_usage_needs_current_turn_and_ignores_stale_or_duplicate_decisions() {
+        let task = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let report = |turn: Uuid, decision, attempt, output| StreamEvent::TaskModelUsageFinal {
+            task_id: task.to_string(),
+            turn_id: turn.to_string(),
+            decision,
+            attempt,
+            provider: "groq".into(),
+            model: "fixture-model".into(),
+            prompt_tokens: None,
+            completion_tokens: output,
+            total_tokens: None,
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
+        };
+        let start = |turn: Uuid| StreamEvent::TurnStarted {
+            task_id: task.to_string(),
+            turn_id: turn.to_string(),
+        };
+        let steps = [
+            (report(first, 1, 1, Some(5)), None),
+            (start(first), None),
+            (
+                report(first, 1, 1, Some(5)),
+                Some(" | Last token report: out 5"),
+            ),
+            (
+                report(first, 1, 1, Some(9)),
+                Some(" | Last token report: out 5"),
+            ),
+            (
+                report(first, 2, 2, Some(9)),
+                Some(" | Last token report: out 5"),
+            ),
+            (
+                StreamEvent::TaskActivityRecorded {
+                    task_id: task.to_string(),
+                    turn_id: second.to_string(),
+                    activity_position: 1,
+                    kind: TaskActivityKind::FileRead,
+                    tool_call_id: None,
+                },
+                None,
+            ),
+            (report(second, 1, 1, Some(9)), None),
+            (report(first, 3, 1, Some(9)), None),
+            (start(second), None),
+            (
+                report(second, 1, 1, Some(0)),
+                Some(" | Last token report: out 0"),
+            ),
+            (report(second, 2, 1, None), None),
+            (
+                report(second, 3, 1, Some(7)),
+                Some(" | Last token report: out 7"),
+            ),
+            (
+                StreamEvent::TaskOutcome {
+                    task_id: task.to_string(),
+                    turn_id: first.to_string(),
+                    outcome: TaskInvocationOutcome::Failed,
+                },
+                None,
+            ),
+        ];
+        let mut capture = EventCapture::live();
+        for (index, (event, expected)) in steps.into_iter().enumerate() {
+            capture
+                .apply(StreamEnvelope {
+                    version: 1,
+                    sequence: (index + 1) as u64,
+                    event,
+                })
+                .unwrap();
+            assert_eq!(
+                capture.live_status(false).usage_suffix(80).as_deref(),
+                expected
+            );
+            assert_eq!(capture.live_status(false).usage_suffix(16), None);
+            assert_eq!(capture.live_status(true).usage_suffix(80), None);
+        }
+        assert_eq!(capture.live_status(false).label(80), "Outcome: failed");
     }
 
     #[test]

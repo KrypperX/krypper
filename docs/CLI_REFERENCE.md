@@ -268,7 +268,9 @@ Add `--task-start-event` to `--json` to emit one `turn_started` event for
 the initial running turn of this invocation, including a resumed invocation.
 It contains task and turn IDs, not prompts, tool metadata or an outcome. It is
 flushed before the first action prompt or model decision and can be combined
-with other JSONL options. It does not change default output or the existing
+with other JSONL options. With `--task-model-usage-events` also enabled, the
+CLI sends another `turn_started` before decisions in each continued turn
+of the same invocation. Neither flag changes default output or the existing
 turn-boundary history projection.
 
 Add `--task-outcome-events` to `--json` to opt in to a final `task_outcome`
@@ -692,7 +694,9 @@ unchanged; enabling both emits the same reported counts on both surfaces.
 If a cancelled decision has already received reported counts, stdout can still
 contain that final usage without implying task success. A failed usage write is
 not retried and does not by itself change the task's actions or checkpoint
-handling. If the usage frame may have been partially written, no later JSONL
+handling. If the continued-turn start is wholly unsent, its usage reports are
+also omitted; a later task outcome may still be delivered. If a usage frame or
+its continued-turn start may have been partially written, no later JSONL
 is appended to that stream, including a terminal outcome. If the usage write
 is the only output failure, the normal task report on stderr is printed before
 the usage delivery error is returned. If a later output write also fails, the

@@ -186,6 +186,7 @@ pub(super) fn run_task_turns(
     let mut output_error = None;
     let mut usage_delivery_error = None;
     let mut usage_stream_damaged = false;
+    let mut usage_turn_announced = true;
     let mut actions_taken = 0;
     let mut turn_results = Vec::new();
     let mut verified_report = None;
@@ -358,8 +359,11 @@ pub(super) fn run_task_turns(
                                 None
                             };
                             if let (Some((provider, model)), Some(usage)) = (
-                                final_usage_route
-                                    .filter(|_| output_error.is_none() && !usage_stream_damaged),
+                                final_usage_route.filter(|_| {
+                                    output_error.is_none()
+                                        && !usage_stream_damaged
+                                        && usage_turn_announced
+                                }),
                                 usage,
                             ) {
                                 let event = StreamEvent::TaskModelUsageFinal {
@@ -621,7 +625,27 @@ pub(super) fn run_task_turns(
             None => advance_task_turn(session, task_id, stop_reason, checkpoint_out)?,
         };
         match progress {
-            TaskTurnProgress::Next(next_turn_id) => turn_id = next_turn_id,
+            TaskTurnProgress::Next(next_turn_id) => {
+                turn_id = next_turn_id;
+                // Only the combined opt-in needs each continued turn's
+                // start. Preserve the original startup-only event otherwise.
+                if task_start_event && usage_route.is_some() && !usage_stream_damaged {
+                    let start = StreamEvent::TurnStarted {
+                        task_id: task_id.to_string(),
+                        turn_id: turn_id.to_string(),
+                    };
+                    usage_turn_announced = true;
+                    if let Err((cause, started)) =
+                        write_usage_stream_event(writers, &mut stream_event_sequence, start)
+                    {
+                        // A missing boundary cannot advertise usage for the
+                        // new turn. Neither failure changes execution.
+                        usage_turn_announced = false;
+                        usage_stream_damaged |= started;
+                        usage_delivery_error.get_or_insert(cause);
+                    }
+                }
+            }
             TaskTurnProgress::Paused(path) => {
                 paused_checkpoint = Some(path);
                 break;
@@ -1146,6 +1170,7 @@ mod text_stream_tests {
         stderr: &'a mut dyn Write,
         usage_route: Option<(&'static str, &'a str)>,
         model_usage_jsonl: bool,
+        task_start_event: bool,
         cancellation: Option<&'a AtomicBool>,
     }
 
@@ -1173,6 +1198,7 @@ mod text_stream_tests {
                 stderr: &mut Vec::new(),
                 usage_route: None,
                 model_usage_jsonl: false,
+                task_start_event: false,
                 cancellation: None,
             },
         )
@@ -1233,7 +1259,7 @@ mod text_stream_tests {
                     task_history_events: false,
                     history_start: None,
                     stream_text_jsonl,
-                    task_start_event: false,
+                    task_start_event: outputs.task_start_event,
                     task_outcome_events,
                     model_usage_jsonl: outputs.model_usage_jsonl,
                     usage_route: outputs.usage_route,
@@ -1268,6 +1294,7 @@ mod text_stream_tests {
 
     struct UsageProbe {
         report: Option<ModelTokenUsage>,
+        following_report: Option<ModelTokenUsage>,
         ready: bool,
         continue_after_usage: bool,
         cancel_after_usage: Option<std::sync::Arc<AtomicBool>>,
@@ -1278,6 +1305,9 @@ mod text_stream_tests {
             _goal: &str,
             _observations: &[WorkspaceObservation],
         ) -> WorkspaceAction {
+            if self.ready {
+                self.report = self.following_report.take();
+            }
             self.ready = true;
             if let Some(flag) = &self.cancel_after_usage {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1305,6 +1335,203 @@ mod text_stream_tests {
         }
     }
 
+    fn continuing_usage_probe() -> ModelDecisionSource {
+        ModelDecisionSource::from_source_for_test(
+            AdapterId::new("usage-two-turns"),
+            UsageProbe {
+                report: Some(ModelTokenUsage {
+                    prompt_tokens: Some(7),
+                    ..ModelTokenUsage::default()
+                }),
+                following_report: Some(ModelTokenUsage {
+                    completion_tokens: Some(0),
+                    ..ModelTokenUsage::default()
+                }),
+                ready: false,
+                continue_after_usage: true,
+                cancel_after_usage: None,
+            },
+        )
+    }
+
+    #[test]
+    fn continued_usage_turn_emits_a_start_before_its_own_final_report() {
+        for (start, usage) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut stdout = Vec::new();
+            let (run, _, task_id, _) = drive_text_source_to_outputs(
+                continuing_usage_probe(),
+                false,
+                None,
+                true,
+                true,
+                TestTaskOutput {
+                    stdout: &mut stdout,
+                    stderr: &mut Vec::new(),
+                    usage_route: usage.then_some(("groq", "model")),
+                    model_usage_jsonl: false,
+                    task_start_event: start,
+                    cancellation: None,
+                },
+            );
+            let run = run.unwrap();
+            let mut reader = crate::streaming::JsonlEventReader::new(
+                stdout.as_slice(),
+                std::num::NonZeroUsize::new(4096).unwrap(),
+            );
+            let mut order = Vec::new();
+            let mut starts = Vec::new();
+            let mut reports = Vec::new();
+            let mut sequence = 0;
+            while let Some(envelope) = reader.next_event().unwrap() {
+                sequence += 1;
+                assert_eq!(envelope.sequence, sequence);
+                match envelope.event {
+                    StreamEvent::TurnStarted {
+                        task_id: observed_task,
+                        turn_id,
+                    } => {
+                        assert_eq!(observed_task, task_id.to_string());
+                        starts.push(turn_id);
+                        order.push("start");
+                    }
+                    StreamEvent::TaskModelUsageFinal {
+                        task_id: observed_task,
+                        turn_id,
+                        prompt_tokens,
+                        completion_tokens,
+                        ..
+                    } => {
+                        assert_eq!(observed_task, task_id.to_string());
+                        reports.push((turn_id, prompt_tokens, completion_tokens));
+                        order.push("report");
+                    }
+                    StreamEvent::TaskOutcome {
+                        turn_id, outcome, ..
+                    } => {
+                        assert_eq!(turn_id, run.turn_id.to_string());
+                        assert_eq!(outcome, crate::streaming::TaskInvocationOutcome::Succeeded);
+                        order.push("outcome");
+                    }
+                    _ => {}
+                }
+            }
+            match (start, usage) {
+                (true, true) => {
+                    assert_eq!(order, ["start", "report", "start", "report", "outcome"]);
+                    assert_eq!(starts, [reports[0].0.clone(), reports[1].0.clone()]);
+                }
+                (true, false) => assert_eq!(order, ["start", "outcome"]),
+                (false, true) => assert_eq!(order, ["report", "report", "outcome"]),
+                (false, false) => assert_eq!(order, ["outcome"]),
+            }
+            if usage {
+                assert_ne!(reports[0].0, reports[1].0);
+                assert_eq!(reports[1].0, run.turn_id.to_string());
+                assert_eq!((reports[0].1, reports[0].2), (Some(7), None));
+                assert_eq!((reports[1].1, reports[1].2), (None, Some(0)));
+            }
+        }
+    }
+
+    #[test]
+    fn continued_usage_start_delivery_does_not_veto_execution() {
+        struct FailingStart {
+            partial: bool,
+            tail_pending: bool,
+            starts: usize,
+            bytes: Vec<u8>,
+        }
+
+        impl Write for FailingStart {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.tail_pending) {
+                    return Err(io::Error::other("interrupted continued-turn start"));
+                }
+                if serde_json::from_slice::<StreamEnvelope>(bytes)
+                    .is_ok_and(|frame| matches!(frame.event, StreamEvent::TurnStarted { .. }))
+                {
+                    self.starts += 1;
+                    if self.starts == 2 {
+                        if self.partial {
+                            self.tail_pending = true;
+                            return self.bytes.write(&bytes[..7]);
+                        }
+                        return Err(io::Error::other("unsent continued-turn start"));
+                    }
+                }
+                self.bytes.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for partial in [false, true] {
+            let mut stdout = FailingStart {
+                partial,
+                tail_pending: false,
+                starts: 0,
+                bytes: Vec::new(),
+            };
+            let (run, session, task, _) = drive_text_source_to_outputs(
+                continuing_usage_probe(),
+                false,
+                None,
+                true,
+                true,
+                TestTaskOutput {
+                    stdout: &mut stdout,
+                    stderr: &mut Vec::new(),
+                    usage_route: Some(("groq", "model")),
+                    model_usage_jsonl: false,
+                    task_start_event: true,
+                    cancellation: None,
+                },
+            );
+            assert_eq!(stdout.starts, 2);
+            assert_eq!(
+                session.get_task(task).unwrap().state(),
+                TaskState::Succeeded
+            );
+            let run = run.expect("the optional continued-turn boundary cannot veto the task");
+            assert!(run.usage_delivery_error.is_some());
+            let last_newline = stdout
+                .bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .unwrap();
+            assert_eq!(
+                stdout.bytes.len() - last_newline - 1,
+                if partial { 7 } else { 0 }
+            );
+            let mut reader = crate::streaming::JsonlEventReader::new(
+                &stdout.bytes[..=last_newline],
+                std::num::NonZeroUsize::new(4096).unwrap(),
+            );
+            let mut kinds = Vec::new();
+            let mut sequence = 0;
+            while let Some(frame) = reader.next_event().unwrap() {
+                sequence += 1;
+                assert_eq!(frame.sequence, sequence);
+                match frame.event {
+                    StreamEvent::TurnStarted { .. } => kinds.push("start"),
+                    StreamEvent::TaskModelUsageFinal { .. } => kinds.push("report"),
+                    StreamEvent::TaskOutcome { outcome, .. } => {
+                        assert_eq!(outcome, crate::streaming::TaskInvocationOutcome::Succeeded);
+                        kinds.push("outcome");
+                    }
+                    _ => {}
+                }
+            }
+            if partial {
+                assert_eq!(kinds, ["start", "report"]);
+            } else {
+                assert_eq!(kinds, ["start", "report", "outcome"]);
+            }
+        }
+    }
+
     #[test]
     fn task_model_usage_event_reports_only_opted_in_final_provider_counts() {
         let usage = ModelTokenUsage {
@@ -1325,6 +1552,7 @@ mod text_stream_tests {
                 AdapterId::new("usage-fixture"),
                 UsageProbe {
                     report,
+                    following_report: None,
                     ready: false,
                     continue_after_usage: false,
                     cancel_after_usage: None,
@@ -1341,6 +1569,7 @@ mod text_stream_tests {
                     stderr: &mut stderr,
                     usage_route: route,
                     model_usage_jsonl: diagnostic,
+                    task_start_event: false,
                     cancellation: None,
                 },
             );
@@ -1476,6 +1705,7 @@ mod text_stream_tests {
                     prompt_tokens: Some(3),
                     ..ModelTokenUsage::default()
                 }),
+                following_report: None,
                 ready: false,
                 continue_after_usage: false,
                 cancel_after_usage: Some(flag.clone()),
@@ -1494,6 +1724,7 @@ mod text_stream_tests {
                 stderr: &mut stderr,
                 usage_route: Some(("groq", "model")),
                 model_usage_jsonl: true,
+                task_start_event: false,
                 cancellation: Some(flag.as_ref()),
             },
         );
@@ -1556,6 +1787,7 @@ mod text_stream_tests {
                     prompt_tokens: Some(4),
                     ..ModelTokenUsage::default()
                 }),
+                following_report: None,
                 ready: false,
                 continue_after_usage: true,
                 cancel_after_usage: None,
@@ -1573,6 +1805,7 @@ mod text_stream_tests {
                 stderr: &mut Vec::new(),
                 usage_route: Some(("groq", "model")),
                 model_usage_jsonl: false,
+                task_start_event: false,
                 cancellation: None,
             },
         );
@@ -1639,6 +1872,7 @@ mod text_stream_tests {
                     prompt_tokens: Some(4),
                     ..ModelTokenUsage::default()
                 }),
+                following_report: None,
                 ready: false,
                 continue_after_usage: true,
                 cancel_after_usage: None,
@@ -1659,6 +1893,7 @@ mod text_stream_tests {
                 stderr: &mut Vec::new(),
                 usage_route: Some(("groq", "model")),
                 model_usage_jsonl: false,
+                task_start_event: false,
                 cancellation: None,
             },
         );
@@ -1714,6 +1949,7 @@ mod text_stream_tests {
                     prompt_tokens: Some(4),
                     ..ModelTokenUsage::default()
                 }),
+                following_report: None,
                 ready: false,
                 continue_after_usage: true,
                 cancel_after_usage: None,
@@ -1730,6 +1966,7 @@ mod text_stream_tests {
                 stderr: &mut Vec::new(),
                 usage_route: Some(("groq", "model")),
                 model_usage_jsonl: false,
+                task_start_event: false,
                 cancellation: None,
             },
         );
@@ -1772,6 +2009,7 @@ mod text_stream_tests {
                         prompt_tokens: Some(3),
                         ..ModelTokenUsage::default()
                     }),
+                    following_report: None,
                     ready: false,
                     continue_after_usage: accepted_pause,
                     cancel_after_usage: None,
@@ -1788,6 +2026,7 @@ mod text_stream_tests {
                     stderr: &mut stderr,
                     usage_route: Some(("groq", "model")),
                     model_usage_jsonl: true,
+                    task_start_event: false,
                     cancellation: None,
                 },
             );
