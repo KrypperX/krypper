@@ -128,15 +128,17 @@ model-backed/TUI conversation. The workflow uploads no package.
 
 ## Install a verified local bundle into a new directory
 
-From a trusted checkout on Linux, set `EXPECTED_SHA256` to the expected digest
-obtained independently of the archive. Choose a non-existing prefix under an
-existing directory you own that is not writable by others, for example:
+From a trusted checkout on Linux with Python 3, set `EXPECTED_SHA256` to the
+expected digest obtained independently of the archive. Choose a non-existing
+prefix under an existing directory you own that is not writable by others:
 
 ```sh
-python3 scripts/verify-local-linux-bundle.py ./krypper-local-linux-x86_64.tar.gz \
-  --expected-sha256 "$EXPECTED_SHA256" --install-prefix "$HOME/krypper-local" &&
-  "$HOME/krypper-local/bin/krypper" --version
+sh scripts/install-local-linux.sh ./krypper-local-linux-x86_64.tar.gz \
+  "$EXPECTED_SHA256" "$HOME/krypper-local"
 ```
+
+After a successful install, run `"$HOME/krypper-local/bin/krypper" --version` to
+confirm which installed executable you are using.
 
 The install command is silent on success. It verifies and privately stages the
 archive, checks the native ELF architecture, and uses the Linux filesystem's

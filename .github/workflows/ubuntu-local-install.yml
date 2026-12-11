@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/ubuntu-local-install.yml
+      - scripts/install-local-linux.sh
       - scripts/smoke-linux-binary-bundle.sh
       - scripts/smoke-installed-prefix.py
       - scripts/verify-local-linux-bundle.py

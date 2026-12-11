@@ -72,8 +72,19 @@ python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
 read -r expected_archive_hash _ < "$work/SHA256SUMS"
 if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
   extracted="$work/local install prefix"
-  "$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" "$work/$name" \
-    --expected-sha256 "$expected_archive_hash" --install-prefix "$extracted"
+  (
+    cd -- "$work"
+    # A caller's relative paths and a prefix with spaces must survive the wrapper.
+    if sh "$checkout/scripts/install-local-linux.sh" "$name" \
+      "$(printf '%064d' 0)" 'local install prefix' 2>bad-install-digest; then
+      printf '%s\n' 'Local installer accepted an incorrect SHA-256.' >&2
+      exit 1
+    fi
+    grep -Fq 'SHA-256 mismatch' bad-install-digest
+    test ! -e 'local install prefix'
+    sh "$checkout/scripts/install-local-linux.sh" "$name" \
+      "$expected_archive_hash" 'local install prefix'
+  )
   printf '%s\n' 'Local bundle SHA-256, layout and new local installation verified'
 else
   extracted="$("$python3_path" "$checkout/scripts/verify-local-linux-bundle.py" \
