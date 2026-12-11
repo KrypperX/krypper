@@ -1861,7 +1861,7 @@ def smoke_local_read(binary, measure=False):
             compact = StatusRow(32, rows=(7, 8, 9), track_prompt_marker=True)
             # The hint row paints after the draft. Do not mistake a partial
             # write's cursor position for the final composer caret.
-            compact.wait_for(master, b"Enter: read | Esc: exit", row=9, cursor=(8, wide_caret - 1))
+            compact.wait_for(master, b"Enter: read | Esc: exit | /help", row=9, cursor=(8, wide_caret - 1))
             if compact.rows[7].rstrip() != b"failed" or suffix.encode("ascii") not in compact.rows[8]:
                 raise RuntimeError("compact local composer lost the pasted filename or previous outcome")
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -2162,6 +2162,15 @@ def smoke_command_palette(binary):
         # A selected local viewport action must leave an empty—not submitted—draft.
         os.write(master, b"l\r")
         screen.wait_for(master, b" >", row=22, cursor=(22, 4))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
+        process.send_signal(signal.SIGWINCH)
+        compact = StatusRow(32, rows=(8, 9), track_prompt_marker=True)
+        compact_hint = b"Enter: run | Esc: exit | /help"
+        compact.wait_for(master, compact_hint, row=9)
+        os.write(master, b"/help\r")
+        compact.feed(wait_for(master, b"First reply"))
+        os.write(master, b"\x1b")
+        compact.wait_for(master, compact_hint, row=9, cursor=(8, 3))
         os.write(master, b"\x1b")
         wait_for(master, b"\x1b[?1049l")
         if process.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
@@ -2172,7 +2181,7 @@ def smoke_command_palette(binary):
             process.wait(timeout=5)
         os.close(master)
         os.close(slave)
-    print("Unix PTY: command search preserves and returns the preview draft and caret")
+    print("Unix PTY: command search restores the draft; literal /help opens the menu at 32 columns")
 
 
 def smoke_local_model_pilot(binary):

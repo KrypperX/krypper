@@ -186,6 +186,7 @@ fn key_hints(mode: ComposerMode, running: bool, width: u16) -> &'static str {
                 "Enter: run | Esc: exit | /help: menu | Ctrl+O: newline | PgUp/PgDn: reply",
                 "Enter: run | Esc: exit | /help: menu | Ctrl+O: newline",
                 "Enter: run | Esc: exit | /help: menu",
+                "Enter: run | Esc: exit | /help",
                 "Enter: run | Esc: exit",
                 "Enter | Esc",
             ],
@@ -194,6 +195,7 @@ fn key_hints(mode: ComposerMode, running: bool, width: u16) -> &'static str {
                 "Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply | Ctrl+Home/End",
                 "Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply",
                 "Enter: read | Esc: exit | /help: menu",
+                "Enter: read | Esc: exit | /help",
                 "Enter: read | Esc: exit",
                 "Enter | Esc",
             ],
@@ -1238,7 +1240,7 @@ mod tests {
                 32,
                 9,
                 8,
-                "Enter: read | Esc: exit",
+                "Enter: read | Esc: exit | /help",
                 "Ctrl+C: cancel | Esc: exit",
             ),
         ] {
@@ -1532,9 +1534,10 @@ mod tests {
                 .collect();
             text.trim().to_owned()
         };
-        assert_eq!(row(32, None), "Enter: run | Esc: exit");
+        assert_eq!(row(24, None), "Enter: run | Esc: exit");
+        assert_eq!(row(32, None), "Enter: run | Esc: exit | /help");
         assert_eq!(row(32, Some(running)), "Ctrl+C: cancel | Esc: exit");
-        assert_eq!(row(32, Some(cancelled)), "Enter: run | Esc: exit");
+        assert_eq!(row(32, Some(cancelled)), "Enter: run | Esc: exit | /help");
         assert_eq!(row(8, Some(running)), "^C | Esc");
         assert_eq!(row(8, None), "Esc");
         assert_eq!(row(40, None), "Enter: run | Esc: exit | /help: menu");
