@@ -782,7 +782,7 @@ fn decision_sources_carry_extension_declarations_into_requests() {
 /// Exercise the real HTTP/SSE transport, assembly and action validator
 /// without contacting a provider or executing the returned workspace action.
 fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) {
-    use super::ResponsesDecisionSource;
+    use super::{ModelTokenUsage, ResponsesDecisionSource, ResponsesProvider};
     use crate::agent_loop::WorkspaceAction;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -839,7 +839,13 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
             (
                 "response.completed",
                 serde_json::json!({
-                    "response": {"status": "completed"}
+                    "response": {"status": "completed", "usage": {
+                        "input_tokens": 16,
+                        "output_tokens": 4,
+                        "total_tokens": 20,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 2}
+                    }}
                 }),
             ),
         ];
@@ -865,6 +871,7 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
     );
     let mut source =
         super::ModelDecisionSource::from_source_for_test(super::AdapterId::RESPONSES, adapter);
+    source.enable_final_token_usage();
     let mut text_chunks = Vec::new();
     assert!(source.supports_text_deltas());
     let selection =
@@ -877,6 +884,17 @@ fn assert_responses_stream_validates_action(provider: super::ResponsesProvider) 
         selection.tool_call_id.as_ref().map(|id| id.as_str()),
         Some("call_a")
     );
+    assert_eq!(
+        source.take_token_usage(),
+        (provider == ResponsesProvider::OpenAi).then_some(ModelTokenUsage {
+            prompt_tokens: Some(16),
+            completion_tokens: Some(4),
+            total_tokens: Some(20),
+            cached_prompt_tokens: Some(0),
+            reasoning_completion_tokens: Some(2),
+        })
+    );
+    assert_eq!(source.take_token_usage(), None);
     let response = serde_json::json!({
         "status": "completed",
         "output": [{

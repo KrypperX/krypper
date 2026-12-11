@@ -169,3 +169,44 @@ fn openai_responses_parser_preserves_optional_validated_call_ids() {
         );
     }
 }
+
+#[test]
+fn openai_responses_usage_is_optional_exact_and_requires_an_accepted_decision() {
+    use crate::brain::parse::parse_responses_decision;
+    let verbs = crate::brain::AdvertisedToolNames::all_builtins();
+    let mut response = json!({
+        "status": "completed",
+        "output": [openai_function_call("complete_task", json!({"result":"done"}))]
+    });
+    let parse = |response: &Value| {
+        parse_responses_decision(
+            response.to_string().as_bytes(),
+            ModelProvider::OpenAi,
+            &verbs,
+        )
+    };
+    assert_eq!(parse(&response).unwrap().1, None);
+    response["usage"] = json!({
+        "input_tokens": 12,
+        "output_tokens": 0,
+        "input_tokens_details": {"cached_tokens": 2},
+        "output_tokens_details": {"reasoning_tokens": null},
+    });
+    let usage = parse(&response).unwrap().1.unwrap();
+    assert_eq!(usage.prompt_tokens, Some(12));
+    assert_eq!(usage.completion_tokens, Some(0));
+    assert_eq!(usage.total_tokens, None);
+    assert_eq!(usage.cached_prompt_tokens, Some(2));
+    assert_eq!(usage.reasoning_completion_tokens, None);
+    response["usage"]["total_tokens"] = json!(13);
+    assert_eq!(parse(&response).unwrap().1, None);
+    response["usage"]["total_tokens"] = json!(12);
+    response["usage"]["input_tokens_details"]["cached_tokens"] = json!(13);
+    assert_eq!(parse(&response).unwrap().1, None);
+    response["usage"]["input_tokens_details"]["cached_tokens"] = json!(2);
+    response["status"] = json!("incomplete");
+    assert!(parse(&response).is_err());
+    response["status"] = json!("completed");
+    response["output"][0]["name"] = json!("unknown_tool");
+    assert!(parse(&response).is_err());
+}

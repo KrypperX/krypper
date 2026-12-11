@@ -166,6 +166,14 @@ pub(crate) fn parse_responses_response_with_metadata(
     provider: ModelProvider,
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<DecisionSelection, ModelError> {
+    parse_responses_decision(response, provider, advertised_tools).map(|(selection, _)| selection)
+}
+
+pub(in crate::brain) fn parse_responses_decision(
+    response: &[u8],
+    provider: ModelProvider,
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<(DecisionSelection, Option<ModelTokenUsage>), ModelError> {
     let response: Value =
         serde_json::from_slice(response).map_err(|_| ModelError::ProviderInvalidJson(provider))?;
     if response.get("choices").is_some() {
@@ -241,8 +249,54 @@ pub(crate) fn parse_responses_response_with_metadata(
     })?;
     let tool_call_id = parse_tool_call_id(call.get("call_id"), Some(provider))?;
     let action = action_from_provider_call(provider, name, &arguments, advertised_tools)?;
-    Ok(DecisionSelection {
-        action,
-        tool_call_id,
-    })
+    let usage = (provider == ModelProvider::OpenAi)
+        .then(|| responses_token_usage(&response))
+        .flatten();
+    Ok((
+        DecisionSelection {
+            action,
+            tool_call_id,
+        },
+        usage,
+    ))
+}
+
+/// Preserve reported counts only. Null and absent are unknown, not zero.
+pub(in crate::brain) fn responses_token_usage(response: &Value) -> Option<ModelTokenUsage> {
+    if ["error", "incomplete_details"]
+        .iter()
+        .any(|field| response.get(field).is_some_and(|value| !value.is_null()))
+    {
+        return None;
+    }
+    let usage = response.get("usage")?;
+    let count = |object: &Value, name| object.get(name).and_then(Value::as_u64);
+    let usage = ModelTokenUsage {
+        prompt_tokens: count(usage, "input_tokens"),
+        completion_tokens: count(usage, "output_tokens"),
+        total_tokens: count(usage, "total_tokens"),
+        cached_prompt_tokens: count(&usage["input_tokens_details"], "cached_tokens"),
+        reasoning_completion_tokens: count(&usage["output_tokens_details"], "reasoning_tokens"),
+    };
+    if let (Some(input), Some(output), Some(total)) = (
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.total_tokens,
+    ) {
+        if input.checked_add(output) != Some(total) {
+            return None;
+        }
+    }
+    if usage
+        .cached_prompt_tokens
+        .zip(usage.prompt_tokens)
+        .is_some_and(|(cache, input)| cache > input)
+        || usage
+            .reasoning_completion_tokens
+            .zip(usage.completion_tokens)
+            .is_some_and(|(reasoning, output)| reasoning > output)
+    {
+        return None;
+    }
+    (usage != ModelTokenUsage::default()).then_some(usage)
 }

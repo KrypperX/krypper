@@ -682,13 +682,16 @@ To enter Cloudflare values without putting the token in shell history or writing
 Pass `--model-usage-jsonl` to a model-backed task to emit one `KRYPPER_MODEL_USAGE` JSON record per decision to stderr. Compatible providers can report prompt, completion and total token counts; absent fields are `null`. When the provider reports compatible usage details, the record also includes `cached_prompt_tokens` or `reasoning_completion_tokens`. Unknown details are omitted, and known zero values are preserved. These details are subsets of the prompt or completion counts; do not add them to the total. The record also includes decision latency and contains no prompt, response text or credentials. This option is useful for evaluations and requires an OpenAI-compatible provider such as Cloudflare Workers AI.
 
 Add `--task-model-usage-events` with `--json` and an explicit built-in
-Ollama or OpenAI-compatible provider and model to receive a
+Ollama, OpenAI Responses or OpenAI-compatible provider and model to receive a
 `task_model_usage_final` record on stdout when a decision returns provider usage. A record identifies
 the task, turn, invocation decision number, and selected provider/model.
 `attempt: 1` denotes the single provider dispatch slot for that decision;
 automatic routing, custom profiles and `--verified` are not included.
 For Ollama, only input and output from an accepted terminal chat response
 are included; the record does not infer a total or count tokens during streaming.
+For built-in OpenAI Responses, counts come from an accepted completed response
+(including the completion event when streaming). An incomplete response does not
+produce a final report; xAI Responses is not included.
 Absent usage produces no record, and unknown fields within known usage
 are omitted. These records are not persisted or replayed as task history.
 The default stream is unchanged. The separate `--model-usage-jsonl` stderr

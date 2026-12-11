@@ -75,6 +75,10 @@ fn text_frame(text: &str) -> String {
 }
 
 fn completion() -> String {
+    completion_with_usage(Value::Null)
+}
+
+fn completion_with_usage(usage: Value) -> String {
     [
         frame(
             "response.output_item.added",
@@ -100,7 +104,7 @@ fn completion() -> String {
         ),
         frame(
             "response.completed",
-            json!({"response":{"status":"completed"}}),
+            json!({"response":{"status":"completed", "usage": usage}}),
         ),
     ]
     .concat()
@@ -206,6 +210,115 @@ fn responses_text_reaches_cli_jsonl_before_the_provider_completes() {
     assert!(!raw.contains("finish-fixture"));
     assert!(!raw.contains("synthetic-key"));
     assert!(!raw.contains("call_fixture"));
+}
+
+#[test]
+fn responses_final_usage_reaches_the_cli_only_after_accepted_completion() {
+    for (opt_in, completed) in [(true, true), (false, true), (true, false)] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut stream = accept(&listener);
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            stream.set_write_timeout(Some(WAIT)).unwrap();
+            assert_eq!(read_request(&mut stream)["stream"], true);
+            let mut body = text_frame("preview");
+            if completed {
+                body.push_str(&completion_with_usage(json!({
+                    "input_tokens": 12, "output_tokens": 0, "total_tokens": 12
+                })));
+            } else {
+                body.push_str(&frame(
+                    "response.incomplete",
+                    json!({
+                        "response":{"status":"incomplete", "usage":{"input_tokens":42}}
+                    }),
+                ));
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let model = ResponsesDecisionSource::with_endpoint(
+            "fixture-model",
+            ResponsesProvider::OpenAi,
+            "fixture-only-key",
+            1,
+            endpoint,
+        );
+        let mut source = ModelDecisionSource::from_source_for_test(AdapterId::RESPONSES, model);
+        if opt_in {
+            source.enable_final_token_usage();
+        }
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let (run, _, task, _) = drive_text_source_to_outputs(
+            source,
+            true,
+            None,
+            true,
+            true,
+            TestTaskOutput {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+                usage_route: opt_in.then_some(("openai", "fixture-model")),
+                model_usage_jsonl: false,
+                task_start_event: true,
+                cancellation: None,
+            },
+        );
+        server.join().unwrap();
+        let run = run.expect("task reaches an outcome");
+        let mut reader =
+            JsonlEventReader::new(stdout.as_slice(), NonZeroUsize::new(FRAME_LIMIT).unwrap());
+        let (mut saw_text, mut reports, mut outcome) = (false, 0, None);
+        while let Some(envelope) = reader.next_event().unwrap() {
+            match envelope.event {
+                StreamEvent::TextDelta { text, .. } if text == "preview" => saw_text = true,
+                StreamEvent::TaskModelUsageFinal {
+                    task_id,
+                    turn_id,
+                    provider,
+                    model,
+                    decision,
+                    attempt,
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    ..
+                } => {
+                    assert!(saw_text && outcome.is_none());
+                    assert_eq!(
+                        (task_id, turn_id),
+                        (task.to_string(), run.turn_id.to_string())
+                    );
+                    assert_eq!(
+                        (provider.as_str(), model.as_str(), decision, attempt),
+                        ("openai", "fixture-model", 1, 1)
+                    );
+                    assert_eq!(
+                        (prompt_tokens, completion_tokens, total_tokens),
+                        (Some(12), Some(0), Some(12))
+                    );
+                    reports += 1;
+                }
+                StreamEvent::TaskOutcome {
+                    outcome: terminal, ..
+                } => outcome = Some(terminal),
+                _ => {}
+            }
+        }
+        assert!(saw_text);
+        assert_eq!(reports, usize::from(opt_in && completed));
+        assert_eq!(
+            outcome,
+            Some(if completed {
+                TaskInvocationOutcome::Succeeded
+            } else {
+                TaskInvocationOutcome::Failed
+            })
+        );
+    }
 }
 
 #[test]
