@@ -2127,6 +2127,46 @@ def smoke_follow_launcher(binary, cli, *, hangup=False, provider_error=False):
         print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
 
 
+def smoke_command_palette(binary):
+    master, slave = pty.openpty()
+    before = termios.tcgetattr(slave)
+    process = None
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        process = launch(binary, slave)
+        screen = StatusRow(80, rows=(4, 22), track_prompt_marker=True)
+        screen.wait_for(master, b" Commands: Ctrl+P or /help", row=4)
+        # Move the caret into the draft, then type a query entirely in the menu.
+        os.write(master, b"draft\x1b[D\x1b[D")
+        screen.wait_for(master, b" > draft", row=22, cursor=(22, 7))
+        os.write(master, b"\x10")
+        screen.feed(wait_for(master, b"Ctrl+Home"))
+        os.write(master, b"z")
+        screen.feed(wait_for(master, b"matching"))
+        os.write(master, b"\r")
+        # Enter with no match must leave the menu open. Escape closes only the menu.
+        os.write(master, b"\x1b")
+        screen.wait_for(master, b" > draft", row=22, cursor=(22, 7))
+        os.write(master, b"X")
+        screen.wait_for(master, b" > draXft", row=22, cursor=(22, 8))
+        os.write(master, b"\x1b[H\x1b[3~\x1b[3~\x1b[3~\x1b[3~\x1b[3~\x1b[3~/help\r")
+        screen.feed(wait_for(master, b"Ctrl+End"))
+        # A selected local viewport action must leave an empty—not submitted—draft.
+        os.write(master, b"l\r")
+        screen.wait_for(master, b" >", row=22, cursor=(22, 4))
+        os.write(master, b"\x1b")
+        wait_for(master, b"\x1b[?1049l")
+        if process.wait(timeout=5) != 0 or termios.tcgetattr(slave) != before:
+            raise RuntimeError("command palette did not restore the terminal")
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        os.close(master)
+        os.close(slave)
+    print("Unix PTY: command search preserves and returns the preview draft and caret")
+
+
 def smoke_builtin_ollama_final_usage(binary, cli):
     """Exercise the two real binaries without starting or contacting an Ollama service."""
     script = Path(__file__).with_name("follow-cli-task.py")
@@ -2211,6 +2251,7 @@ def main():
     if args.measure_linux:
         measure_idle_live_view(binary)
     smoke_compact(binary)
+    smoke_command_palette(binary)
     smoke_local_read(binary, args.measure_linux)
     smoke_short_preview_resize(binary)
     smoke_event_capture(binary)

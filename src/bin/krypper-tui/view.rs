@@ -351,6 +351,7 @@ impl PreviewHistory {
             return Text::from(vec![
                 Line::styled("Krypper preview", Style::default().fg(Color::Cyan)),
                 Line::raw("Scripted replies. No model connected."),
+                Line::raw("Commands: Ctrl+P or /help"),
             ]);
         }
         let mut conversation = Text::default();
