@@ -51,13 +51,25 @@ See the [CLI and runtime reference](docs/CLI_REFERENCE.md) for scope, prerequisi
 
 ### 1. Get Krypper CLI
 
-Krypper is in development. No official installer or package-manager release is
-available yet. If you already have a locally built CLI/TUI test bundle, use its
-`krypper` executable (or `krypper.exe` on Windows) and keep any bundled
-companion executables beside it. Otherwise build from source.
+Krypper is in development. There is no public installer, package-manager
+release, or downloadable release bundle yet.
 
-Install the Rust toolchain described in [CONTRIBUTING.md](CONTRIBUTING.md), then
-run:
+**Already have a trusted local CLI/TUI test bundle?** With Python 3, a trusted
+checkout and a SHA-256 obtained separately from the archive, follow one of
+the local installation guides:
+
+| Platform tested in CI | Local installation guide |
+| --- | --- |
+| Ubuntu 24.04 x86_64 | [Install the Linux tarball](docs/local-cli-binary-smoke.md#install-a-verified-local-bundle-into-a-new-directory) |
+| macOS 15 arm64 | [Install the macOS ZIP](docs/local-cli-binary-smoke.md#install-a-local-test-zip-on-macos) |
+| Native Windows x64 | [Install the Windows ZIP](docs/local-cli-binary-smoke.md#install-a-local-test-zip-on-windows-x64) |
+
+The commands install into a new folder without changing `PATH` or
+downloading files. The local guides do not promise other architectures,
+in-place upgrades, signing, or full platform parity.
+
+**No test bundle?** Install the Rust toolchain described in
+[CONTRIBUTING.md](CONTRIBUTING.md), then build from source:
 
 ```sh
 git clone https://github.com/KrypperX/krypper.git
@@ -67,7 +79,7 @@ cargo build --release --locked
 
 ### 2. Open the CLI
 
-From the directory where you extracted the test bundle, without changing `PATH`:
+From the bundle directory created by the local installer, without changing `PATH`:
 
 | Platform | Command |
 | --- | --- |
@@ -145,9 +157,10 @@ On native Windows, `TaskSession::new_in_workspace` returns
 `TaskSessionWorkspaceErrorKind::PlatformUnavailable` once the workspace path
 resolves. If path resolution fails, it returns `CaptureFailed` instead.
 
-The bundles above are disposable test artifacts, not signed distributions or
-proof of a clean install or upgrade. Use WSL2 for the Linux workflow on Windows;
-WSL2 is not evidence of native Windows support.
+The bundles above are disposable test artifacts, not signed distributions.
+CI exercised installation into new folders on the targets listed in Quick
+start; upgrades and public distribution have not been verified. Use WSL2 for
+the Linux workflow on Windows; WSL2 is not evidence of native Windows support.
 
 ## Execution and permissions
 

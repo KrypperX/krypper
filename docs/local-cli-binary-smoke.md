@@ -133,6 +133,7 @@ expected digest obtained independently of the archive. Choose a non-existing
 prefix under an existing directory you own that is not writable by others:
 
 ```sh
+EXPECTED_SHA256='replace-with-the-independently-obtained-lowercase-digest'
 sh scripts/install-local-linux.sh ./krypper-local-linux-x86_64.tar.gz \
   "$EXPECTED_SHA256" "$HOME/krypper-local"
 ```
@@ -177,6 +178,7 @@ prefix under a local directory you control and obtain the SHA-256 separately
 from the ZIP:
 
 ```powershell
+$ExpectedSha256 = 'replace-with-the-independently-obtained-lowercase-digest'
 python scripts/install-windows-local.py .\krypper-cli-tui-smoke.zip --expected-sha256 $ExpectedSha256 --prefix "$HOME\krypper-local"
 ```
 
@@ -197,6 +199,7 @@ access policy beyond the Unix permission bits). Use a private subdirectory
 instead of changing your home directory's permissions:
 
 ```sh
+EXPECTED_SHA256='replace-with-the-independently-obtained-lowercase-digest'
 mkdir -m 700 "$HOME/krypper-tests"
 python3 scripts/install-macos-local.py ./krypper-cli-tui-smoke.zip \
   --expected-sha256 "$EXPECTED_SHA256" --prefix "$HOME/krypper-tests/local"
