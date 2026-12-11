@@ -209,10 +209,23 @@ fn responses_text_reaches_cli_jsonl_before_the_provider_completes() {
 }
 
 #[test]
-fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_sample() {
+fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure() {
     const MODEL: &str = "openai/gpt-oss-120b";
     const KEY: &str = "synthetic-local-test-key";
-    for second_has_usage in [true, false] {
+    const ERROR_MARKER: &str = "fixture-private-provider-error";
+    #[derive(Clone, Copy)]
+    enum SecondReply {
+        ReportedZero,
+        OmittedUsage,
+        Rejected,
+    }
+    for second in [
+        SecondReply::ReportedZero,
+        SecondReply::OmittedUsage,
+        SecondReply::Rejected,
+    ] {
+        let second_has_usage = matches!(second, SecondReply::ReportedZero);
+        let second_rejected = matches!(second, SecondReply::Rejected);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!(
@@ -238,7 +251,7 @@ fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_samp
                     second_has_usage.then(|| json!({"completion_tokens":0})),
                 ),
             ];
-            for (name, arguments, usage) in calls {
+            for (index, (name, arguments, usage)) in calls.into_iter().enumerate() {
                 let mut stream = accept(&listener);
                 stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(WAIT)).unwrap();
@@ -251,6 +264,17 @@ fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_samp
                     .unwrap()
                     .iter()
                     .any(|tool| { tool["function"]["name"] == name }));
+                if index == 1 && second_rejected {
+                    // Even if a rejected HTTP response contains a usage-like
+                    // field, it is not a completed provider decision.
+                    let response = json!({
+                        "error": {"message": ERROR_MARKER},
+                        "usage": {"prompt_tokens": 999, "completion_tokens": 999, "total_tokens": 1998},
+                    })
+                    .to_string();
+                    write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+                    continue;
+                }
                 let mut response = json!({
                     "choices":[{
                         "finish_reason":"tool_calls",
@@ -295,7 +319,7 @@ fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_samp
             },
         );
         server.join().expect("bounded compatible fixture completed");
-        let run = run.expect("actual CLI task runner completes both model decisions");
+        let run = run.expect("CLI task runner records a terminal outcome");
         assert_eq!(run.actions_taken, 2);
         assert!(run
             .turn_results
@@ -359,7 +383,12 @@ fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_samp
                     outcome,
                 } => {
                     assert_eq!((task_id, turn_id), (task.clone(), turn.clone()));
-                    assert_eq!(outcome, TaskInvocationOutcome::Succeeded);
+                    let expected_outcome = if second_rejected {
+                        TaskInvocationOutcome::Failed
+                    } else {
+                        TaskInvocationOutcome::Succeeded
+                    };
+                    assert_eq!(outcome, expected_outcome);
                     finished = true;
                 }
                 _ => {}
@@ -403,6 +432,7 @@ fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_samp
             "private-fixture-call",
             "fixture-completed",
             "render the provider preview",
+            ERROR_MARKER,
         ] {
             assert!(!raw.contains(forbidden));
         }
