@@ -278,12 +278,13 @@ pub(in crate::brain) fn responses_token_usage(response: &Value) -> Option<ModelT
         cached_prompt_tokens: count(&usage["input_tokens_details"], "cached_tokens"),
         reasoning_completion_tokens: count(&usage["output_tokens_details"], "reasoning_tokens"),
     };
-    if let (Some(input), Some(output), Some(total)) = (
-        usage.prompt_tokens,
-        usage.completion_tokens,
-        usage.total_tokens,
-    ) {
-        if input.checked_add(output) != Some(total) {
+    if let Some(total) = usage.total_tokens {
+        let consistent = match (usage.prompt_tokens, usage.completion_tokens) {
+            (Some(input), Some(output)) => input.checked_add(output) == Some(total),
+            (Some(known), None) | (None, Some(known)) => known <= total,
+            (None, None) => true,
+        };
+        if !consistent {
             return None;
         }
     }

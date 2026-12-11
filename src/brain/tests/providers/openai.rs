@@ -210,3 +210,31 @@ fn openai_responses_usage_is_optional_exact_and_requires_an_accepted_decision() 
     response["output"][0]["name"] = json!("unknown_tool");
     assert!(parse(&response).is_err());
 }
+
+#[test]
+fn openai_responses_rejects_contradictory_partial_totals_without_rejecting_action() {
+    use crate::brain::parse::parse_responses_decision;
+    let verbs = crate::brain::AdvertisedToolNames::all_builtins();
+    for (field, is_input) in [("input_tokens", true), ("output_tokens", false)] {
+        let mut response = json!({
+            "status": "completed",
+            "output": [openai_function_call("complete_task", json!({"result":"done"}))],
+            "usage": {"total_tokens":3}
+        });
+        let parse = |response: &Value| {
+            parse_responses_decision(
+                response.to_string().as_bytes(),
+                ModelProvider::OpenAi,
+                &verbs,
+            )
+            .expect("usage is advisory and does not reject a valid decision")
+        };
+        response["usage"][field] = json!(12);
+        assert_eq!(parse(&response).1, None, "known {field} exceeds total");
+        response["usage"][field] = json!(3);
+        let usage = parse(&response).1.expect("consistent partial report");
+        assert_eq!(usage.prompt_tokens, is_input.then_some(3));
+        assert_eq!(usage.completion_tokens, (!is_input).then_some(3));
+        assert_eq!(usage.total_tokens, Some(3));
+    }
+}
