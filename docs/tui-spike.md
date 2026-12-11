@@ -54,7 +54,15 @@ Home and End still edit the current draft line. The preview keeps the current
 exchange and up to seven previous exchanges in memory. It marks when older
 exchanges have been omitted. Neither drafts nor preview history are saved.
 
-Ctrl+C cancels the current preview task; Escape exits. Short conversations
+When idle in the preview or local-read pilot, press **Ctrl+P**, or type
+`/help` and press Enter, to open the command palette. It searches only the
+viewport commands available here: First reply and Latest reply. Up and Down
+move the selection, Enter runs it, and Escape closes the palette without
+submitting or changing an existing draft. The search box is separate from
+the composer. Read-only viewers have their own controls and do not open it.
+
+Ctrl+C cancels the current preview task; Escape exits when the palette is
+closed. Short conversations
 start at the top, and older rows scroll above the composer as the screen
 fills. The composer stays near the bottom with a task-state line above it
 when a task exists. At 64 columns by 16 rows or larger, the preview and both

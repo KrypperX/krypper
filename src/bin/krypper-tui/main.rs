@@ -7,6 +7,7 @@ mod editor;
 mod live;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local_read;
+mod palette;
 mod terminal_output;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod terminal_panic_tests;
@@ -641,6 +642,7 @@ fn interact(
     local_workspace: Option<&LocalReadWorkspace>,
 ) -> io::Result<ExitCode> {
     let mut input = Editor::default();
+    let mut palette = None::<palette::Palette>;
     let mut reply = view::ReplyViewport::default();
     let mut prompt = String::new();
     let mut history = view::PreviewHistory::default();
@@ -755,6 +757,9 @@ fn interact(
                         view::ComposerMode::LocalRead,
                         &mut reply,
                     );
+                    if let Some(menu) = &palette {
+                        menu.render(frame);
+                    }
                     return;
                 }
                 view::render(
@@ -764,7 +769,10 @@ fn interact(
                     history.conversation(&prompt, transcript.as_deref().unwrap_or("")),
                     snapshot,
                     &mut reply,
-                )
+                );
+                if let Some(menu) = &palette {
+                    menu.render(frame);
+                }
             })?;
             redraw = false;
         }
@@ -780,12 +788,54 @@ fn interact(
             }
             result => result?,
         };
+        if let Some(menu) = &mut palette {
+            match event {
+                Event::Resize(..) => redraw = true,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Event::Paste(text) => {
+                    menu.paste(&text);
+                    redraw = true;
+                }
+                Event::Key(key) => {
+                    match menu.key(key) {
+                        palette::Effect::Stay => {}
+                        palette::Effect::Close => palette = None,
+                        palette::Effect::Select(command) => {
+                            let size = terminal.size()?;
+                            if !palette::Palette::entries_fit(size.width, size.height) {
+                                continue;
+                            }
+                            match command {
+                                palette::Command::FirstReply => {
+                                    reply.jump_to_start();
+                                }
+                                palette::Command::LatestReply => {
+                                    reply.follow_tail();
+                                }
+                            }
+                            palette = None;
+                        }
+                    }
+                    redraw = true;
+                }
+                _ => {}
+            }
+            continue;
+        }
         match event {
             Event::Resize(..) => redraw = true,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Event::Paste(text) if accepts_input => redraw |= input.paste(&text),
             Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
                 match key.code {
+                    KeyCode::Char('p' | 'P')
+                        if accepts_input
+                            && key.kind == KeyEventKind::Press
+                            && key.modifiers == KeyModifiers::CONTROL =>
+                    {
+                        palette = Some(palette::Palette::default());
+                        redraw = true;
+                    }
                     KeyCode::Esc if key.kind == KeyEventKind::Press => {
                         if let Some(active) = run.as_mut() {
                             active.cancel()?;
@@ -820,6 +870,15 @@ fn interact(
                         if accepts_input {
                             redraw |= input.insert('\n');
                         }
+                    }
+                    KeyCode::Enter
+                        if accepts_input
+                            && key.kind == KeyEventKind::Press
+                            && input.text() == "/help" =>
+                    {
+                        input.take();
+                        palette = Some(palette::Palette::default());
+                        redraw = true;
                     }
                     KeyCode::Enter
                         if key.kind == KeyEventKind::Press

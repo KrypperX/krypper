@@ -319,6 +319,8 @@ pub(super) fn conversation<'a>(
     };
     if let Some(warning) = submit_warning {
         text.lines.push(Line::raw(warning));
+    } else if prompt.is_empty() {
+        text.lines.push(Line::raw("Commands: Ctrl+P or /help"));
     }
     text
 }
