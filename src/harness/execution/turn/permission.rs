@@ -29,6 +29,7 @@ pub(crate) type ProcessInterruptRegistrar<'a> =
 pub(crate) struct ActionPermissionGate<'a> {
     mode: PermissionMode,
     offline_process_available: bool,
+    workspace_reads_only: bool,
     offline_policy: Option<&'a crate::OfflineCargoPolicy>,
     prompt: Option<&'a mut PermissionPrompt<'a>>,
     interrupt_registrar: Option<&'a mut ProcessInterruptRegistrar<'a>>,
@@ -43,6 +44,7 @@ impl<'a> ActionPermissionGate<'a> {
         Self {
             mode,
             offline_process_available,
+            workspace_reads_only: false,
             offline_policy: None,
             prompt,
             interrupt_registrar: None,
@@ -59,10 +61,23 @@ impl<'a> ActionPermissionGate<'a> {
         Self {
             mode,
             offline_process_available: true,
+            workspace_reads_only: false,
             offline_policy: Some(offline_policy),
             prompt,
             interrupt_registrar: None,
         }
+    }
+
+    /// Further restrict an embedding to task control and registered workspace reads.
+    /// This cannot grant capabilities or replace the selected permission mode.
+    pub(crate) fn with_workspace_reads_only(mut self) -> Self {
+        self.workspace_reads_only = true;
+        self
+    }
+
+    /// Implicit file reads are outside the read-only host's registered action policy.
+    pub(super) fn allows_automatic_project_guidance(&self) -> bool {
+        !self.workspace_reads_only
     }
 
     /// Attach the CLI's scoped signal handler. Embedders can continue to manage cancellation
@@ -226,6 +241,22 @@ impl<'a> ActionPermissionGate<'a> {
         }
 
         let action_name = workspace_action_name(action);
+        if self.workspace_reads_only
+            && !matches!(
+                action,
+                WorkspaceAction::Complete { .. }
+                    | WorkspaceAction::Continue
+                    | WorkspaceAction::Cancel
+            )
+            && !matches!(
+                crate::tools::registry::effect_class_for(action_name),
+                Some(crate::tools::registry::EffectClass::ReadOnlyWorkspaceAccess)
+            )
+        {
+            return Err(GoalTurnError::PermissionDenied {
+                action: action_name,
+            });
+        }
         let effect = match action {
             WorkspaceAction::Complete { .. }
             | WorkspaceAction::Continue

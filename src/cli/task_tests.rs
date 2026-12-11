@@ -2072,11 +2072,18 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
     const CONTENT: &str = "private-fixture-file-data";
     const GOAL: &str = "frontend fixture prompt\n/help is text, not a command";
     const ABORTED_GOAL: &str = "do not dispatch this cancelled fixture";
+    const DENIED_FILE: &str = "nested/fixture-must-not-be-created.txt";
+    const ROOT_GUIDANCE: &str = "root guidance fixture marker";
+    const NESTED_GUIDANCE: &str = "nested guidance fixture marker";
+    const DENIED_GOAL: &str = "--help";
     const STDIN: &str = "unused-direct-turn-input";
 
     let fixture = TempWorkspace::new();
     let file = fixture.path().join(FILE);
     fs::write(&file, CONTENT).unwrap();
+    fs::write(fixture.path().join("AGENTS.md"), ROOT_GUIDANCE).unwrap();
+    fs::create_dir(fixture.path().join("nested")).unwrap();
+    fs::write(fixture.path().join("nested/AGENTS.md"), NESTED_GUIDANCE).unwrap();
     let root = Arc::new(crate::tools::capture_workspace_root_at(fixture.path()).unwrap());
     let response = |name, arguments| {
         let mut response: Value = serde_json::from_str(&model_tool(name, arguments)).unwrap();
@@ -2093,6 +2100,10 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
         for body in [
             response("read_file", json!({"path": FILE})),
             response("complete_task", json!({"result": "fixture complete"})),
+            response(
+                "create_file",
+                json!({"path": DENIED_FILE, "contents":"fixture write"}),
+            ),
         ] {
             let mut stream = loop {
                 assert!(
@@ -2128,7 +2139,8 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
         requests
     });
 
-    let run = |goal: &str, cancelled: bool| {
+    let run = |goal: &str, expected: TaskInvocationOutcome| {
+        let cancelled = expected == TaskInvocationOutcome::Cancelled;
         let binding = Cell::new(None::<Arc<AtomicBool>>);
         let args: Vec<OsString> = [
             "--no-config",
@@ -2159,7 +2171,7 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
         let mut output = Vec::new();
         let mut error = Vec::new();
         let mut input = Cursor::new(STDIN.as_bytes());
-        let code = super::run_task_impl(
+        let result = super::run_task_impl(
             &args,
             &mut input,
             &mut output,
@@ -2167,12 +2179,12 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
             endpoint,
             super::TaskHost {
                 use_config: false,
+                workspace_reads_only: true,
                 pinned_session: Some(TaskSession::with_workspace_root(Arc::clone(&root))),
                 bind_cancellation: Some(&bind),
             },
             |_| panic!("explicit pinned fixture must not load saved routing settings"),
-        )
-        .expect("run pinned task host");
+        );
         assert_eq!(
             input.position(),
             0,
@@ -2180,7 +2192,15 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
         );
         let diagnostic = std::str::from_utf8(&error).unwrap();
         let captured = std::str::from_utf8(&output).unwrap();
-        for private in [FILE, CONTENT, "fixture prompt", ABORTED_GOAL, STDIN] {
+        for private in [
+            FILE,
+            CONTENT,
+            "fixture prompt",
+            ABORTED_GOAL,
+            DENIED_FILE,
+            "fixture write",
+            STDIN,
+        ] {
             assert!(
                 !captured.contains(private),
                 "{private} leaked into frontend events"
@@ -2221,28 +2241,53 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
                 _ => {}
             }
         }
-        assert_eq!(code, if cancelled { 130 } else { 0 }, "{diagnostic}");
-        assert_eq!(file_reads, usize::from(!cancelled));
+        match expected {
+            TaskInvocationOutcome::Failed => {
+                let cause = result.expect_err("workspace mutation must be denied");
+                assert!(matches!(
+                    cause
+                        .get_ref()
+                        .and_then(|error| error
+                            .downcast_ref::<crate::contracts::goal_turn::GoalTurnError>()),
+                    Some(
+                        crate::contracts::goal_turn::GoalTurnError::PermissionDenied {
+                            action: "create_file"
+                        }
+                    )
+                ));
+                // A host-policy error must never be reported as task success.
+                assert!(outcome.is_none() || outcome == Some(TaskInvocationOutcome::Failed));
+            }
+            TaskInvocationOutcome::Cancelled => {
+                assert_eq!(result.unwrap(), 130, "{diagnostic}");
+                assert_eq!(outcome, Some(TaskInvocationOutcome::Cancelled));
+            }
+            TaskInvocationOutcome::Succeeded => {
+                assert_eq!(result.unwrap(), 0, "{diagnostic}");
+                assert_eq!(outcome, Some(TaskInvocationOutcome::Succeeded));
+            }
+            TaskInvocationOutcome::Paused => unreachable!(),
+        }
         assert_eq!(
-            outcome,
-            Some(if cancelled {
-                TaskInvocationOutcome::Cancelled
-            } else {
-                TaskInvocationOutcome::Succeeded
-            })
+            file_reads,
+            usize::from(expected == TaskInvocationOutcome::Succeeded)
         );
         (ids.unwrap(), binding.take().unwrap())
     };
 
-    let (cancelled_ids, cancelled_flag) = run(ABORTED_GOAL, true);
-    let (fresh_ids, fresh_flag) = run(GOAL, false);
+    let (cancelled_ids, cancelled_flag) = run(ABORTED_GOAL, TaskInvocationOutcome::Cancelled);
+    let (fresh_ids, fresh_flag) = run(GOAL, TaskInvocationOutcome::Succeeded);
+    let (denied_ids, _) = run(DENIED_GOAL, TaskInvocationOutcome::Failed);
+    assert_ne!(denied_ids.0, fresh_ids.0);
+    assert!(!fixture.path().join(DENIED_FILE).exists());
     assert_ne!(cancelled_ids.0, fresh_ids.0);
     assert_ne!(cancelled_ids.1, fresh_ids.1);
     assert!(!Arc::ptr_eq(&cancelled_flag, &fresh_flag));
 
     let requests = server.join().expect("finish fixture requests");
-    assert_eq!(requests.len(), 2);
-    for request in requests {
+    assert_eq!(requests.len(), 3);
+    for (index, request) in requests.into_iter().enumerate() {
+        let literal_goal = if index < 2 { GOAL } else { DENIED_GOAL };
         let header_end = request
             .windows(4)
             .position(|bytes| bytes == b"\r\n\r\n")
@@ -2253,12 +2298,20 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
             body["messages"].as_array().unwrap().iter().any(|message| {
                 message["content"]
                     .as_str()
-                    .is_some_and(|content| content.contains(GOAL))
+                    .is_some_and(|content| content.contains(literal_goal))
             }),
             "the multiline frontend goal must remain model data"
         );
-        assert!(!body.to_string().contains(ABORTED_GOAL));
+        let serialized = body.to_string();
+        assert!(!serialized.contains(ABORTED_GOAL));
+        assert!(!serialized.contains(ROOT_GUIDANCE));
+        assert!(!serialized.contains(NESTED_GUIDANCE));
+        assert_eq!(serialized.contains(CONTENT), index == 1);
     }
     assert_eq!(fs::read_to_string(&file).unwrap(), CONTENT);
-    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 3);
+    assert_eq!(
+        fs::read_dir(fixture.path().join("nested")).unwrap().count(),
+        1
+    );
 }
