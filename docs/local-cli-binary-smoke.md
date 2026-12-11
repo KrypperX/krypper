@@ -150,3 +150,22 @@ parent directory stable. It does not fetch an archive, change shell settings
 or PATH, perform upgrades, or run the installed binaries. No public package is
 published. The Ubuntu rehearsal exercises this installation into a disposable
 directory before trying the Quickstart task.
+
+## Verify a local macOS or Windows test ZIP without installing it
+
+The native CI smoke uses this check on the ZIP it just built. If you already
+have a local test ZIP and a SHA-256 obtained independently, you can run the
+same preflight from a trusted checkout. Choose `macos` or `windows` for the
+bundle's filename layout:
+
+```sh
+python3 scripts/portable_zip_verifier.py ./krypper-cli-tui-smoke.zip \
+  --expected-sha256 "$EXPECTED_SHA256" --target macos
+```
+
+The check verifies the digest, exact bundle members, source revision and
+version format, and member CRCs. It only accepts the stored ZIP format used
+by the CI rehearsal. It neither extracts nor executes files. The target
+option selects the expected layout, not a CPU or runtime compatibility check.
+The digest does not authenticate the publisher, and no download or installer
+for macOS or Windows is made available by this check.

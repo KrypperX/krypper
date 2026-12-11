@@ -1,7 +1,6 @@
 """Smoke-test a disposable CLI/TUI ZIP built from trusted local binaries."""
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -125,6 +124,8 @@ def native_pty_smoke(cli, tui, work):
 
 
 def main():
+    from portable_zip_verifier import verified_snapshot
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("tui", type=Path)
@@ -169,13 +170,16 @@ def main():
              "--write", str(work), artifact.name],
             check=True, timeout=10,
         )
-        expected = f"{hashlib.sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}\n"
-        if (work / "SHA256SUMS").read_bytes() != expected.encode("ascii"):
-            raise RuntimeError("bundle checksum does not match its manifest")
+        manifest = (work / "SHA256SUMS").read_bytes()
+        match = re.fullmatch(rb"([0-9a-f]{64})  " + re.escape(os.fsencode(artifact.name)) + rb"\n", manifest)
+        if not match:
+            raise RuntimeError("unexpected bundle checksum manifest")
 
         extracted = work / "extracted"
-        # Extract only fixed member names from the ZIP we just built.
-        with ZipFile(artifact) as bundle:
+        # The smoke consumes the same privately verified bytes, not a reopened pathname.
+        target = "windows" if os.name == "nt" else "macos"
+        with verified_snapshot(artifact, match[1].decode("ascii"), target) as snapshot, ZipFile(snapshot) as bundle:
+            print("Portable ZIP SHA-256 and layout verified before extraction")
             if bundle.namelist() != expected_members:
                 raise RuntimeError("unexpected bundle members")
             for name in expected_members:
