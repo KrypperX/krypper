@@ -228,15 +228,12 @@ def smoke_compact(binary):
             raise RuntimeError("the previous preview exchange is still visible at the tail")
         tail_top = bytes(screen.rows[1]).rstrip()
         # The compact palette is usable without dedicated Page Up/Down keys.
-        os.write(master, b"/help\r")
-        screen.feed(wait_for(master, b"Ctrl+End"))
-        os.write(master, b"page u\r")
-        screen.wait_for(master, b"succeeded", row=7, cursor=(8, 3))
-        if bytes(screen.rows[1]).rstrip() == tail_top:
-            raise RuntimeError("palette Page up did not leave the tail")
-        os.write(master, b"/help\r")
-        screen.feed(wait_for(master, b"Ctrl+End"))
-        os.write(master, b"page d\r")
+        # One page may show the same repeated words at the top, and the
+        # status/caret can match a stale frame. Wait for distinct transcript
+        # content after two pages, then require the actual tail to return.
+        os.write(master, b"/help\rpage u\r/help\rpage u\r")
+        screen.wait_for(master, b"You: compact cancel", row=1, cursor=(8, 3))
+        os.write(master, b"/help\rpage d\r/help\rpage d\r")
         screen.wait_for(master, tail_top, row=1, cursor=(8, 3))
         # Two pages reach the earlier exchange, not just the current prompt.
         os.write(master, b"\x1b[5~\x1b[5~")
