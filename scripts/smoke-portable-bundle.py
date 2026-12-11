@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,16 @@ def version(binary, name, cwd):
         raise RuntimeError(f"unexpected version output from {name}")
     return value
 
+
+
+def verify_extracted_versions(cli, tui, version_file, work):
+    cli_version = version(cli, "krypper", work)
+    if (
+        f"krypper {cli_version}\n".encode("utf-8") != version_file.read_bytes()
+        or version(tui, "krypper-tui", work) != cli_version
+    ):
+        raise RuntimeError("ZIP VERSION does not match extracted CLI and TUI package versions")
+    return cli_version
 
 
 def check_help(cli, tui, work):
@@ -129,23 +140,26 @@ def rehearse_local_install(archive, expected_digest, work, platform_name, script
         sys.executable, str(ROOT / "scripts" / script),
         str(archive), "--expected-sha256", expected_digest, "--prefix", str(prefix),
     ]
+    # Prove the macOS installer sets all file and directory permissions,
+    # even if the inherited mask removes every permission bit.
+    options = {"umask": 0o777} if platform_name == "macOS" else {}
     bad_digest = command.copy()
     bad_digest[4] = "0" * 64
-    result = subprocess.run(bad_digest, capture_output=True, text=True, check=False, timeout=60)
+    result = subprocess.run(bad_digest, capture_output=True, text=True, check=False, timeout=60, **options)
     if not result.returncode or "SHA-256 mismatch" not in result.stderr or prefix.exists():
         raise RuntimeError(f"the {platform_name} installer did not reject a wrong digest before installation")
     # A replacing Unix rename can silently replace an empty directory.
     prefix.mkdir()
     empty_identity = prefix.stat()
-    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60, **options)
     if (not result.returncode or f"Local {platform_name} installation failed" not in result.stderr
             or not os.path.samestat(empty_identity, prefix.stat()) or list(prefix.iterdir())):
         raise RuntimeError(f"the {platform_name} installer did not preserve an empty existing prefix")
     prefix.rmdir()
-    subprocess.run(command, check=True, timeout=60)
+    subprocess.run(command, check=True, timeout=60, **options)
     sentinel = prefix / "unrelated.txt"
     sentinel.write_bytes(b"keep existing user files")
-    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60, **options)
     if not result.returncode or f"Local {platform_name} installation failed" not in result.stderr:
         raise RuntimeError(f"the {platform_name} installer did not refuse an existing prefix")
     if sentinel.read_bytes() != b"keep existing user files":
@@ -238,15 +252,16 @@ def main():
             extracted = installed
 
         cli, tui = extracted / cli_name, extracted / tui_name
-        if os.name != "nt":
+        if sys.platform == "darwin":
+            for executable in (cli, tui):
+                if stat.S_IMODE(executable.stat().st_mode) != 0o700:
+                    raise RuntimeError("installed macOS executable is not owner-only executable")
+            print("Native macOS installed executable modes verified without repair", flush=True)
+        elif os.name != "nt":
+            # Raw ZIP extraction does not retain executable modes.
             cli.chmod(0o755)
             tui.chmod(0o755)
-        cli_version = version(cli, "krypper", work)
-        if (
-            f"krypper {cli_version}\n".encode("utf-8") != (extracted / "VERSION").read_bytes()
-            or version(tui, "krypper-tui", work) != cli_version
-        ):
-            raise RuntimeError("ZIP VERSION does not match extracted CLI and TUI package versions")
+        cli_version = verify_extracted_versions(cli, tui, extracted / "VERSION", work)
         print(f"Extracted CLI and TUI report {cli_version}; ZIP checksum and notices verified")
         print(f"ZIP VERSION matches extracted CLI and TUI: {cli_version}")
         print(f"ZIP source checkout verified: {revision}")

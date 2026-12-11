@@ -50,11 +50,16 @@ def install(snapshot, prefix, architecture):
         identity = staging.lstat()
         try:
             staging.chmod(0o700)
+            # Create parents before children and restore owner traversal even
+            # when the inherited umask removes owner permission bits.
+            for directory in ("bin", "notices", "notices/crossterm", "notices/models-dev"):
+                child = staging / directory
+                child.mkdir(mode=0o700)
+                child.chmod(0o700)
             with ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
                     name = member.orig_filename
                     path = staging / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
                     with bundle.open(member) as source, path.open("xb") as output:
                         os.fchmod(output.fileno(), 0o700 if name in EXECUTABLES else 0o600)
                         shutil.copyfileobj(source, output, 1024 * 1024)
