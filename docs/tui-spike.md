@@ -181,11 +181,11 @@ recorded token report beside, but independent of, the recorded outcome.
 The producer must opt in with `--task-model-usage-events` on a supported
 route. Only reported input/output/total counts are shown, including zero.
 The viewer never fills missing counts, adds cached or reasoning subsets,
-or treats these numbers as session totals. In both read-only viewers, a
-narrower terminal can show a shortened report such as `Last I:18 O:4 T:22`
-(input, output, total) without rounding. If the full status and every known
-count cannot fit, only the status is shown. Recovered incomplete captures
-always leave counts hidden.
+or treats these numbers as session totals. A narrower terminal can show
+a shortened report such as `Last I:18 O:4 T:22` (input, output, total)
+without rounding. In the recorded viewer, if the full status and every
+known count do not fit, only the status is shown. Recovered incomplete
+captures always leave counts hidden.
 
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
@@ -244,11 +244,14 @@ On an eligible producer route, adding `--task-model-usage-events` lets the
 live viewer display the latest final token report for the observed turn as
 it arrives. With both flags, the CLI announces the start of each continued
 turn in the same invocation before sending that turn's report. The row keeps
-the task status first and shows only provider-reported counts. New-turn
-activity with no matching start clears the prior report without enabling a
-new one. Disconnecting without an outcome also clears the report. The viewer
-does not count tokens while the provider generates a reply, accumulate a
-session total, or change the launcher defaults.
+the task status first and shows only provider-reported counts. On a narrow
+terminal, the live viewer can shorten the status to keep the exact report,
+for example `Running | Last I:18 O:4 T:22` at 32 columns. If the shorter
+status and every reported count still do not fit, the status takes
+precedence. New-turn activity with no matching start clears the prior report
+without enabling a new one. Disconnecting without an outcome also clears
+the report. The viewer does not count tokens while the provider generates a
+reply, accumulate a session total, or change the launcher defaults.
 A file-read event can display the fixed label `Activity: file read`, even when
 the same batch also reports a continuation. Each file or range read also
 adds a fixed `[File read]` line in arrival order among live reply text.
