@@ -220,10 +220,11 @@ On an eligible producer route, adding `--task-model-usage-events` lets a wide
 live viewer display the latest final token report for the observed turn as
 it arrives. With both flags, the CLI announces the start of each continued
 turn in the same invocation before sending that turn's report. The row keeps
-the task status first, shows only provider-reported
-counts, and clears the report at a new turn or a disconnected stream without
-a recorded outcome. It does not count tokens while the provider generates a
-reply, accumulate a session total, or change the launcher defaults.
+the task status first and shows only provider-reported counts. New-turn
+activity with no matching start clears the prior report without enabling a
+new one. Disconnecting without an outcome also clears the report. The viewer
+does not count tokens while the provider generates a reply, accumulate a
+session total, or change the launcher defaults.
 A file-read event can display the fixed label `Activity: file read`, even when
 the same batch also reports a continuation. Each file or range read also
 adds a fixed `[File read]` line in arrival order among live reply text.

@@ -731,10 +731,10 @@ def smoke_live_final_token_report(binary):
     proc = None
     sequence = 0
 
-    def send(kind, turn, **fields):
+    def send(event_type, turn, **fields):
         nonlocal sequence
         sequence += 1
-        event = dict(version=1, sequence=sequence, type=kind, task_id=task,
+        event = dict(version=1, sequence=sequence, type=event_type, task_id=task,
                      turn_id=turn, **fields)
         os.write(writer, (json.dumps(event) + "\n").encode())
 
@@ -759,11 +759,14 @@ def smoke_live_final_token_report(binary):
         screen.wait_for(master, b" Task running | Last token report: in 18 out 4 total 22", row=3)
         usage(first, 2, completion_tokens=0)
         screen.wait_for(master, b" Task running | Last token report: out 0", row=3)
-        send("turn_started", second)
-        screen.wait_for(master, b" Task running", row=3)
+        # Model a wholly unsent start for the second turn. Activity is
+        # visible immediately, but cannot carry or authorize usage.
+        send("task_activity_recorded", second, activity_position=1, kind="file_read")
+        screen.wait_for(master, b" Activity: file read", row=3)
         usage(first, 3, completion_tokens=99)
+        send("turn_started", second)
         usage(second, 1, total_tokens=14)
-        screen.wait_for(master, b" Task running | Last token report: total 14", row=3)
+        screen.wait_for(master, b" Activity: file read | Last token report: total 14", row=3)
         send("task_outcome", second, outcome="failed")
         screen.wait_for(master, b" Outcome: failed | Last token report: total 14", row=3)
         os.write(master, b"\x1b")
@@ -777,6 +780,7 @@ def smoke_live_final_token_report(binary):
         for fd in (master, slave, read_fd, writer):
             os.close(fd)
     print("Unix PTY: live final token reports follow the observed turn and preserve separate outcome")
+    print("Unix PTY: new activity without a start clears the prior live token report")
 
 
 def check_fragmented_status_row():

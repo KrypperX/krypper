@@ -290,6 +290,21 @@ impl EventCapture {
                 ..
             } => {
                 bind_task(&mut self.task, &task_id)?;
+                let live_activity_turn = if self.is_live {
+                    Uuid::parse_str(&turn_id).ok()
+                } else {
+                    None
+                };
+                if let (Some(active), Some(observed)) = (self.active_usage_turn, live_activity_turn)
+                {
+                    if active != observed {
+                        // Activity can reveal a missed boundary, but cannot
+                        // establish the start needed for that turn's report.
+                        self.active_usage_turn = None;
+                        self.last_usage_decision = None;
+                        self.token_report = None;
+                    }
+                }
                 // Only use fixed labels for authoritative metadata. Never show a
                 // path, argument, tool-call identifier, or raw process output.
                 let label = match kind {
@@ -313,7 +328,7 @@ impl EventCapture {
                 if let Some(label) = label.filter(|_| self.is_live) {
                     // A turn divider describes a visible activity boundary,
                     // not the start, completion or outcome of an invocation.
-                    if let Ok(turn) = Uuid::parse_str(&turn_id) {
+                    if let Some(turn) = live_activity_turn {
                         if self
                             .last_visible_activity_turn
                             .replace(turn)
@@ -698,8 +713,19 @@ mod tests {
                 report(first, 2, 2, Some(9)),
                 Some(" | Last token report: out 5"),
             ),
-            (start(second), None),
+            (
+                StreamEvent::TaskActivityRecorded {
+                    task_id: task.to_string(),
+                    turn_id: second.to_string(),
+                    activity_position: 1,
+                    kind: TaskActivityKind::FileRead,
+                    tool_call_id: None,
+                },
+                None,
+            ),
+            (report(second, 1, 1, Some(9)), None),
             (report(first, 3, 1, Some(9)), None),
+            (start(second), None),
             (
                 report(second, 1, 1, Some(0)),
                 Some(" | Last token report: out 0"),
