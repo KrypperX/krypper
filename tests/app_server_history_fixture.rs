@@ -1,11 +1,13 @@
 //! Non-installed stdio acceptance for host-bound, metadata-only task history.
 
+mod app_server_support;
+#[path = "../src/bin/krypper-app-server/initialization.rs"]
+mod initialization;
 #[path = "../src/bin/krypper-app-server/wire.rs"]
 mod wire;
 
-use krypper::frontend::{
-    FrontendInitError, FrontendProtocol, TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY,
-};
+use initialization::{InitializeRequest, Rejection};
+use krypper::frontend::{TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY};
 use krypper::streaming::{EventSink, StreamEmitter, StreamEnvelope, StreamEvent};
 use krypper::task_lifecycle::{TaskSession, TaskState};
 use serde::Deserialize;
@@ -17,6 +19,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const HISTORY_ALLOWLIST: &[&str] = &[TASK_HISTORY_CAPABILITY];
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 // Routing header only; each accepted method validates its full frame below.
@@ -24,18 +27,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 struct RequestHeader {
     request_id: u32,
     method: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitializeRequest {
-    request_id: u32,
-    method: String,
-    version: u16,
-    #[serde(default)]
-    required_capabilities: Vec<String>,
-    #[serde(default)]
-    optional_capabilities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,36 +93,20 @@ fn serve_fixture() -> io::Result<()> {
                     &json!({"request_id":id,"error":"already_initialized"}),
                 );
             }
-            // The in-process frontend supports more than this fixture
-            // intentionally exposes over local stdio.
-            let required: Vec<_> = request
-                .required_capabilities
-                .iter()
-                .map(String::as_str)
-                .collect();
-            let optional: Vec<_> = request
-                .optional_capabilities
-                .iter()
-                .map(String::as_str)
-                .filter(|&name| name == TASK_HISTORY_CAPABILITY)
-                .collect();
-            if required.iter().any(|&name| name != TASK_HISTORY_CAPABILITY) {
-                return wire::write_reply(
-                    output,
-                    &json!({"request_id":id,"error":"unsupported_required_capability"}),
-                );
-            }
-            // Keep the negotiated intersection for this one connection.
-            let selected = match FrontendProtocol::negotiate(request.version, &required, &optional)
-            {
+            // The synthetic fixture checks required capabilities before
+            // version, and retains only the selection for this connection.
+            const VERSION_FIRST: bool = false;
+            let selected = match request.select::<VERSION_FIRST>(HISTORY_ALLOWLIST) {
                 Ok(selected) => selected,
-                Err(FrontendInitError::UnsupportedVersion) => {
-                    return wire::write_reply(
-                        output,
-                        &json!({"request_id":id,"error":"unsupported_version"}),
-                    );
+                Err(error) => {
+                    let error = match error {
+                        Rejection::UnsupportedVersion => "unsupported_version",
+                        Rejection::UnsupportedRequiredCapability => {
+                            "unsupported_required_capability"
+                        }
+                    };
+                    return wire::write_reply(output, &json!({"request_id":id,"error":error}));
                 }
-                Err(error) => unreachable!("fixture capability allowlist validated: {error:?}"),
             };
             let capabilities: Vec<_> = selected
                 .supports_task_history()
@@ -291,6 +266,60 @@ fn expect_error(mut connection: Connection, request: Value, id: Option<u32>, err
     connection.finish(false);
 }
 
+fn compare_initialize_surfaces() {
+    for (fields, probe, fixture, close_fixture_stdin) in [
+        (
+            json!({"optional_capabilities":[TASK_HISTORY_CAPABILITY,TASK_SNAPSHOT_CAPABILITY]}),
+            json!({"request_id":20,"status":"ok","version":1,"capabilities":[]}),
+            json!({"request_id":20,"status":"ok","version":1,"capabilities":[TASK_HISTORY_CAPABILITY]}),
+            true,
+        ),
+        (
+            json!({"required_capabilities":[TASK_HISTORY_CAPABILITY]}),
+            json!({"request_id":20,"status":"error","code":"unsupported_required_capability"}),
+            json!({"request_id":20,"status":"ok","version":1,"capabilities":[TASK_HISTORY_CAPABILITY]}),
+            true,
+        ),
+        (
+            json!({"required_capabilities":[TASK_SNAPSHOT_CAPABILITY]}),
+            json!({"request_id":20,"status":"error","code":"unsupported_required_capability"}),
+            json!({"request_id":20,"error":"unsupported_required_capability"}),
+            false,
+        ),
+        (
+            json!({"version":2,"required_capabilities":[TASK_SNAPSHOT_CAPABILITY]}),
+            json!({"request_id":20,"status":"error","code":"unsupported_version"}),
+            json!({"request_id":20,"error":"unsupported_required_capability"}),
+            false,
+        ),
+        (
+            json!({"unexpected":true}),
+            json!({"request_id":null,"status":"error","code":"invalid_request"}),
+            json!({"request_id":null,"error":"invalid_request"}),
+            false,
+        ),
+    ] {
+        let mut request = json!({"request_id":20,"method":"initialize","version":1});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let mut bytes = Vec::new();
+        wire::write_reply(&mut bytes, &request).unwrap();
+        let output = app_server_support::exchange(
+            env!("CARGO_BIN_EXE_krypper-app-server"),
+            &[],
+            &bytes,
+            false,
+        );
+        assert_eq!(output.iter().filter(|&&byte| byte == b'\n').count(), 1);
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), probe);
+        let mut connection = Connection::start();
+        assert_eq!(connection.request(request), fixture);
+        connection.finish(close_fixture_stdin);
+    }
+}
+
 fn main() -> io::Result<()> {
     if std::env::args_os()
         .nth(1)
@@ -298,6 +327,8 @@ fn main() -> io::Result<()> {
     {
         return serve_fixture();
     }
+
+    compare_initialize_surfaces();
 
     let mut connection = Connection::start();
     // No history bytes are written until this separate correlated reply.
