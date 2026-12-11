@@ -55,7 +55,10 @@ exchange and up to seven previous exchanges in memory. It marks when older
 exchanges have been omitted. Neither drafts nor preview history are saved.
 
 When idle in the preview or local-read pilot, press **Ctrl+P**, or type
-`/help` and press Enter, to open the command palette. It searches only the
+`/help` and press Enter, to open the command palette. Typing `/` or the
+start of `/help` shows the available command; Tab completes it without
+opening the menu or submitting the draft. Other slash input is unchanged.
+It searches only the
 viewport commands available here: First reply and Latest reply. Up and Down
 move the selection, Enter runs it, and Escape closes the palette without
 submitting or changing an existing draft. The search box is separate from

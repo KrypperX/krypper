@@ -2134,7 +2134,7 @@ def smoke_command_palette(binary):
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         process = launch(binary, slave)
-        screen = StatusRow(80, rows=(4, 22), track_prompt_marker=True)
+        screen = StatusRow(80, rows=(4, 22, 23), track_prompt_marker=True)
         screen.wait_for(master, b" Commands: Ctrl+P or /help", row=4)
         # Move the caret into the draft, then type a query entirely in the menu.
         os.write(master, b"draft\x1b[D\x1b[D")
@@ -2149,7 +2149,12 @@ def smoke_command_palette(binary):
         screen.wait_for(master, b" > draft", row=22, cursor=(22, 7))
         os.write(master, b"X")
         screen.wait_for(master, b" > draXft", row=22, cursor=(22, 8))
-        os.write(master, b"\x1b[H\x1b[3~\x1b[3~\x1b[3~\x1b[3~\x1b[3~\x1b[3~/help\r")
+        os.write(master, b"\x1b[H" + b"\x1b[3~" * 6 + b"/h")
+        screen.wait_for(master, b" /help | Tab: complete | Esc: exit", row=23)
+        os.write(master, b"\t")
+        screen.wait_for(master, b" > /help", row=22, cursor=(22, 9))
+        screen.wait_for(master, b" /help | Enter: menu | Esc: exit", row=23)
+        os.write(master, b"\r")
         screen.feed(wait_for(master, b"Ctrl+End"))
         # A selected local viewport action must leave an empty—not submitted—draft.
         os.write(master, b"l\r")

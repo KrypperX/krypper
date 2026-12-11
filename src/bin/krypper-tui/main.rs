@@ -874,7 +874,7 @@ fn interact(
                     KeyCode::Enter
                         if accepts_input
                             && key.kind == KeyEventKind::Press
-                            && input.text() == "/help" =>
+                            && input.text() == palette::HELP_COMMAND =>
                     {
                         input.take();
                         palette = Some(palette::Palette::default());
@@ -924,6 +924,19 @@ fn interact(
                             && !ch.is_control() =>
                     {
                         redraw |= input.insert(ch);
+                    }
+                    KeyCode::Tab
+                        if accepts_input
+                            && key.kind == KeyEventKind::Press
+                            && key.modifiers.is_empty()
+                            && palette::help_discovery(input.text()) =>
+                    {
+                        let start = input.text().len();
+                        input.end();
+                        for ch in palette::HELP_COMMAND[start..].chars() {
+                            input.insert(ch);
+                        }
+                        redraw = true;
                     }
                     KeyCode::Backspace if accepts_input => redraw |= input.backspace(),
                     key_code if accepts_input && key.modifiers.is_empty() => {

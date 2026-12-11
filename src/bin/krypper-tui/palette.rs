@@ -7,6 +7,12 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+pub(super) const HELP_COMMAND: &str = "/help";
+
+pub(super) fn help_discovery(draft: &str) -> bool {
+    !draft.is_empty() && HELP_COMMAND.starts_with(draft)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
     FirstReply,
@@ -200,6 +206,25 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn slash_discovery_only_matches_an_exact_prefix_of_the_implemented_command() {
+        for draft in ["/", "/h", "/hel", HELP_COMMAND] {
+            assert!(help_discovery(draft));
+        }
+        for draft in [
+            "",
+            " /",
+            "/home",
+            "/help note",
+            "a/help",
+            "./help",
+            "/Help",
+            "/h\n",
+        ] {
+            assert!(!help_discovery(draft), "{draft:?}");
+        }
     }
 
     #[test]
