@@ -114,6 +114,7 @@ where
         model_endpoint,
         TaskHost {
             use_config,
+            workspace_reads_only: false,
             pinned_session: None,
             bind_cancellation: None,
         },
@@ -125,6 +126,7 @@ type BindCancellation<'a> = dyn Fn(Arc<AtomicBool>) -> io::Result<()> + 'a;
 
 struct TaskHost<'a> {
     use_config: bool,
+    workspace_reads_only: bool,
     pinned_session: Option<TaskSession>,
     bind_cancellation: Option<&'a BindCancellation<'a>>,
 }
@@ -136,6 +138,7 @@ pub(super) fn run_pinned_local_task(
     output: &mut dyn Write,
     session: TaskSession,
     bind_cancellation: &BindCancellation<'_>,
+    workspace_reads_only: bool,
 ) -> io::Result<i32> {
     run_task_impl(
         arguments,
@@ -145,6 +148,7 @@ pub(super) fn run_pinned_local_task(
         OLLAMA_ADDRESS,
         TaskHost {
             use_config: false,
+            workspace_reads_only,
             pinned_session: Some(session),
             bind_cancellation: Some(bind_cancellation),
         },
@@ -169,7 +173,9 @@ where
         super::model_selection::ConfiguredModelSelectionError,
     >,
 {
-    if contains_help_before_terminator(arguments) {
+    // Pinned host wrappers supply their own known arguments and literal goals.
+    // In particular, a goal of "--help" is model data there.
+    if host.pinned_session.is_none() && contains_help_before_terminator(arguments) {
         write_task_help(output)?;
         return Ok(0);
     }
@@ -508,6 +514,9 @@ where
         .with_process_interrupt_registrar(&mut offline_interrupt_registrar),
         None => ActionPermissionGate::new(permission_mode, false, None),
     };
+    if host.workspace_reads_only {
+        permission_gate = permission_gate.with_workspace_reads_only();
+    }
     let mut writers = TaskOutput::new(output, error, json);
     writeln!(
         writers.human(),

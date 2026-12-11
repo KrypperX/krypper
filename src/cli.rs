@@ -27,7 +27,8 @@ mod task_history;
 mod tui_local_read;
 #[cfg(feature = "tui")]
 pub use self::tui_local_read::{
-    run_tui_local_read, run_tui_local_read_cancellable, LocalReadCancellation, LocalReadWorkspace,
+    run_tui_local_model_read_only, run_tui_local_read, run_tui_local_read_cancellable,
+    LocalReadCancellation, LocalReadWorkspace,
 };
 mod task_routing_state;
 use self::help::{

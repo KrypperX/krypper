@@ -145,14 +145,113 @@ pub fn run_tui_local_read_cancellable(
         "--task-history-events".into(),
     ];
     let session = TaskSession::with_workspace_root(Arc::clone(&workspace.0));
-    super::task::run_pinned_local_task(&args, &mut input.as_bytes(), events, session, &|flag| {
-        cancellation.bind(flag)
-    })
+    super::task::run_pinned_local_task(
+        &args,
+        &mut input.as_bytes(),
+        events,
+        session,
+        &|flag| cancellation.bind(flag),
+        false,
+    )
+}
+
+/// Run one explicitly selected local Ollama task through the pinned host.
+/// This supports registered workspace reads only. It cannot request a new
+/// grant, select another endpoint, load saved settings or read terminal input.
+/// The caller should use a disposable workspace: a supported read can provide
+/// its content to the selected local model. The event sink receives metadata,
+/// not raw provider replies or workspace contents.
+pub fn run_tui_local_model_read_only(
+    workspace: &LocalReadWorkspace,
+    model: &str,
+    goal: &str,
+    events: &mut dyn Write,
+    cancellation: &LocalReadCancellation,
+) -> io::Result<i32> {
+    crate::brain::validate_model_name_for_provider(model, crate::brain::ModelProvider::Ollama)
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+    // The pilot accepts local names/tags, not endpoint-like strings or paths.
+    if !model
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || !model
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-._/:".contains(&ch))
+        || model.contains("://")
+        || model.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a local Ollama model name",
+        ));
+    }
+    if goal.trim().is_empty()
+        || goal.len() > 4096
+        || goal
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a bounded local model goal",
+        ));
+    }
+    let args = [
+        "--no-config",
+        "--permission-mode",
+        "ask",
+        "--provider",
+        "ollama",
+        "--model",
+        model,
+        "--goal",
+        goal,
+        "--max-actions",
+        "2",
+        "--json",
+        "--task-start-event",
+        "--task-history-events",
+        "--task-outcome-events",
+    ]
+    .map(std::ffi::OsString::from);
+    let session = TaskSession::with_workspace_root(Arc::clone(&workspace.0));
+    super::task::run_pinned_local_task(
+        &args,
+        &mut io::empty(),
+        events,
+        session,
+        &|flag| cancellation.bind(flag),
+        true,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn local_model_pilot_rejects_invalid_goal_and_model_before_binding() {
+        let root = crate::test_support::TempDir::with_prefix("krypper-tui-invalid-goal-");
+        let workspace = LocalReadWorkspace::capture(root.path()).unwrap();
+        let long_goal = "x".repeat(4097);
+        for (model, goal) in [
+            ("fixture", ""),
+            ("fixture", "bad\0goal"),
+            ("fixture", long_goal.as_str()),
+            ("https://example.invalid", "goal"),
+        ] {
+            let control = LocalReadCancellation::default();
+            let mut output = Vec::new();
+            let error =
+                run_tui_local_model_read_only(&workspace, model, goal, &mut output, &control)
+                    .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(output.is_empty());
+            assert!(control.0.lock().unwrap().task_flag.is_none());
+        }
+    }
 
     #[test]
     fn cancellation_after_binding_updates_the_active_task_flag() {
