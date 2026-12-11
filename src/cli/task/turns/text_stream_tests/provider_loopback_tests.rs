@@ -1,0 +1,411 @@
+//! Exercise production provider decoders through the existing CLI JSONL sink.
+
+use super::{drive_text_source, drive_text_source_to_outputs, TestTaskOutput};
+use crate::agent_loop::WorkspaceObservation;
+use crate::brain::{
+    AdapterId, ModelDecisionSource, OpenAiCompatibleDecisionSource, OpenAiCompatibleProvider,
+    ResponsesDecisionSource, ResponsesProvider,
+};
+use crate::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::num::NonZeroUsize;
+use std::sync::mpsc::{self, SyncSender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const WAIT: Duration = Duration::from_secs(5);
+const FRAME_LIMIT: usize = 4096;
+
+fn accept(listener: &TcpListener) -> TcpStream {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "no loopback CLI request");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("accept fixture request: {error}"),
+        }
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Value {
+    let mut reader = BufReader::new(stream).take(24 * 1024);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with("POST "));
+    let mut body_len = None;
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            if key.eq_ignore_ascii_case("content-length") {
+                body_len = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+    }
+    let n = body_len.expect("request declares length");
+    assert!(n <= 16 * 1024);
+    let mut body = vec![0; n];
+    reader.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn frame(event: &str, data: Value) -> String {
+    format!("event: {event}\ndata: {data}\n\n")
+}
+
+fn text_frame(text: &str) -> String {
+    frame(
+        "response.output_text.delta",
+        json!({
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "item_id": "message_fixture",
+            "content_index": 0,
+            "delta": text
+        }),
+    )
+}
+
+fn completion() -> String {
+    [
+        frame(
+            "response.output_item.added",
+            json!({"output_index": 1, "item":{
+                "type":"function_call", "call_id":"call_fixture", "name":"complete_task"
+            }}),
+        ),
+        frame(
+            "response.function_call_arguments.delta",
+            json!({
+                "output_index": 1, "delta": r#"{"result":"finish-fixture"}"#
+            }),
+        ),
+        frame(
+            "response.function_call_arguments.done",
+            json!({"output_index": 1}),
+        ),
+        frame(
+            "response.output_item.done",
+            json!({"output_index": 1, "item":{
+                "type":"function_call", "call_id":"call_fixture", "name":"complete_task"
+            }}),
+        ),
+        frame(
+            "response.completed",
+            json!({"response":{"status":"completed"}}),
+        ),
+    ]
+    .concat()
+}
+
+struct ObservedOutput {
+    bytes: Vec<u8>,
+    preview_observed: Option<SyncSender<()>>,
+}
+
+impl Write for ObservedOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.preview_observed.is_some() {
+            let mut reader = JsonlEventReader::new(
+                self.bytes.as_slice(),
+                NonZeroUsize::new(FRAME_LIMIT).unwrap(),
+            );
+            if let Some(first) = reader.next_event().expect("first well-formed event") {
+                assert!(matches!(first.event,
+                    StreamEvent::TextDelta { item_id, text } if item_id == "decision-1" && text == "ก่อน "
+                ));
+                if let Some(second) = reader.next_event().expect("second well-formed event") {
+                    assert!(matches!(second.event,
+                        StreamEvent::TextDelta { item_id, text } if item_id == "decision-1" && text == "เสร็จ"
+                    ));
+                    assert!(reader.next_event().unwrap().is_none());
+                    self.preview_observed.take().unwrap().send(()).unwrap();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn responses_text_reaches_cli_jsonl_before_the_provider_completes() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (preview_observed, preview_seen) = mpsc::sync_channel(1);
+    let server = thread::spawn(move || {
+        let mut stream = accept(&listener);
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_write_timeout(Some(WAIT)).unwrap();
+        let request = read_request(&mut stream);
+        assert_eq!(request["stream"], true);
+        let partial = text_frame("ก่อน ") + &text_frame("เสร็จ");
+        let final_frames = completion();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{partial}",
+            partial.len() + final_frames.len()).unwrap();
+        preview_seen
+            .recv_timeout(WAIT)
+            .expect("CLI flushes both text events before completion");
+        stream.write_all(final_frames.as_bytes()).unwrap();
+    });
+
+    let model = ResponsesDecisionSource::with_endpoint(
+        "fixture-model",
+        ResponsesProvider::OpenAi,
+        "synthetic-key",
+        1,
+        endpoint,
+    );
+    let source = ModelDecisionSource::from_source_for_test(AdapterId::RESPONSES, model);
+    let mut output = ObservedOutput {
+        bytes: Vec::new(),
+        preview_observed: Some(preview_observed),
+    };
+    let (result, _, _, _) = drive_text_source(source, true, None, false, true, &mut output);
+    server.join().expect("bounded fixture completed");
+    result.expect("CLI task completed");
+    let mut reader = JsonlEventReader::new(
+        output.bytes.as_slice(),
+        NonZeroUsize::new(FRAME_LIMIT).unwrap(),
+    );
+    let mut last = None;
+    let mut outcomes = 0;
+    let mut text_deltas = 0;
+    while let Some(event) = reader.next_event().unwrap() {
+        if matches!(event.event, StreamEvent::TextDelta { .. }) {
+            text_deltas += 1;
+        }
+        if matches!(event.event, StreamEvent::TaskOutcome { .. }) {
+            outcomes += 1;
+        }
+        last = Some(event.event);
+    }
+    assert_eq!(outcomes, 1);
+    assert_eq!(text_deltas, 2);
+    assert!(matches!(
+        last,
+        Some(StreamEvent::TaskOutcome {
+            outcome: TaskInvocationOutcome::Succeeded,
+            ..
+        })
+    ));
+    let raw = String::from_utf8(output.bytes).unwrap();
+    assert!(!raw.contains("finish-fixture"));
+    assert!(!raw.contains("synthetic-key"));
+    assert!(!raw.contains("call_fixture"));
+}
+
+#[test]
+fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_sample() {
+    const MODEL: &str = "openai/gpt-oss-120b";
+    const KEY: &str = "synthetic-local-test-key";
+    for second_has_usage in [true, false] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let server = thread::spawn(move || {
+            let calls = [
+                (
+                    "list_directory",
+                    json!({"path":"."}),
+                    Some(json!({
+                        "prompt_tokens": 7,
+                        "completion_tokens": 3,
+                        "total_tokens": 10,
+                        "prompt_tokens_details":{"cached_tokens":0},
+                        "completion_tokens_details":{"reasoning_tokens":2},
+                    })),
+                ),
+                (
+                    "complete_task",
+                    json!({"result":"fixture-completed"}),
+                    second_has_usage.then(|| json!({"completion_tokens":0})),
+                ),
+            ];
+            for (name, arguments, usage) in calls {
+                let mut stream = accept(&listener);
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(WAIT)).unwrap();
+                stream.set_write_timeout(Some(WAIT)).unwrap();
+                let request = read_request(&mut stream);
+                assert_eq!(request["model"], MODEL);
+                assert_eq!(request["stream"], false);
+                assert!(request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| { tool["function"]["name"] == name }));
+                let mut response = json!({
+                    "choices":[{
+                        "finish_reason":"tool_calls",
+                        "message":{"role":"assistant","tool_calls":[{
+                            "id":"private-fixture-call",
+                            "type":"function",
+                            "function":{"name":name,"arguments":arguments.to_string()}
+                        }]}
+                    }]
+                });
+                if let Some(usage) = usage {
+                    response["usage"] = usage;
+                }
+                let response = response.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            }
+        });
+
+        let model = OpenAiCompatibleDecisionSource::with_endpoint(
+            MODEL,
+            OpenAiCompatibleProvider::Groq,
+            KEY,
+            2,
+            endpoint,
+        );
+        let source = ModelDecisionSource::from_source_for_test(AdapterId::OPENAI_COMPATIBLE, model);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let (run, _, task, workspace) = drive_text_source_to_outputs(
+            source,
+            false,
+            None,
+            true,
+            true,
+            TestTaskOutput {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+                usage_route: Some(("groq", MODEL)),
+                model_usage_jsonl: false,
+                task_start_event: true,
+                cancellation: None,
+            },
+        );
+        server.join().expect("bounded compatible fixture completed");
+        let run = run.expect("actual CLI task runner completes both model decisions");
+        assert_eq!(run.actions_taken, 2);
+        assert!(run
+            .turn_results
+            .iter()
+            .flat_map(|result| result.observations())
+            .any(|observation| matches!(
+                observation,
+                WorkspaceObservation::DirectoryListed { .. }
+            )));
+        assert!(std::fs::read_dir(workspace.path())
+            .unwrap()
+            .next()
+            .is_none());
+        let task = task.to_string();
+        let turn = run.turn_id.to_string();
+        let mut reader =
+            JsonlEventReader::new(stdout.as_slice(), NonZeroUsize::new(FRAME_LIMIT).unwrap());
+        let (mut started, mut finished, mut sequence) = (false, false, 0);
+        let mut samples = Vec::new();
+        while let Some(envelope) = reader.next_event().unwrap() {
+            sequence += 1;
+            assert_eq!(envelope.sequence, sequence);
+            assert!(!finished, "outcome must be the last frame");
+            match envelope.event {
+                StreamEvent::TurnStarted { task_id, turn_id } => {
+                    assert!(!started);
+                    assert_eq!((task_id, turn_id), (task.clone(), turn.clone()));
+                    started = true;
+                }
+                StreamEvent::TaskModelUsageFinal {
+                    task_id,
+                    turn_id,
+                    decision,
+                    attempt,
+                    provider,
+                    model,
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    cached_prompt_tokens,
+                    reasoning_completion_tokens,
+                } => {
+                    assert!(started);
+                    assert_eq!((task_id, turn_id), (task.clone(), turn.clone()));
+                    assert_eq!(
+                        (provider.as_str(), model.as_str(), attempt),
+                        ("groq", MODEL, 1)
+                    );
+                    samples.push((
+                        decision,
+                        prompt_tokens,
+                        completion_tokens,
+                        total_tokens,
+                        cached_prompt_tokens,
+                        reasoning_completion_tokens,
+                    ));
+                }
+                StreamEvent::TaskOutcome {
+                    task_id,
+                    turn_id,
+                    outcome,
+                } => {
+                    assert_eq!((task_id, turn_id), (task.clone(), turn.clone()));
+                    assert_eq!(outcome, TaskInvocationOutcome::Succeeded);
+                    finished = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(started && finished);
+        let mut expected = vec![(1, Some(7), Some(3), Some(10), Some(0), Some(2))];
+        if second_has_usage {
+            expected.push((2, None, Some(0), None, None, None));
+        }
+        assert_eq!(samples, expected);
+        let raw = String::from_utf8(stdout).unwrap();
+        // Typed Option fields cannot distinguish an absent key from null.
+        let second_wire_sample = raw
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|event| event["type"] == "task_model_usage_final" && event["decision"] == 2);
+        if second_has_usage {
+            let event = second_wire_sample.expect("decision two emitted a raw usage envelope");
+            let fields = event.as_object().unwrap();
+            assert_eq!(
+                fields.get("completion_tokens").and_then(Value::as_u64),
+                Some(0)
+            );
+            for absent in [
+                "prompt_tokens",
+                "total_tokens",
+                "cached_prompt_tokens",
+                "reasoning_completion_tokens",
+            ] {
+                assert!(
+                    !fields.contains_key(absent),
+                    "{absent} must be absent, not null"
+                );
+            }
+        } else {
+            assert!(second_wire_sample.is_none());
+        }
+        for forbidden in [
+            KEY,
+            "private-fixture-call",
+            "fixture-completed",
+            "render the provider preview",
+        ] {
+            assert!(!raw.contains(forbidden));
+        }
+        assert!(!String::from_utf8(stderr).unwrap().contains(KEY));
+    }
+}

@@ -1063,8 +1063,8 @@ mod text_stream_tests {
     use std::io::Cursor;
     use std::rc::Rc;
 
-    #[path = "responses_loopback_test.rs"]
-    mod responses_loopback_test;
+    #[path = "provider_loopback_tests.rs"]
+    mod provider_loopback_tests;
 
     #[derive(Default)]
     struct TextDecisionCalls {
@@ -1228,7 +1228,9 @@ mod text_stream_tests {
                 .expect("start turn");
             (task_id, turn_id)
         };
-        assert!(model_source.supports_text_deltas());
+        if stream_text_jsonl {
+            assert!(model_source.supports_text_deltas());
+        }
         let run = {
             let mut model_source_for_turn = None;
             let mut task_decision_source = Some(TaskDecisionSource::Single {
