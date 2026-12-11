@@ -10,8 +10,9 @@ _REQUEST_SECONDS = 5
 
 
 class OllamaFixture(HTTPServer):
-    def __init__(self, replies):
-        super().__init__(("127.0.0.1", 0), _OllamaHandler)
+    def __init__(self, replies, *, port=0, terminal_usage=None):
+        super().__init__(("127.0.0.1", port), _OllamaHandler)
+        self.terminal_usage = terminal_usage
         self.timeout = _REQUEST_SECONDS
         self.replies = iter(replies)
         self.request_count = 0
@@ -74,12 +75,16 @@ class _OllamaHandler(BaseHTTPRequestHandler):
             self.server.request_count += 1
             return
         name, arguments = reply
-        body = json.dumps({
+        response = {
             "message": {
                 "role": "assistant",
                 "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
             }
-        }).encode()
+        }
+        if self.server.terminal_usage is not None:
+            prompt, output = self.server.terminal_usage
+            response.update(done=True, prompt_eval_count=prompt, eval_count=output)
+        body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

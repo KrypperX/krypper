@@ -325,6 +325,23 @@ fixture: the CLI invokes a read and completes, and the viewer shows the fixed
 read label and explicit task outcome without showing the file path or contents.
 When the fixture instead returns an HTTP error after that read, the viewer
 retains the read activity and displays failure without the provider diagnostic.
+For a separate check of the real CLI-to-viewer token path from a source
+checkout, run the opt-in case below on Linux or macOS. It needs
+`127.0.0.1:11434` free, because that is the built-in provider's local port.
+It exits without launching the CLI if it cannot bind the port, and does not use
+a running Ollama service, credentials, or model downloads.
+
+```sh
+python3 -B scripts/smoke-tui-pty.py target/debug/krypper-tui \
+  --cli-binary target/debug/krypper --builtin-ollama-usage-only
+```
+
+The fixture holds the reply until the viewer shows the task running without
+token counts. It then verifies exact input and output (including zero), no
+inferred total, a successful outcome, and terminal restoration. This is a
+read-only viewer rehearsal with a synthetic provider, not an interactive TUI
+chat or a live model test.
+
 This does not test streamed provider text or connecting a model from the TUI. It also checks that the viewer shows a real saved pause without
 modifying the checkpoint:
 
