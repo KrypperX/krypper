@@ -67,6 +67,17 @@ class PortableZipVerificationTest(unittest.TestCase):
         self.archive.write_bytes(b"not a ZIP")
         self.assert_refused("windows", "SHA-256 mismatch", digest="0" * 64)
 
+    def test_bad_member_crc_is_rejected_after_a_matching_digest(self):
+        entries = self.members("windows")
+        original = b"ordinary stored CRC fixture A"
+        entries["bin/krypper.exe"] = original
+        self.write_zip(entries)
+        data = self.archive.read_bytes()
+        self.assertEqual(data.count(original), 1)
+        # Model an internally damaged member independently of the archive digest.
+        self.archive.write_bytes(data.replace(original, b"ordinary stored CRC fixture B"))
+        self.assert_refused("windows", "Bad CRC-32")
+
     def test_require_target_layout_and_exact_members(self):
         entries = self.members("macos")
         self.write_zip(entries)
