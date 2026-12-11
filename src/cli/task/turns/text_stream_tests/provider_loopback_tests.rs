@@ -372,6 +372,32 @@ fn compatible_final_token_reports_reach_cli_jsonl_without_reusing_a_missing_samp
         }
         assert_eq!(samples, expected);
         let raw = String::from_utf8(stdout).unwrap();
+        // Typed Option fields cannot distinguish an absent key from null.
+        let second_wire_sample = raw
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|event| event["type"] == "task_model_usage_final" && event["decision"] == 2);
+        if second_has_usage {
+            let event = second_wire_sample.expect("decision two emitted a raw usage envelope");
+            let fields = event.as_object().unwrap();
+            assert_eq!(
+                fields.get("completion_tokens").and_then(Value::as_u64),
+                Some(0)
+            );
+            for absent in [
+                "prompt_tokens",
+                "total_tokens",
+                "cached_prompt_tokens",
+                "reasoning_completion_tokens",
+            ] {
+                assert!(
+                    !fields.contains_key(absent),
+                    "{absent} must be absent, not null"
+                );
+            }
+        } else {
+            assert!(second_wire_sample.is_none());
+        }
         for forbidden in [
             KEY,
             "private-fixture-call",
