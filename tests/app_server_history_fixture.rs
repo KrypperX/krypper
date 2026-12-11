@@ -1,23 +1,48 @@
 //! Non-installed stdio acceptance for host-bound, metadata-only task history.
 
-mod app_server_support;
 #[path = "../src/bin/krypper-app-server/wire.rs"]
 mod wire;
 
-use krypper::frontend::{FrontendProtocol, TASK_HISTORY_CAPABILITY};
+use krypper::frontend::{
+    FrontendInitError, FrontendProtocol, TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY,
+};
 use krypper::streaming::{EventSink, StreamEmitter, StreamEnvelope, StreamEvent};
 use krypper::task_lifecycle::{TaskSession, TaskState};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use std::io;
+use std::io::{self, BufRead, BufReader};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+// Routing header only; each accepted method validates its full frame below.
+#[derive(Deserialize)]
+struct RequestHeader {
+    request_id: u32,
+    method: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitializeRequest {
+    request_id: u32,
+    method: String,
+    version: u16,
+    #[serde(default)]
+    required_capabilities: Vec<String>,
+    #[serde(default)]
+    optional_capabilities: Vec<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryRequest {
     request_id: u32,
     method: String,
-    version: u16,
 }
 
 #[derive(Default)]
@@ -46,34 +71,101 @@ fn serve_fixture() -> io::Result<()> {
     // Check in-memory state without requiring a platform workspace backend.
     let before = session.snapshot();
 
+    let mut protocol = None;
     let mut after = None;
-    // The fixture serves at most two frames. Cursor ownership and page bounds
-    // stay with the host; this is not a public cursor or session protocol.
-    for _ in 0..2 {
-        let wire::Frame::Complete(frame) = wire::read_request(&mut input)? else {
-            return wire::write_reply(output, &json!({"request_id":null,"error":"invalid_frame"}));
+    // One initialize and two pages at most; clean EOF may detach sooner.
+    // Cursor ownership and task identity stay with this synthetic host.
+    for _ in 0..3 {
+        let frame = match wire::read_request(&mut input)? {
+            wire::Frame::Eof => break,
+            wire::Frame::Complete(frame) => frame,
+            _ => {
+                return wire::write_reply(
+                    output,
+                    &json!({"request_id":null,"error":"invalid_frame"}),
+                );
+            }
         };
-        let Ok(request) = serde_json::from_slice::<HistoryRequest>(&frame) else {
-            return wire::write_reply(
-                output,
-                &json!({"request_id":null,"error":"invalid_request"}),
-            );
+        let invalid = json!({"request_id":null,"error":"invalid_request"});
+        let Ok(header) = serde_json::from_slice::<RequestHeader>(&frame) else {
+            return wire::write_reply(output, &invalid);
         };
-        let id = request.request_id;
-        if request.method != "history" {
+        if header.method == "initialize" {
+            let Ok(request) = serde_json::from_slice::<InitializeRequest>(&frame) else {
+                return wire::write_reply(output, &invalid);
+            };
+            let id = request.request_id;
+            debug_assert_eq!(request.method, header.method);
+            if protocol.is_some() {
+                return wire::write_reply(
+                    output,
+                    &json!({"request_id":id,"error":"already_initialized"}),
+                );
+            }
+            // The in-process frontend supports more than this fixture
+            // intentionally exposes over local stdio.
+            let required: Vec<_> = request
+                .required_capabilities
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let optional: Vec<_> = request
+                .optional_capabilities
+                .iter()
+                .map(String::as_str)
+                .filter(|&name| name == TASK_HISTORY_CAPABILITY)
+                .collect();
+            if required.iter().any(|&name| name != TASK_HISTORY_CAPABILITY) {
+                return wire::write_reply(
+                    output,
+                    &json!({"request_id":id,"error":"unsupported_required_capability"}),
+                );
+            }
+            // Keep the negotiated intersection for this one connection.
+            let selected = match FrontendProtocol::negotiate(request.version, &required, &optional)
+            {
+                Ok(selected) => selected,
+                Err(FrontendInitError::UnsupportedVersion) => {
+                    return wire::write_reply(
+                        output,
+                        &json!({"request_id":id,"error":"unsupported_version"}),
+                    );
+                }
+                Err(error) => unreachable!("fixture capability allowlist validated: {error:?}"),
+            };
+            let capabilities: Vec<_> = selected
+                .supports_task_history()
+                .then_some(TASK_HISTORY_CAPABILITY)
+                .into_iter()
+                .collect();
+            wire::write_reply(
+                &mut output,
+                &json!({"request_id":id,"status":"ok","version":selected.version(),"capabilities":capabilities}),
+            )?;
+            protocol = Some(selected);
+            continue;
+        }
+        let id = header.request_id;
+        if header.method != "history" {
             return wire::write_reply(
                 output,
                 &json!({"request_id":id,"error":"method_not_supported"}),
             );
         }
-        let Ok(protocol) =
-            FrontendProtocol::negotiate(request.version, &[TASK_HISTORY_CAPABILITY], &[])
-        else {
+        let Ok(request) = serde_json::from_slice::<HistoryRequest>(&frame) else {
+            return wire::write_reply(output, &invalid);
+        };
+        debug_assert_eq!(request.method, header.method);
+        debug_assert_eq!(request.request_id, id);
+        let Some(protocol) = protocol else {
+            return wire::write_reply(output, &json!({"request_id":id,"error":"not_initialized"}));
+        };
+        if !protocol.supports_task_history() {
             return wire::write_reply(
                 output,
-                &json!({"request_id":id,"error":"unsupported_version"}),
+                &json!({"request_id":id,"error":"history_not_negotiated"}),
             );
-        };
+        }
         let mut sink = StreamEmitter::new(PageSink::default());
         let progress = protocol
             .prepare_task_history(&session, task_id, after, 1)
@@ -95,20 +187,108 @@ fn serve_fixture() -> io::Result<()> {
     Ok(())
 }
 
-fn exchange(input: &[u8]) -> Vec<Value> {
-    let output = app_server_support::exchange(
-        std::env::current_exe().expect("locate fixture executable"),
-        &["--fixture-child"],
-        input,
-        false,
+struct Connection {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    replies: Receiver<io::Result<String>>,
+}
+
+impl Connection {
+    fn start() -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--fixture-child")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("launch native stdio fixture");
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (send, replies) = mpsc::channel();
+        thread::spawn(move || {
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                let mut frame = String::new();
+                let reply = match stdout.read_line(&mut frame) {
+                    Ok(0) => break,
+                    Ok(_) => Ok(frame),
+                    Err(error) => {
+                        let _ = send.send(Err(error));
+                        break;
+                    }
+                };
+                if send.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            replies,
+        }
+    }
+
+    fn request(&mut self, request: Value) -> Value {
+        wire::write_reply(self.stdin.as_mut().unwrap(), &request).unwrap();
+        let reply = self
+            .replies
+            .recv_timeout(TIMEOUT)
+            .expect("stdio fixture reply")
+            .unwrap();
+        assert!(reply.ends_with('\n'));
+        assert!(!reply.contains("SYNTHETIC_HISTORY_PRIVATE_GOAL"));
+        assert!(!reply.contains("OTHER_SYNTHETIC_HISTORY_TASK"));
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    fn finish(mut self, close_stdin: bool) {
+        if close_stdin {
+            drop(self.stdin.take());
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "stdio fixture did not exit");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(status.success());
+        let mut stderr = Vec::new();
+        io::Read::read_to_end(&mut self.child.stderr.take().unwrap(), &mut stderr).unwrap();
+        assert!(stderr.is_empty());
+        assert!(matches!(
+            self.replies.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn initialize(connection: &mut Connection, request_id: u32, capabilities: &[&str]) {
+    let reply = connection.request(json!({"request_id":request_id,"method":"initialize","version":1,"required_capabilities":capabilities}));
+    assert_eq!(
+        reply,
+        json!({"request_id":request_id,"status":"ok","version":1,"capabilities":capabilities})
     );
-    let text = std::str::from_utf8(&output).unwrap();
-    assert!(text.ends_with('\n'));
-    assert!(!text.contains("SYNTHETIC_HISTORY_PRIVATE_GOAL"));
-    assert!(!text.contains("OTHER_SYNTHETIC_HISTORY_TASK"));
-    text.lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+}
+
+fn expect_error(mut connection: Connection, request: Value, id: Option<u32>, error: &str) {
+    assert_eq!(
+        connection.request(request),
+        json!({"request_id":id,"error":error})
+    );
+    connection.finish(false);
 }
 
 fn main() -> io::Result<()> {
@@ -119,8 +299,11 @@ fn main() -> io::Result<()> {
         return serve_fixture();
     }
 
-    let pages = exchange(b"{\"request_id\":1,\"method\":\"history\",\"version\":1}\n{\"request_id\":2,\"method\":\"history\",\"version\":1}\n");
-    assert_eq!(pages.len(), 2);
+    let mut connection = Connection::start();
+    // No history bytes are written until this separate correlated reply.
+    initialize(&mut connection, 10, &[TASK_HISTORY_CAPABILITY]);
+    let pages = [1, 2].map(|id| connection.request(json!({"request_id":id,"method":"history"})));
+    connection.finish(false); // the two-page bound also closes with stdin open
     let mut task_id = None;
     for (index, page) in pages.iter().enumerate() {
         let position = index + 1;
@@ -142,21 +325,71 @@ fn main() -> io::Result<()> {
     }
 
     for field in ["task_id", "cursor", "limit"] {
-        let input =
-            format!("{{\"request_id\":3,\"method\":\"history\",\"version\":1,\"{field}\":1}}\n");
-        assert_eq!(
-            exchange(input.as_bytes()),
-            [json!({"request_id":null,"error":"invalid_request"})]
-        );
+        let mut connection = Connection::start();
+        initialize(&mut connection, 10, &[TASK_HISTORY_CAPABILITY]);
+        let mut request = json!({"request_id":3,"method":"history"});
+        request[field] = json!(1);
+        expect_error(connection, request, None, "invalid_request");
     }
-    assert_eq!(
-        exchange(b"{\"request_id\":4,\"method\":\"history\",\"version\":2}\n"),
-        [json!({"request_id":4,"error":"unsupported_version"})]
+    expect_error(
+        Connection::start(),
+        json!({"request_id":4,"method":"initialize","version":2}),
+        Some(4),
+        "unsupported_version",
     );
-    assert_eq!(
-        exchange(b"{\"request_id\":5,\"method\":\"cancel\",\"version\":1}\n"),
-        [json!({"request_id":5,"error":"method_not_supported"})]
+    let mut connection = Connection::start();
+    initialize(&mut connection, 10, &[TASK_HISTORY_CAPABILITY]);
+    expect_error(
+        connection,
+        json!({"request_id":5,"method":"cancel"}),
+        Some(5),
+        "method_not_supported",
     );
-    println!("App Server native stdio: host-bound synthetic history pagination verified");
+
+    expect_error(
+        Connection::start(),
+        json!({"request_id":6,"method":"history"}),
+        Some(6),
+        "not_initialized",
+    );
+
+    let mut connection = Connection::start();
+    initialize(&mut connection, 10, &[]);
+    expect_error(
+        connection,
+        json!({"request_id":7,"method":"history"}),
+        Some(7),
+        "history_not_negotiated",
+    );
+
+    let mut connection = Connection::start();
+    initialize(&mut connection, 10, &[]);
+    expect_error(
+        connection,
+        json!({"request_id":8,"method":"initialize","version":1,"required_capabilities":[TASK_HISTORY_CAPABILITY]}),
+        Some(8),
+        "already_initialized",
+    );
+
+    expect_error(
+        Connection::start(),
+        json!({"request_id":12,"method":"initialize","version":1,"required_capabilities":[TASK_SNAPSHOT_CAPABILITY]}),
+        Some(12),
+        "unsupported_required_capability",
+    );
+
+    let mut connection = Connection::start();
+    let reply = connection.request(json!({"request_id":9,"method":"initialize","version":1,"optional_capabilities":["unknown",TASK_HISTORY_CAPABILITY]}));
+    assert_eq!(
+        reply,
+        json!({"request_id":9,"status":"ok","version":1,"capabilities":[TASK_HISTORY_CAPABILITY]})
+    );
+    let page = connection.request(json!({"request_id":11,"method":"history"}));
+    assert_eq!(page["request_id"], 11);
+    assert_eq!(page["has_more"], true);
+    connection.finish(true); // EOF with another page available only detaches
+
+    Connection::start().finish(true); // EOF before initialize: no reply
+    println!("App Server native stdio: negotiated host-bound synthetic history and clean detach verified");
     Ok(())
 }
