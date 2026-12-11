@@ -123,6 +123,31 @@ def native_pty_smoke(cli, tui, work):
     print("Native PTY smoke passed with the extracted CLI and TUI")
 
 
+def rehearse_windows_install(archive, expected_digest, work):
+    prefix = work / "local install prefix"
+    command = [
+        sys.executable, str(ROOT / "scripts/install-windows-local.py"),
+        str(archive), "--expected-sha256", expected_digest, "--prefix", str(prefix),
+    ]
+    bad_digest = command.copy()
+    bad_digest[4] = "0" * 64
+    result = subprocess.run(bad_digest, capture_output=True, text=True, check=False, timeout=60)
+    if not result.returncode or "SHA-256 mismatch" not in result.stderr or prefix.exists():
+        raise RuntimeError("the Windows installer did not reject a wrong digest before installation")
+    subprocess.run(command, check=True, timeout=60)
+    sentinel = prefix / "unrelated.txt"
+    sentinel.write_bytes(b"keep existing user files")
+    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+    if not result.returncode or "Local Windows installation failed" not in result.stderr:
+        raise RuntimeError("the Windows installer did not refuse an existing prefix")
+    if sentinel.read_bytes() != b"keep existing user files":
+        raise RuntimeError("the Windows installer modified an existing prefix")
+    if list(work.glob("krypper-stage-*")):
+        raise RuntimeError("local Windows installer left staging behind")
+    print("Native Windows local ZIP installed and existing prefix was not replaced", flush=True)
+    return prefix
+
+
 def main():
     from portable_zip_verifier import verified_snapshot
 
@@ -190,6 +215,13 @@ def main():
                 output = extracted / name
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(content)
+
+        if os.name == "nt":
+            installed = rehearse_windows_install(artifact, match[1].decode("ascii"), work)
+            for name in expected_members:
+                if (installed / name).read_bytes() != (extracted / name).read_bytes():
+                    raise RuntimeError(f"installed Windows member differs from verified ZIP: {name}")
+            extracted = installed
 
         cli, tui = extracted / cli_name, extracted / tui_name
         if os.name != "nt":
