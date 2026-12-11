@@ -67,6 +67,34 @@ jobs:
         env:
           KRYPPER_TEST_HEADLESS_CLI: ${{ runner.os == 'Linux' && format('{0}/krypper-headless', runner.temp) || '' }}
         run: cargo test --features tui --bin krypper-tui --test tui_checkpoint --locked -- --show-output
+      - name: Exercise the isolated model composer in a native Linux PTY
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifacts=$(mktemp "$RUNNER_TEMP/krypper-tui-artifacts.XXXXXX")
+          trap 'rm -f "$artifacts"' EXIT
+          cargo test --locked --features tui --bin krypper-tui --no-run --message-format=json > "$artifacts"
+          test_binary=$(python3 - "$artifacts" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as artifacts:
+              paths = {
+                  artifact["executable"]
+                  for artifact in map(json.loads, artifacts)
+                  if artifact.get("reason") == "compiler-artifact"
+                  and artifact.get("target", {}).get("name") == "krypper-tui"
+                  and artifact.get("profile", {}).get("test") is True
+                  and artifact.get("executable")
+              }
+          if len(paths) != 1:
+              raise SystemExit("expected one Cargo test executable for krypper-tui")
+          print(paths.pop())
+          PYTHON
+          )
+          python3 -B scripts/smoke-tui-pty.py "$test_binary" --local-model-pilot-only
       - name: Build CLI and TUI for native Unix tests
         if: runner.os != 'Windows'
         run: cargo build --features tui --bin krypper --bin krypper-tui --locked
