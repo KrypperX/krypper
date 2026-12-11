@@ -2159,8 +2159,8 @@ def smoke_command_palette(binary):
         screen.wait_for(master, b" /help | Enter: menu | Esc: exit", row=23)
         os.write(master, b"\r")
         screen.feed(wait_for(master, b"Ctrl+End"))
-        # A selected local viewport action must leave an empty—not submitted—draft.
-        os.write(master, b"l\r")
+        # A partial alias selects the existing viewport action without submitting a draft.
+        os.write(master, b"new\r")
         screen.wait_for(master, b" >", row=22, cursor=(22, 4))
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 32, 0, 0))
         process.send_signal(signal.SIGWINCH)

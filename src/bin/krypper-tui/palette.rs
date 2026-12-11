@@ -28,6 +28,27 @@ impl Command {
             Self::LatestReply => ("Latest reply", "Ctrl+End"),
         }
     }
+
+    fn match_rank(self, query: &str) -> Option<u8> {
+        let (name, shortcut) = self.entry();
+        let name = name.to_ascii_lowercase();
+        let alias = match self {
+            Self::FirstReply => "oldest reply",
+            Self::LatestReply => "newest reply",
+        };
+        if name.starts_with(query) {
+            Some(0)
+        } else if alias.starts_with(query) {
+            Some(1)
+        } else if name.contains(query)
+            || alias.contains(query)
+            || shortcut.to_ascii_lowercase().contains(query)
+        {
+            Some(2)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -52,14 +73,12 @@ impl Palette {
 
     fn matches(&self) -> Vec<Command> {
         let query = self.search.text().trim().to_ascii_lowercase();
-        let mut found = Command::ALL.to_vec();
-        found.retain(|command| {
-            let (name, shortcut) = command.entry();
-            name.to_ascii_lowercase().contains(&query)
-                || shortcut.to_ascii_lowercase().contains(&query)
-        });
-        found.sort_by_key(|command| !command.entry().0.to_ascii_lowercase().starts_with(&query));
-        found
+        let mut ranked = Command::ALL.map(|command| (command.match_rank(&query), command));
+        ranked.sort_by_key(|&(rank, _)| rank.unwrap_or(u8::MAX));
+        ranked
+            .into_iter()
+            .filter_map(|(rank, command)| rank.map(|_| command))
+            .collect()
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -232,6 +251,23 @@ mod tests {
         assert!(!Palette::entries_fit(80, 1));
         assert!(!Palette::entries_fit(15, 5));
         assert!(Palette::entries_fit(16, 2));
+    }
+
+    #[test]
+    fn navigation_aliases_filter_to_existing_actions_without_adding_commands() {
+        for (query, expected) in [
+            (" OLD ", Command::FirstReply),
+            ("nEw", Command::LatestReply),
+            ("Ctrl+Home", Command::FirstReply),
+            ("CTRL+END", Command::LatestReply),
+        ] {
+            let mut palette = Palette::default();
+            for ch in query.chars() {
+                palette.key(key(KeyCode::Char(ch)));
+            }
+            assert_eq!(palette.matches(), vec![expected], "{query}");
+            assert_eq!(palette.key(key(KeyCode::Enter)), Effect::Select(expected));
+        }
     }
 
     #[test]
