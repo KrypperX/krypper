@@ -399,7 +399,21 @@ def smoke_event_capture(binary):
                 dict(version=1, sequence=1, type="text_delta", item_id="reply",
                      text="CAPTURED-REPLY\n   ~~~~text\n  CODE-LINE\n```\n ~~~~~\nAFTER-CODE"),
                 dict(
-                    version=1, sequence=2, type="task_outcome",
+                    version=1, sequence=2, type="task_model_usage_final",
+                    task_id="00000000-0000-4000-8000-000000000001",
+                    turn_id="00000000-0000-4000-8000-000000000002",
+                    decision=1, attempt=1, provider="groq", model="private-fixture-model",
+                    prompt_tokens=345, completion_tokens=123, total_tokens=468,
+                ),
+                dict(
+                    version=1, sequence=3, type="task_model_usage_final",
+                    task_id="00000000-0000-4000-8000-000000000001",
+                    turn_id="00000000-0000-4000-8000-000000000002",
+                    decision=2, attempt=1, provider="groq", model="private-fixture-model",
+                    completion_tokens=0, total_tokens=12,
+                ),
+                dict(
+                    version=1, sequence=4, type="task_outcome",
                     task_id="00000000-0000-4000-8000-000000000001",
                     turn_id="00000000-0000-4000-8000-000000000002",
                     outcome="succeeded",
@@ -421,7 +435,9 @@ def smoke_event_capture(binary):
                 if (
                     screen.rows[1].strip() or screen.rows[24].strip()
                     or screen.rows[2].rstrip() != b" Captured events (read-only)"
-                    or screen.rows[3].rstrip() != b" Recorded outcome: succeeded"
+                    or screen.rows[3].rstrip() != (
+                        b" Recorded outcome: succeeded | Last token report: out 0 total 12"
+                    )
                     or screen.rows[4].rstrip() != b" CAPTURED-REPLY"
                     or screen.rows[5].rstrip() != b"    ~~~~text"
                     or screen.rows[6].rstrip() != b"   CODE-LINE"
@@ -429,8 +445,11 @@ def smoke_event_capture(binary):
                     or screen.rows[8].rstrip() != b"  ~~~~~"
                     or screen.rows[9].rstrip() != b" AFTER-CODE"
                 ):
-                    raise RuntimeError("wide recorded viewer lost its inset, outcome or reply")
+                    raise RuntimeError("wide recorded viewer lost its inset, outcome, token report or reply")
+                if b"private-fixture-model" in output:
+                    raise RuntimeError("recorded token report exposed model identity")
                 print("Unix PTY 80x24: recorded viewer shows inset, outcome and reply")
+                print("Unix PTY: latest recorded token report preserves zero and omits unknown counts")
                 print("Unix PTY: recorded viewer keeps tilde and inner backtick fences literal")
                 os.write(master, b"\x1b")
                 output += wait_for(master, b"\x1b[?1049l")

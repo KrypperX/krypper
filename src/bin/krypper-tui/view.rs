@@ -235,7 +235,12 @@ pub(super) fn render_events<'a>(
         Line::styled(title, Style::default().fg(Color::Cyan)),
         heading,
     );
-    frame.render_widget(Line::raw(outcome.label(status.width)), status);
+    let label = outcome.label(status.width);
+    let line = match outcome.usage_suffix(status.width) {
+        Some(suffix) => Line::from(vec![Span::raw(label), Span::raw(suffix)]),
+        None => Line::raw(label),
+    };
+    frame.render_widget(line, status);
     if !body.is_empty() {
         let text = text.into();
         reply.reflow_recorded(&text, body.width, folded_diffs);

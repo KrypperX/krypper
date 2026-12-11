@@ -155,6 +155,14 @@ complete records, an invalid complete record, or trailing bytes after a
 recorded outcome. It does not modify the capture, recover missing data, or
 resume the task.
 
+For a complete JSONL capture, a wide terminal can show the last decision's
+recorded token report beside, but independent of, the recorded outcome.
+The producer must opt in with `--task-model-usage-events` on a supported
+route. Only reported input/output/total counts are shown, including zero.
+The viewer never fills missing counts, adds cached or reasoning subsets,
+or treats these numbers as session totals. Narrow terminals and recovered
+incomplete captures retain the status without the optional counts.
+
 This viewer is not a live connection. It shows bounded recorded text in
 arrival order, breaks between distinct text items, and reports the recorded
 outcome independently, if one exists. Complete code blocks get
