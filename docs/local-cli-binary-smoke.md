@@ -169,3 +169,21 @@ by the CI rehearsal. It neither extracts nor executes files. The target
 option selects the expected layout, not a CPU or runtime compatibility check.
 The digest does not authenticate the publisher, and no download or installer
 for macOS or Windows is made available by this check.
+
+## Install a local test ZIP on Windows x64
+
+From PowerShell in a trusted checkout with Python 3 available, choose a new
+prefix under a local directory you control and obtain the SHA-256 separately
+from the ZIP:
+
+```powershell
+python scripts/install-windows-local.py .\krypper-cli-tui-smoke.zip --expected-sha256 $ExpectedSha256 --prefix "$HOME\krypper-local"
+```
+
+After a successful install, run `& "$HOME\krypper-local\bin\krypper.exe" --version`.
+Use a stable parent directory that other users cannot modify. The installer
+refuses namespace aliases, reparse-point parents and existing destinations.
+It verifies the local archive and checks both executable machine headers
+before moving the staged files into the new prefix. It does not run them,
+download anything, change PATH or the registry, or perform upgrades. No
+published package or macOS installation is provided by this command.
