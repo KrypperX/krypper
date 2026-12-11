@@ -30,6 +30,12 @@ name = "app_server"
 path = "tests/app_server.rs"
 required-features = ["app-server"]
 
+[[test]]
+name = "app_server_snapshot_fixture"
+path = "tests/app_server_snapshot_fixture.rs"
+harness = false
+required-features = ["app-server"]
+
 [features]
 app-server = []
 tui = ["dep:crossterm", "dep:ratatui"]

@@ -64,7 +64,7 @@ jobs:
         if: runner.os == 'Linux'
         run: cp target/debug/krypper "$RUNNER_TEMP/krypper-headless"
       - name: Smoke-test optional App Server handshake
-        run: cargo test --locked --no-default-features --features app-server --bin krypper-app-server --test app_server
+        run: cargo test --locked --no-default-features --features app-server --bin krypper-app-server --test app_server --test app_server_snapshot_fixture
       - name: Test the opt-in offline TUI adapter and renderer
         env:
           KRYPPER_TEST_HEADLESS_CLI: ${{ runner.os == 'Linux' && format('{0}/krypper-headless', runner.temp) || '' }}
