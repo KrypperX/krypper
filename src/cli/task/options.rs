@@ -1,5 +1,6 @@
 use super::super::model_selection::{parse_provider_selection, ProviderSelection};
 use super::verified_task::normalize_verification_path;
+use crate::brain::{provider_descriptor, ModelProvider, OpenAiCompatibleProvider};
 use crate::harness::context::MAX_OBSERVATION_BYTES;
 use crate::harness::verification::MAX_COMPLETION_CHECKS;
 use crate::tools::permission_policy::PermissionMode;
@@ -28,10 +29,26 @@ pub(super) struct TaskArguments {
     pub(super) task_history_after: Option<String>,
     pub(super) cursor_errors_json: bool,
     pub(super) model_usage_jsonl: bool,
+    pub(super) task_model_usage_events: bool,
     pub(super) repository_context_json: Option<PathBuf>,
     pub(super) observation_context_budget_bytes: Option<usize>,
     pub(super) verified: bool,
     pub(super) verify_files: Vec<PathBuf>,
+}
+
+impl TaskArguments {
+    pub(super) fn final_usage_route(&self) -> Option<(&'static str, &str)> {
+        if !self.task_model_usage_events {
+            return None;
+        }
+        let Some(ProviderSelection::BuiltIn(provider @ ModelProvider::OpenAiCompatible(_))) =
+            &self.provider
+        else {
+            return None;
+        };
+        let model = self.model.as_deref()?;
+        Some((provider_descriptor(*provider).selector, model))
+    }
 }
 
 pub(super) fn parse_task_arguments(
@@ -57,6 +74,7 @@ pub(super) fn parse_task_arguments(
     let mut task_history_after = None;
     let mut cursor_errors_json = false;
     let mut model_usage_jsonl = false;
+    let mut task_model_usage_events = false;
     let mut repository_context_json = None;
     let mut observation_context_budget_bytes = None;
     let mut verified = false;
@@ -273,6 +291,14 @@ pub(super) fn parse_task_arguments(
                 }
                 activity_jsonl = true;
             }
+            "--task-model-usage-events" => {
+                if task_model_usage_events {
+                    return Err(Cow::Borrowed(
+                        "--task-model-usage-events may be provided only once",
+                    ));
+                }
+                task_model_usage_events = true;
+            }
             "--model-usage-jsonl" => {
                 if model_usage_jsonl {
                     return Err(Cow::Borrowed(
@@ -370,6 +396,44 @@ pub(super) fn parse_task_arguments(
     if task_start_event && !json {
         return Err(Cow::Borrowed("--task-start-event requires --json"));
     }
+    if task_model_usage_events {
+        if !json {
+            return Err(Cow::Borrowed("--task-model-usage-events requires --json"));
+        }
+        let has_compatible_route = matches!(
+            provider,
+            Some(ProviderSelection::BuiltIn(ModelProvider::OpenAiCompatible(
+                _
+            )))
+        );
+        let is_workers_ai_route = matches!(
+            provider,
+            Some(ProviderSelection::BuiltIn(ModelProvider::OpenAiCompatible(
+                OpenAiCompatibleProvider::Cloudflare
+                    | OpenAiCompatibleProvider::CloudflareAiGateway,
+            )))
+        );
+        let bounded_model_id = model.as_deref().is_some_and(|name| {
+            let stem = if is_workers_ai_route {
+                name.strip_prefix("@cf/").unwrap_or(name)
+            } else {
+                name
+            };
+            name.len() <= 256
+                && stem
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._/:@".contains(&byte))
+        });
+        if !has_compatible_route || !bounded_model_id {
+            return Err(Cow::Borrowed(
+                "--task-model-usage-events requires an explicit built-in OpenAI-compatible --provider and model ID",
+            ));
+        }
+    }
     if task_outcome_events && !json {
         return Err(Cow::Borrowed("--task-outcome-events requires --json"));
     }
@@ -410,9 +474,98 @@ pub(super) fn parse_task_arguments(
         task_history_after,
         cursor_errors_json,
         model_usage_jsonl,
+        task_model_usage_events,
         repository_context_json,
         observation_context_budget_bytes,
         verified,
         verify_files,
     })
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn typed_usage_requires_json_and_an_explicit_bounded_compatible_route() {
+        let parse = |args: &[&str]| {
+            parse_task_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
+        };
+        let arguments = parse(&[
+            "--json",
+            "--task-model-usage-events",
+            "--provider",
+            "groq",
+            "--model",
+            "openai/gpt-oss-120b",
+        ])
+        .unwrap();
+        assert_eq!(
+            arguments.final_usage_route(),
+            Some(("groq", "openai/gpt-oss-120b"))
+        );
+        for provider in ["cloudflare", "cloudflare-ai-gateway"] {
+            let model = "@cf/meta/llama-3.1-8b-instruct";
+            let arguments = parse(&[
+                "--json",
+                "--task-model-usage-events",
+                "--provider",
+                provider,
+                "--model",
+                model,
+            ])
+            .unwrap();
+            assert_eq!(arguments.final_usage_route(), Some((provider, model)));
+        }
+        assert!(parse(&[
+            "--json",
+            "--task-model-usage-events",
+            "--provider",
+            "cloudflare",
+            "--model",
+            "@cf/",
+        ])
+        .is_err());
+        for args in [
+            vec![
+                "--task-model-usage-events",
+                "--provider",
+                "groq",
+                "--model",
+                "model",
+            ],
+            vec!["--json", "--task-model-usage-events", "--model", "model"],
+            vec![
+                "--json",
+                "--task-model-usage-events",
+                "--provider",
+                "ollama",
+                "--model",
+                "model",
+            ],
+            vec![
+                "--json",
+                "--task-model-usage-events",
+                "--provider",
+                "groq",
+                "--model",
+                "/tmp/fixture",
+            ],
+            vec![
+                "--json",
+                "--task-model-usage-events",
+                "--provider",
+                "local-profile",
+                "--model",
+                "model",
+            ],
+            vec![
+                "--json",
+                "--task-model-usage-events",
+                "--task-model-usage-events",
+            ],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
 }

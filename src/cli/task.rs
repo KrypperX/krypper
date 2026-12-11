@@ -262,6 +262,21 @@ where
     ) {
         return usage_error(error, Some("task"), message);
     }
+    let usage_route = resolved
+        .arguments
+        .final_usage_route()
+        .map(|(provider, model)| (provider, model.to_owned()));
+    if usage_route.is_some()
+        && model_source
+            .as_ref()
+            .is_none_or(|source| !source.supports_token_usage())
+    {
+        return usage_error(
+            error,
+            Some("task"),
+            "--task-model-usage-events requires a provider that reports compatible token usage",
+        );
+    }
     let ResolvedTaskOptions {
         arguments:
             TaskArguments {
@@ -511,6 +526,7 @@ where
         verified_report,
         paused_checkpoint,
         actions_taken,
+        usage_delivery_error,
     } = run_task_turns(
         &mut session,
         reader,
@@ -531,6 +547,9 @@ where
             task_history_events,
             history_start,
             model_usage_jsonl,
+            usage_route: usage_route
+                .as_ref()
+                .map(|(provider, model)| (*provider, model.as_str())),
         },
         TaskTurnSources {
             turn_id,
@@ -563,6 +582,12 @@ where
         if let Some(paths) = user_settings_paths() {
             remove_task_routing_state(&paths, task_id).map_err(io::Error::other)?;
         }
+    }
+
+    if let Some(cause) = usage_delivery_error {
+        // Report the actual task state or saved pause before surfacing the
+        // optional usage stream's delivery error.
+        return Err(cause);
     }
 
     Ok(if succeeded || paused_checkpoint.is_some() {

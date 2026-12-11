@@ -58,6 +58,26 @@ pub enum StreamEvent {
     StreamError {
         code: String,
     },
+    /// Final provider-reported counts for one explicitly selected decision.
+    /// Details are subsets of their aggregates; absent counts are unknown.
+    TaskModelUsageFinal {
+        task_id: String,
+        turn_id: String,
+        decision: u64,
+        attempt: u64,
+        provider: String,
+        model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        completion_tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cached_prompt_tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_completion_tokens: Option<u64>,
+    },
     /// Final, metadata-only outcome of a task invocation. A saved pause is not task success.
     TaskOutcome {
         task_id: String,

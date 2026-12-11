@@ -25,11 +25,23 @@ const MAX_TEXT_BYTES: usize = 4096;
 pub(super) struct EventStatus {
     full: &'static str,
     compact: &'static str,
+    narrow_marker: &'static str,
 }
 
 impl EventStatus {
     pub(super) const fn new(full: &'static str, compact: &'static str) -> Self {
-        Self { full, compact }
+        Self {
+            full,
+            compact,
+            narrow_marker: "",
+        }
+    }
+
+    const fn incomplete_capture() -> Self {
+        Self {
+            narrow_marker: "!",
+            ..Self::new("Incomplete capture: no outcome recorded", "Incomplete")
+        }
     }
 
     pub(super) fn label(self, width: u16) -> &'static str {
@@ -38,6 +50,8 @@ impl EventStatus {
             self.full
         } else if self.compact.len() <= width {
             self.compact
+        } else if self.narrow_marker.len() <= width {
+            self.narrow_marker
         } else {
             ""
         }
@@ -49,6 +63,7 @@ pub(super) struct EventCapture {
     text: String,
     normalized_tab_offsets: Vec<usize>,
     outcome: Option<TaskInvocationOutcome>,
+    recovered_incomplete_tail: bool,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     task: Option<Uuid>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -88,10 +103,10 @@ impl EventCapture {
         }
     }
 
-    pub(super) fn from_fd(fd: i32) -> io::Result<Self> {
+    pub(super) fn from_fd(fd: i32, recover_tail: bool) -> io::Result<Self> {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = fd;
+            let _ = (fd, recover_tail);
             Err(unsupported_capture_view())
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -118,7 +133,11 @@ impl EventCapture {
                     Err(_) => return Err(invalid("could not read event capture descriptor")),
                 }
             }
-            Self::decode(&bytes)
+            if recover_tail {
+                Self::decode_recovering_tail(&bytes)
+            } else {
+                Self::decode(&bytes)
+            }
         }
     }
 
@@ -136,6 +155,25 @@ impl EventCapture {
         {
             capture.apply(envelope)?;
         }
+        Ok(capture)
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    fn decode_recovering_tail(bytes: &[u8]) -> io::Result<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_CAPTURE_BYTES || bytes.ends_with(b"\n") {
+            return Self::decode(bytes);
+        }
+        // Accept only a wholly validated prefix. The trailing bytes are not
+        // a frame, even if they happen to parse as JSON without a delimiter.
+        let prefix_end = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .ok_or_else(|| invalid("event capture has no complete record to recover"))?;
+        let mut capture = Self::decode(&bytes[..=prefix_end])?;
+        if capture.outcome.is_some() {
+            return Err(invalid("incomplete event after the recorded outcome"));
+        }
+        capture.recovered_incomplete_tail = true;
         Ok(capture)
     }
 
@@ -285,7 +323,8 @@ impl EventCapture {
                     self.reported_task_state.get_or_insert(TaskState::Running);
                 }
             }
-            StreamEvent::TurnCompleted { task_id, .. }
+            StreamEvent::TaskModelUsageFinal { task_id, .. }
+            | StreamEvent::TurnCompleted { task_id, .. }
             | StreamEvent::ProcessOutputDelta { task_id, .. }
             | StreamEvent::ActivityPositionUpdated { task_id, .. } => {
                 bind_task(&mut self.task, &task_id)?;
@@ -355,6 +394,9 @@ impl EventCapture {
     }
 
     pub(super) fn recorded_status(&self) -> EventStatus {
+        if self.recovered_incomplete_tail {
+            return EventStatus::incomplete_capture();
+        }
         match self.outcome {
             Some(TaskInvocationOutcome::Paused) => {
                 EventStatus::new("Recorded outcome: paused", "Paused")
@@ -456,6 +498,28 @@ mod tests {
             "Stream ended; outcome unknown"
         );
         assert_eq!(view.recorded_status().label(32), "No outcome recorded");
+    }
+
+    #[test]
+    fn usage_metadata_binds_the_task_without_rendering_counts_or_an_outcome() {
+        let id = Uuid::new_v4();
+        let usage = StreamEvent::TaskModelUsageFinal {
+            task_id: id.to_string(),
+            turn_id: Uuid::new_v4().to_string(),
+            decision: 1,
+            attempt: 1,
+            provider: "groq".into(),
+            model: "fixture-model".into(),
+            prompt_tokens: Some(42),
+            completion_tokens: None,
+            total_tokens: None,
+            cached_prompt_tokens: None,
+            reasoning_completion_tokens: None,
+        };
+        let view = EventCapture::decode(&encode([usage.clone()])).unwrap();
+        assert!(view.display_text().is_none());
+        assert_eq!(view.recorded_status().label(32), "No outcome recorded");
+        assert!(EventCapture::decode(&encode([usage, outcome(Uuid::new_v4())])).is_err());
     }
 
     #[test]
@@ -978,6 +1042,67 @@ mod tests {
             other("y"),
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn recovers_only_complete_recorded_frames_without_inferred_outcome() {
+        let mut bytes = encode([delta("validated reply")]);
+        let prefix_len = bytes.len();
+        // Even an otherwise valid outcome is not a frame without its delimiter.
+        let mut suffix = encode([delta("validated reply"), outcome(Uuid::new_v4())]);
+        suffix.pop();
+        bytes.extend_from_slice(&suffix[prefix_len..]);
+
+        assert!(EventCapture::decode(&bytes).is_err());
+        let recovered = EventCapture::decode_recovering_tail(&bytes).unwrap();
+        assert_eq!(recovered.text(), "validated reply");
+        assert!(recovered.outcome.is_none());
+        assert_eq!(
+            recovered.recorded_status().label(80),
+            "Incomplete capture: no outcome recorded"
+        );
+        let status = recovered.recorded_status();
+        assert_eq!(status.label(12), "Incomplete");
+        assert_eq!(status.label(10), "Incomplete");
+        for width in 1..10 {
+            assert_eq!(status.label(width), "!", "width {width}");
+        }
+        assert_eq!(status.label(0), "");
+        assert!(
+            !EventCapture::decode_recovering_tail(&bytes[..prefix_len])
+                .unwrap()
+                .recovered_incomplete_tail
+        );
+    }
+
+    #[test]
+    fn recovery_keeps_strict_validation_for_complete_records_and_capture_bounds() {
+        assert!(EventCapture::decode_recovering_tail(b"{partial").is_err());
+        assert!(EventCapture::decode_recovering_tail(&vec![b'x'; MAX_CAPTURE_BYTES + 1]).is_err());
+        let prefix = encode([delta("validated reply")]);
+        for invalid_tail in [b"{broken}\n{truncated".as_slice(), b"\n{truncated"] {
+            let mut bytes = prefix.clone();
+            bytes.extend_from_slice(invalid_tail);
+            assert!(EventCapture::decode_recovering_tail(&bytes).is_err());
+        }
+
+        let identity = StreamEvent::ActivityPositionUpdated {
+            task_id: Uuid::new_v4().to_string(),
+            lifecycle_position: 1,
+            activity_position: 0,
+        };
+        let mut mismatched = encode([identity, outcome(Uuid::new_v4())]);
+        mismatched.extend_from_slice(b"{truncated");
+        assert!(EventCapture::decode_recovering_tail(&mismatched).is_err());
+
+        let mut terminal = encode([outcome(Uuid::new_v4())]);
+        let complete = EventCapture::decode_recovering_tail(&terminal).unwrap();
+        assert_eq!(
+            complete.recorded_status().label(80),
+            "Recorded outcome: succeeded"
+        );
+        terminal.extend_from_slice(b"{truncated");
+        assert!(EventCapture::decode_recovering_tail(&terminal).is_err());
     }
 
     #[test]
