@@ -51,12 +51,66 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+fn hold_model_fixture_listener(fd: std::os::fd::RawFd) -> io::Result<std::net::TcpListener> {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    // SAFETY: fcntl validates the integer descriptor and returns a new descriptor.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fcntl just returned a new, exclusively owned descriptor.
+    let listener = TcpListener::from(unsafe { OwnedFd::from_raw_fd(copy) });
+    let mut listening: libc::c_int = 0;
+    let mut length = std::mem::size_of_val(&listening) as libc::socklen_t;
+    // SAFETY: the option output and length refer to writable local values.
+    let result = unsafe {
+        libc::getsockopt(
+            listener.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&mut listening as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    const EXPECTED: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 11434);
+    if listening != 1 || listener.local_addr()? != EXPECTED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected the inherited synthetic provider listener",
+        ));
+    }
+    Ok(listener)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn local_model_fixture_rejects_a_missing_or_unrelated_descriptor() {
+    use std::os::fd::AsRawFd;
+
+    assert!(hold_model_fixture_listener(-1).is_err());
+    let unrelated = std::fs::File::open("/dev/null").unwrap();
+    assert!(hold_model_fixture_listener(unrelated.as_raw_fd()).is_err());
+}
+
 // This entrypoint exists only in Rust's test binary. Normal TUI builds never
 // dispatch interactive drafts or workspace contents to the local HTTP host.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
 #[ignore = "run through the synthetic provider PTY smoke script"]
 fn local_model_composer_fixture() {
+    let fd = std::env::var("KRYPPER_TUI_FIXTURE_LISTENER_FD")
+        .expect("the PTY smoke script must pass its bound listener")
+        .parse()
+        .expect("expected an inherited socket descriptor");
+    // Keep this listener bound even if the Python launcher exits unexpectedly.
+    // Only the harness accepts requests; this process merely retains the socket.
+    let _fixture_listener = hold_model_fixture_listener(fd).unwrap();
     let root = std::env::var_os("KRYPPER_TUI_FIXTURE_WORKSPACE")
         .expect("the PTY smoke script supplies a disposable fixture workspace");
     let workspace = LocalReadWorkspace::capture(Path::new(&root)).unwrap();

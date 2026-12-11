@@ -2198,10 +2198,12 @@ def smoke_local_model_pilot(binary):
                 process = subprocess.Popen(
                     [str(binary), "--ignored", "--exact", "local_model_composer_fixture", "--nocapture"],
                     stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                    pass_fds=(model.fileno(),),
                     env={"HOME": directory, "XDG_CONFIG_HOME": directory,
                          "PATH": os.defpath, "TERM": "xterm-256color",
                          "KRYPPER_TUI_REDUCED_MOTION": "1",
-                         "KRYPPER_TUI_FIXTURE_WORKSPACE": str(work)},
+                         "KRYPPER_TUI_FIXTURE_WORKSPACE": str(work),
+                         "KRYPPER_TUI_FIXTURE_LISTENER_FD": str(model.fileno())},
                 )
                 screen = StatusRow(80, rows=(21,))
                 screen.feed(wait_for(master, b"Ollama."))

@@ -23,8 +23,10 @@ the same machine does not authenticate the service that receives a draft.
 To run the isolated smoke, use the test executable reported by
 `cargo test --locked --features tui --bin krypper-tui --no-run` as the
 first argument to `python3 -B scripts/smoke-tui-pty.py TEST_BINARY --local-model-pilot-only`.
-The script must take ownership of the fixture port before it starts the test
-executable; it does not connect to an existing service.
+The script binds the fixture before starting the test. The test executable
+validates and retains that listener for its lifetime, so a launcher exit cannot
+release the port underneath an in-flight test. It does not fall back to an
+existing service. Run it with synthetic data only.
 
 Run `krypper-tui --version` to check the built package version without an
 interactive terminal. It uses the same Cargo package version as
