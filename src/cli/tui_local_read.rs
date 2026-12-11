@@ -169,24 +169,7 @@ pub fn run_tui_local_model_read_only(
     events: &mut dyn Write,
     cancellation: &LocalReadCancellation,
 ) -> io::Result<i32> {
-    crate::brain::validate_model_name_for_provider(model, crate::brain::ModelProvider::Ollama)
-        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-    // The pilot accepts local names/tags, not endpoint-like strings or paths.
-    if !model
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphanumeric)
-        || !model
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || b"-._/:".contains(&ch))
-        || model.contains("://")
-        || model.split('/').any(|part| matches!(part, "" | "." | ".."))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a local Ollama model name",
-        ));
-    }
+    validate_tui_local_model_name(model)?;
     if goal.trim().is_empty()
         || goal.len() > 4096
         || goal
@@ -225,6 +208,29 @@ pub fn run_tui_local_model_read_only(
         &|flag| cancellation.bind(flag),
         true,
     )
+}
+
+/// Validate a local pilot model before starting or taking over the terminal.
+pub fn validate_tui_local_model_name(model: &str) -> io::Result<()> {
+    crate::brain::validate_model_name_for_provider(model, crate::brain::ModelProvider::Ollama)
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+    // The pilot accepts local names/tags, not endpoint-like strings or paths.
+    if !model
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || !model
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-._/:".contains(&ch))
+        || model.contains("://")
+        || model.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a local Ollama model name",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

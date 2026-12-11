@@ -12,11 +12,21 @@ without taking over the terminal.
 | Follow a running CLI task | `--take-terminal --follow-events-fd FD` | Linux and macOS. Read-only; uses a caller-supplied nonblocking pipe. Exiting the viewer sends no cancellation request to the CLI task. |
 | Inspect a saved task | `--inspect-checkpoint FILE` | Linux and macOS. Prints saved IDs and state without taking over the terminal or resuming. [Resume separately through the CLI](#saved-task-boundary). |
 | Try a real local read | `--take-terminal --read-local WORKSPACE` | Linux and macOS. [The local pilot](#local-read-pilot) reads one workspace-relative path per submission without displaying file contents. It does not start a model or save a checkpoint. |
+| Submit one read-only local model task | `--take-terminal --model-local-read WORKSPACE MODEL` | Linux and macOS experimental pilot. Fixed local Ollama endpoint; activity and outcomes only, no model reply text or writes. |
 
-The TUI does not connect to a model itself. Provider examples below start the
-normal CLI separately and only display its events in the TUI. The Windows
+The scripted preview and read-only viewers do not connect to a model.
+The opt-in local model pilot uses the existing task host to connect to local
+Ollama. Other provider examples below start the normal CLI separately and
+only display its events in the TUI. The Windows
 preview has automated ConPTY coverage; it does not provide the read-only event
 viewers, checkpoint inspection, or local-read pilot.
+
+To try the local model pilot, choose an already installed local Ollama
+model and pass an absolute path to a disposable workspace with no sensitive
+files. Reads can send file contents to the chosen local service. The pilot
+does not load settings, gain write access, download a model, or offer live
+reply text. Ctrl+C requests cancellation. Escape exits the application; it
+does not leave an independent background task.
 
 Run `krypper-tui --version` to check the built package version without an
 interactive terminal. It uses the same Cargo package version as

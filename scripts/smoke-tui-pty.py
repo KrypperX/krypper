@@ -2172,6 +2172,66 @@ def smoke_command_palette(binary):
     print("Unix PTY: command search preserves and returns the preview draft and caret")
 
 
+def smoke_local_model_pilot(binary):
+    """Submit a literal multiline draft to the real host with a synthetic local provider."""
+    goal = "fixture alpha\nfixture beta"
+    file_name = "SYNTHETIC_ONLY-local.txt"
+    for denied in (False, True):
+        replies = (
+            [("create_file", {"path": "SYNTHETIC_ONLY-denied.txt", "contents": "no write"})]
+            if denied else [
+                ("read_file", {"path": file_name}),
+                ("complete_task", {"result": "fixture completed"}),
+            ]
+        )
+        # Bind first: do not contact an Ollama service the user already runs.
+        with OllamaFixture(replies, port=11434, literal_goal=goal) as model, tempfile.TemporaryDirectory() as directory:
+            work = Path(directory) / "workspace"
+            work.mkdir()
+            document = work / file_name
+            document.write_text("SYNTHETIC_ONLY-local-data", encoding="utf-8")
+            master, slave = pty.openpty()
+            original = termios.tcgetattr(slave)
+            process = None
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                process = subprocess.Popen(
+                    [str(binary), "--take-terminal", "--model-local-read", str(work), "fixture-model"],
+                    stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                    env={"HOME": directory, "XDG_CONFIG_HOME": directory,
+                         "PATH": os.defpath, "TERM": "xterm-256color",
+                         "KRYPPER_TUI_REDUCED_MOTION": "1"},
+                )
+                screen = StatusRow(80, rows=(21,))
+                screen.feed(wait_for(master, b"Ollama."))
+                os.write(master, b"fixture alpha\x0ffixture beta")
+                screen.feed(wait_for(master, b"lines)"))
+                if select.select([model.socket], [], [], 0)[0]:
+                    raise RuntimeError("editing a draft should not contact the provider")
+                os.write(master, b"\r")
+                screen.wait_for(master, b" running", row=21)
+                model.step(1)
+                if denied:
+                    screen.feed(wait_for(master, b"refused"))
+                else:
+                    model.step(2)
+                    screen.feed(wait_for(master, b"[File"))
+                    screen.wait_for(master, b" succeeded", row=21)
+                if list(work.iterdir()) != [document] or document.read_text(encoding="utf-8") != "SYNTHETIC_ONLY-local-data":
+                    raise RuntimeError("read-only model task changed the workspace")
+                os.write(master, b"\x1b")
+                screen.feed(wait_for(master, b"\x1b[?1049l"))
+                if process.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("local model pilot did not restore the terminal")
+            finally:
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                os.close(master)
+                os.close(slave)
+    print("Unix PTY: local model composer sends one multiline goal, completes a read and refuses a write")
+
+
 def smoke_builtin_ollama_final_usage(binary, cli):
     """Exercise the two real binaries without starting or contacting an Ollama service."""
     script = Path(__file__).with_name("follow-cli-task.py")
@@ -2241,7 +2301,14 @@ def main():
         action="store_true",
         help="only test local Ollama usage with a synthetic fixture; needs a free port 11434",
     )
+    parser.add_argument("--local-model-pilot-only", action="store_true",
+                        help="exercise the native local model composer; requires a free loopback port 11434")
     args = parser.parse_args()
+    if args.local_model_pilot_only:
+        if args.builtin_ollama_usage_only or args.measure_linux or args.cli_binary:
+            parser.error("--local-model-pilot-only runs just the local model pilot")
+        smoke_local_model_pilot(args.binary.resolve(strict=True))
+        return
     if args.builtin_ollama_usage_only:
         if not args.cli_binary or args.measure_linux:
             parser.error("--builtin-ollama-usage-only needs --cli-binary and no --measure-linux")

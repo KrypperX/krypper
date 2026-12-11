@@ -144,6 +144,61 @@ pub(super) struct ReadResult {
     pub(super) state: Option<TaskState>,
 }
 
+pub(super) enum LocalTask {
+    Read(LocalReadWorkspace),
+    Model {
+        workspace: LocalReadWorkspace,
+        model: String,
+    },
+}
+
+impl LocalTask {
+    pub(super) fn start(&self, draft: &str) -> io::Result<RunningRead> {
+        match self {
+            Self::Read(workspace) => RunningRead::start(workspace, draft),
+            Self::Model { workspace, model } => {
+                let workspace = workspace.clone();
+                let model = model.clone();
+                let goal = draft.to_owned();
+                RunningRead::spawn(move |progress, cancellation| {
+                    let mut frames = Frames::new(progress);
+                    let code = match krypper::cli::run_tui_local_model_read_only(
+                        &workspace,
+                        &model,
+                        &goal,
+                        &mut frames,
+                        cancellation,
+                    ) {
+                        Ok(code) => code,
+                        Err(error) => {
+                            // Show a fixed policy explanation, never raw provider errors
+                            // or a synthesized TaskSession terminal outcome.
+                            if matches!(
+                                error
+                                    .get_ref()
+                                    .and_then(|cause| cause
+                                        .downcast_ref::<krypper::agent_loop::GoalTurnError>()),
+                                Some(krypper::agent_loop::GoalTurnError::PermissionDenied { .. })
+                            ) {
+                                return ReadResult {
+                                    text: "Read-only pilot refused an action.".into(),
+                                    state: None,
+                                };
+                            }
+                            return unknown();
+                        }
+                    };
+                    present_with_empty_result(&frames.bytes, code, true).unwrap_or_else(unknown)
+                })
+            }
+        }
+    }
+
+    pub(super) fn is_model(&self) -> bool {
+        matches!(self, Self::Model { .. })
+    }
+}
+
 pub(super) struct RunningRead {
     result: mpsc::Receiver<ReadResult>,
     progress: mpsc::Receiver<ReadProgress>,
@@ -268,6 +323,7 @@ fn decode(frames: &[u8]) -> Option<Observed> {
                     },
                 ..
             } => observed.started = true,
+            StreamEvent::TurnStarted { .. } => observed.started = true,
             StreamEvent::TaskLifecycleChanged { .. }
             | StreamEvent::ActivityPositionUpdated { .. } => {}
             _ => return None,
@@ -278,6 +334,10 @@ fn decode(frames: &[u8]) -> Option<Observed> {
 }
 
 fn present(frames: &[u8], code: i32) -> Option<ReadResult> {
+    present_with_empty_result(frames, code, false)
+}
+
+fn present_with_empty_result(frames: &[u8], code: i32, allow_empty: bool) -> Option<ReadResult> {
     let observed = decode(frames)?;
     let state = match (observed.outcome?, code) {
         (TaskInvocationOutcome::Succeeded, 0) => TaskState::Succeeded,
@@ -288,6 +348,8 @@ fn present(frames: &[u8], code: i32) -> Option<ReadResult> {
     let text = match (observed.capture.display_text(), state) {
         (Some(text), _) => text,
         (None, TaskState::Cancelled) => "",
+        (None, TaskState::Succeeded) if allow_empty => "Local model task finished.",
+        (None, TaskState::Failed) if allow_empty => "Local model task failed.",
         (None, _) => return None,
     };
     Some(ReadResult {

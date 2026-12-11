@@ -165,6 +165,8 @@ pub(super) enum ComposerMode {
     Preview,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     LocalRead,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    LocalModel,
 }
 
 fn key_hints(mode: ComposerMode, running: bool, width: u16) -> &'static str {
@@ -190,6 +192,13 @@ fn key_hints(mode: ComposerMode, running: bool, width: u16) -> &'static str {
                 "Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
                 "Enter: read | Esc: exit | PgUp/PgDn: reply",
                 "Enter: read | Esc: exit",
+                "Enter | Esc",
+            ],
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ComposerMode::LocalModel => &[
+                "Enter: send | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply",
+                "Enter: send | Ctrl+O: newline | Esc: exit",
+                "Enter: send | Esc: exit",
                 "Enter | Esc",
             ],
         }
