@@ -2058,3 +2058,207 @@ fn task_turn_output_failure_stops_before_checkpoint_and_report() {
     assert!(!checkpoint.exists());
     assert!(!String::from_utf8_lossy(&output.0).contains("Task outcome:"));
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
+    use crate::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
+    use crate::task_lifecycle::TaskActivityKind;
+    use std::num::NonZeroUsize;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    const FILE: &str = "private-fixture-path.txt";
+    const CONTENT: &str = "private-fixture-file-data";
+    const GOAL: &str = "frontend fixture prompt\n/help is text, not a command";
+    const ABORTED_GOAL: &str = "do not dispatch this cancelled fixture";
+    const STDIN: &str = "unused-direct-turn-input";
+
+    let fixture = TempWorkspace::new();
+    let file = fixture.path().join(FILE);
+    fs::write(&file, CONTENT).unwrap();
+    let root = Arc::new(crate::tools::capture_workspace_root_at(fixture.path()).unwrap());
+    let response = |name, arguments| {
+        let mut response: Value = serde_json::from_str(&model_tool(name, arguments)).unwrap();
+        response["done"] = json!(true);
+        format!("{response}\n")
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut requests = Vec::new();
+        for body in [
+            response("read_file", json!({"path": FILE})),
+            response("complete_task", json!({"result": "fixture complete"})),
+        ] {
+            let mut stream = loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "no fixture request before deadline"
+                );
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept fixture request: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            requests.push(read_request(&mut stream));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        assert!(
+            matches!(listener.accept(), Err(ref error) if error.kind() == io::ErrorKind::WouldBlock)
+        );
+        requests
+    });
+
+    let run = |goal: &str, cancelled: bool| {
+        let binding = Cell::new(None::<Arc<AtomicBool>>);
+        let args: Vec<OsString> = [
+            "--no-config",
+            "--permission-mode",
+            "ask",
+            "--provider",
+            "ollama",
+            "--model",
+            "fixture-model",
+            "--goal",
+            goal,
+            "--max-actions",
+            "2",
+            "--json",
+            "--task-start-event",
+            "--task-history-events",
+            "--task-outcome-events",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let bind = |flag: Arc<AtomicBool>| {
+            assert!(binding.take().is_none(), "one bind per invocation");
+            flag.store(cancelled, Ordering::SeqCst);
+            binding.set(Some(flag));
+            Ok(())
+        };
+        let mut output = Vec::new();
+        let mut error = Vec::new();
+        let mut input = Cursor::new(STDIN.as_bytes());
+        let code = super::run_task_impl(
+            &args,
+            &mut input,
+            &mut output,
+            &mut error,
+            endpoint,
+            super::TaskHost {
+                use_config: false,
+                pinned_session: Some(TaskSession::with_workspace_root(Arc::clone(&root))),
+                bind_cancellation: Some(&bind),
+            },
+            |_| panic!("explicit pinned fixture must not load saved routing settings"),
+        )
+        .expect("run pinned task host");
+        assert_eq!(
+            input.position(),
+            0,
+            "model-backed work does not read composer input as CLI commands"
+        );
+        let diagnostic = std::str::from_utf8(&error).unwrap();
+        let captured = std::str::from_utf8(&output).unwrap();
+        for private in [FILE, CONTENT, "fixture prompt", ABORTED_GOAL, STDIN] {
+            assert!(
+                !captured.contains(private),
+                "{private} leaked into frontend events"
+            );
+        }
+        assert!(!diagnostic.contains(STDIN));
+        let mut reader =
+            JsonlEventReader::new(output.as_slice(), NonZeroUsize::new(65536).unwrap());
+        let mut ids = None;
+        let mut file_reads = 0;
+        let mut outcome = None;
+        while let Some(frame) = reader.next_event().unwrap() {
+            assert!(
+                outcome.is_none(),
+                "terminal outcome must be singular and last"
+            );
+            match frame.event {
+                StreamEvent::TurnStarted { task_id, turn_id } => {
+                    assert!(ids.replace((task_id, turn_id)).is_none());
+                }
+                StreamEvent::TaskActivityRecorded {
+                    task_id,
+                    turn_id,
+                    kind: TaskActivityKind::FileRead,
+                    ..
+                } => {
+                    assert_eq!(ids.as_ref(), Some(&(task_id, turn_id)));
+                    file_reads += 1;
+                }
+                StreamEvent::TaskOutcome {
+                    task_id,
+                    turn_id,
+                    outcome: value,
+                } => {
+                    assert_eq!(ids.as_ref(), Some(&(task_id, turn_id)));
+                    outcome = Some(value);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(code, if cancelled { 130 } else { 0 }, "{diagnostic}");
+        assert_eq!(file_reads, usize::from(!cancelled));
+        assert_eq!(
+            outcome,
+            Some(if cancelled {
+                TaskInvocationOutcome::Cancelled
+            } else {
+                TaskInvocationOutcome::Succeeded
+            })
+        );
+        (ids.unwrap(), binding.take().unwrap())
+    };
+
+    let (cancelled_ids, cancelled_flag) = run(ABORTED_GOAL, true);
+    let (fresh_ids, fresh_flag) = run(GOAL, false);
+    assert_ne!(cancelled_ids.0, fresh_ids.0);
+    assert_ne!(cancelled_ids.1, fresh_ids.1);
+    assert!(!Arc::ptr_eq(&cancelled_flag, &fresh_flag));
+
+    let requests = server.join().expect("finish fixture requests");
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let header_end = request
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let body: Value = serde_json::from_slice(&request[header_end + 4..]).unwrap();
+        assert_eq!(body["model"], "fixture-model");
+        assert!(
+            body["messages"].as_array().unwrap().iter().any(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains(GOAL))
+            }),
+            "the multiline frontend goal must remain model data"
+        );
+        assert!(!body.to_string().contains(ABORTED_GOAL));
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), CONTENT);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+}
