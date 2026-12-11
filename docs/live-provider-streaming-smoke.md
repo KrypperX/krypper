@@ -80,6 +80,23 @@ empty workspace and the bounded Ask permission mode:
 Do not confirm requests to run commands or expand permissions. The temporary
 workspace and captured stdout are removed when the shell exits.
 
+## NVIDIA NIM: separate non-streaming CLI check
+
+For an explicitly approved NVIDIA NIM test, use a trusted Krypper binary on the
+Linux test host, an explicit model enabled on your test account, and an
+`NVIDIA_API_KEY` supplied by the host's secret store. Do not enter the key into
+the command or run this in PR CI.
+
+```bash
+python3 scripts/smoke-nvidia-nim-usage.py /path/to/krypper "$NVIDIA_TEST_MODEL" --live
+```
+
+The script requests one decision in an empty workspace with no user config.
+It reports only confirmed outcome and final token counts; unknown counts
+remain null in the summary. It does not retry, print raw output, or test a
+streaming route or the TUI. A model that completes without reporting any counts
+does not pass this accounting check.
+
 ## Score and record narrowly
 
 - Pass the decision smoke only when the command exits successfully and the
