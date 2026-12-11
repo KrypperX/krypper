@@ -17,15 +17,24 @@ pub(super) fn help_discovery(draft: &str) -> bool {
 pub(super) enum Command {
     FirstReply,
     LatestReply,
+    PageUp,
+    PageDown,
 }
 
 impl Command {
-    const ALL: [Self; 2] = [Self::FirstReply, Self::LatestReply];
+    const ALL: [Self; 4] = [
+        Self::FirstReply,
+        Self::LatestReply,
+        Self::PageUp,
+        Self::PageDown,
+    ];
 
     fn entry(self) -> (&'static str, &'static str) {
         match self {
             Self::FirstReply => ("First reply", "Ctrl+Home"),
             Self::LatestReply => ("Latest reply", "Ctrl+End"),
+            Self::PageUp => ("Page up", "PgUp"),
+            Self::PageDown => ("Page down", "PgDn"),
         }
     }
 
@@ -33,15 +42,16 @@ impl Command {
         let (name, shortcut) = self.entry();
         let name = name.to_ascii_lowercase();
         let alias = match self {
-            Self::FirstReply => "oldest reply",
-            Self::LatestReply => "newest reply",
+            Self::FirstReply => Some("oldest reply"),
+            Self::LatestReply => Some("newest reply"),
+            Self::PageUp | Self::PageDown => None,
         };
         if name.starts_with(query) {
             Some(0)
-        } else if alias.starts_with(query) {
+        } else if alias.is_some_and(|alias| alias.starts_with(query)) {
             Some(1)
         } else if name.contains(query)
-            || alias.contains(query)
+            || alias.is_some_and(|alias| alias.contains(query))
             || shortcut.to_ascii_lowercase().contains(query)
         {
             Some(2)
@@ -267,6 +277,23 @@ mod tests {
             }
             assert_eq!(palette.matches(), vec![expected], "{query}");
             assert_eq!(palette.key(key(KeyCode::Enter)), Effect::Select(expected));
+        }
+    }
+
+    #[test]
+    fn page_commands_can_be_selected_by_name_or_actual_key_hint() {
+        for (query, command) in [
+            ("page u", Command::PageUp),
+            ("page d", Command::PageDown),
+            ("pgup", Command::PageUp),
+            ("pgdn", Command::PageDown),
+        ] {
+            let mut palette = Palette::default();
+            for ch in query.chars() {
+                palette.key(key(KeyCode::Char(ch)));
+            }
+            assert_eq!(palette.matches(), vec![command]);
+            assert_eq!(palette.key(key(KeyCode::Enter)), Effect::Select(command));
         }
     }
 

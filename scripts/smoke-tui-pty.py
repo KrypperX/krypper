@@ -227,6 +227,17 @@ def smoke_compact(binary):
         if any(b"compact cancel" in screen.rows[row] for row in range(1, 7)):
             raise RuntimeError("the previous preview exchange is still visible at the tail")
         tail_top = bytes(screen.rows[1]).rstrip()
+        # The compact palette is usable without dedicated Page Up/Down keys.
+        os.write(master, b"/help\r")
+        screen.feed(wait_for(master, b"Ctrl+End"))
+        os.write(master, b"page u\r")
+        screen.wait_for(master, b"succeeded", row=7, cursor=(8, 3))
+        if bytes(screen.rows[1]).rstrip() == tail_top:
+            raise RuntimeError("palette Page up did not leave the tail")
+        os.write(master, b"/help\r")
+        screen.feed(wait_for(master, b"Ctrl+End"))
+        os.write(master, b"page d\r")
+        screen.wait_for(master, tail_top, row=1, cursor=(8, 3))
         # Two pages reach the earlier exchange, not just the current prompt.
         os.write(master, b"\x1b[5~\x1b[5~")
         screen.wait_for(master, b"You: compact cancel", row=1, cursor=(8, 3))
