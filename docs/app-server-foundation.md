@@ -47,3 +47,10 @@ The fixture projects its real lifecycle snapshot without returning goals or
 other tasks. It rejects a supplied task identifier, unsupported version, or
 mutation request. This fixture does not enable a snapshot method on the
 production handshake probe and does not read an existing workspace or session.
+
+`cargo test --locked --no-default-features --features app-server --test app_server_history_fixture`
+reads two bounded pages through the existing history projection in another
+non-installed child. It keeps the acknowledgement cursor in that child and
+checks ordered metadata with no gaps or duplicate positions across pages. The
+fixture cannot select another task, accept a wire cursor or page size, or
+modify state. Production still handles initialization only.
