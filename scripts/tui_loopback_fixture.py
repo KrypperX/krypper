@@ -10,9 +10,10 @@ _REQUEST_SECONDS = 5
 
 
 class OllamaFixture(HTTPServer):
-    def __init__(self, replies, *, port=0, terminal_usage=None):
+    def __init__(self, replies, *, port=0, terminal_usage=None, literal_goal=None):
         super().__init__(("127.0.0.1", port), _OllamaHandler)
         self.terminal_usage = terminal_usage
+        self.literal_goal = literal_goal
         self.timeout = _REQUEST_SECONDS
         self.replies = iter(replies)
         self.request_count = 0
@@ -66,6 +67,12 @@ class _OllamaHandler(BaseHTTPRequestHandler):
                 or request["stream"] is not False
             ):
                 raise ValueError("unexpected local fixture request")
+            if self.server.literal_goal is not None and not any(
+                item.get("role") == "user"
+                and self.server.literal_goal in (item.get("content") or "")
+                for item in request.get("messages", ())
+            ):
+                raise ValueError("unexpected literal goal")
             reply = next(self.server.replies)
         except (ValueError, KeyError, TypeError, StopIteration, TimeoutError):
             self.send_error(400, "unexpected local fixture request")

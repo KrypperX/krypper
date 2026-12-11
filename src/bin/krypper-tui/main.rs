@@ -51,6 +51,75 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+fn hold_model_fixture_listener(fd: std::os::fd::RawFd) -> io::Result<std::net::TcpListener> {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    // SAFETY: fcntl validates the integer descriptor and returns a new descriptor.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fcntl just returned a new, exclusively owned descriptor.
+    let listener = TcpListener::from(unsafe { OwnedFd::from_raw_fd(copy) });
+    let mut listening: libc::c_int = 0;
+    let mut length = std::mem::size_of_val(&listening) as libc::socklen_t;
+    // SAFETY: the option output and length refer to writable local values.
+    let result = unsafe {
+        libc::getsockopt(
+            listener.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&mut listening as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    const EXPECTED: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 11434);
+    if listening != 1 || listener.local_addr()? != EXPECTED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected the inherited synthetic provider listener",
+        ));
+    }
+    Ok(listener)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn local_model_fixture_rejects_a_missing_or_unrelated_descriptor() {
+    use std::os::fd::AsRawFd;
+
+    assert!(hold_model_fixture_listener(-1).is_err());
+    let unrelated = std::fs::File::open("/dev/null").unwrap();
+    assert!(hold_model_fixture_listener(unrelated.as_raw_fd()).is_err());
+}
+
+// This entrypoint exists only in Rust's test binary. Normal TUI builds never
+// dispatch interactive drafts or workspace contents to the local HTTP host.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+#[ignore = "run through the synthetic provider PTY smoke script"]
+fn local_model_composer_fixture() {
+    let fd = std::env::var("KRYPPER_TUI_FIXTURE_LISTENER_FD")
+        .expect("the PTY smoke script must pass its bound listener")
+        .parse()
+        .expect("expected an inherited socket descriptor");
+    // Keep this listener bound even if the Python launcher exits unexpectedly.
+    // Only the harness accepts requests; this process merely retains the socket.
+    let _fixture_listener = hold_model_fixture_listener(fd).unwrap();
+    let root = std::env::var_os("KRYPPER_TUI_FIXTURE_WORKSPACE")
+        .expect("the PTY smoke script supplies a disposable fixture workspace");
+    let workspace = LocalReadWorkspace::capture(Path::new(&root)).unwrap();
+    assert_eq!(
+        run_interactive(Some(EventInput::LocalModelFixture(workspace))).unwrap(),
+        ExitCode::SUCCESS
+    );
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next(), args.next()) {
@@ -201,6 +270,8 @@ enum EventInput {
     Live(i32),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     LocalRead(LocalReadWorkspace),
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    LocalModelFixture(LocalReadWorkspace),
 }
 
 enum EventView {
@@ -311,7 +382,12 @@ fn run_interactive_with_ready(
         Some(EventInput::Live(fd)) => Some(EventView::Live(live::LiveEvents::from_fd(fd)?)),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some(EventInput::LocalRead(root)) => {
-            local = Some(root);
+            local = Some(local_read::LocalTask::Read(root));
+            None
+        }
+        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        Some(EventInput::LocalModelFixture(workspace)) => {
+            local = Some(local_read::LocalTask::ModelFixture(workspace));
             None
         }
         None => None,
@@ -639,7 +715,12 @@ fn view_events(
 fn interact(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
-    local_workspace: Option<&LocalReadWorkspace>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] local_task: Option<
+        &local_read::LocalTask,
+    >,
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))] _local_task: Option<
+        &LocalReadWorkspace,
+    >,
 ) -> io::Result<ExitCode> {
     let mut input = Editor::default();
     let mut palette = None::<palette::Palette>;
@@ -662,8 +743,6 @@ fn interact(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let reduced_motion =
         std::env::var_os("KRYPPER_TUI_REDUCED_MOTION").is_some_and(|value| value == "1");
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let _ = local_workspace;
     let mut next_step = None;
     let mut redraw = true;
 
@@ -724,13 +803,24 @@ fn interact(
             let transcript = run.as_ref().map(Run::text);
             terminal.draw(|frame| {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if local_workspace.is_some() {
+                if let Some(task) = local_task {
                     let previous = local_result.as_ref().map_or_else(
                         || local_activity.map_or("", local_read::ReadActivity::label),
                         |result| result.text.as_str(),
                     );
-                    let conversation =
-                        local_read::conversation(&history, &prompt, previous, local_warning);
+                    let conversation = if task.is_model() && prompt.is_empty() {
+                        let mut lines = vec![
+                            "Krypper local model fixture",
+                            "Read-only task using synthetic Ollama.",
+                            "Commands: Ctrl+P or /help",
+                        ];
+                        if let Some(warning) = local_warning {
+                            lines.push(warning);
+                        }
+                        Text::from(lines.join("\n"))
+                    } else {
+                        local_read::conversation(&history, &prompt, previous, local_warning)
+                    };
                     let cancelling = pending_local
                         .as_ref()
                         .is_some_and(local_read::RunningRead::cancellation_requested);
@@ -754,7 +844,7 @@ fn interact(
                                 local_result.as_ref().and_then(|result| result.state)
                             })
                         },
-                        view::ComposerMode::LocalRead,
+                        task.composer_mode(),
                         &mut reply,
                     );
                     if let Some(menu) = &palette {
@@ -886,8 +976,8 @@ fn interact(
                             && !input.text().trim().is_empty() =>
                     {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if let Some(workspace) = local_workspace {
-                            match local_read::RunningRead::start(workspace, input.text()) {
+                        if let Some(task) = local_task {
+                            match task.start(input.text()) {
                                 Ok(pending) => {
                                     if let Some(previous) = local_result.take() {
                                         if let Some(state) = previous.state {
@@ -900,7 +990,11 @@ fn interact(
                                     local_warning = None;
                                 }
                                 Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                                    local_warning = Some("Enter one relative file path.");
+                                    local_warning = Some(if task.is_model() {
+                                        "Enter a valid local model goal."
+                                    } else {
+                                        "Enter one relative file path."
+                                    });
                                 }
                                 Err(_) => local_warning = Some("Could not start local read."),
                             }
