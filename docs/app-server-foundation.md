@@ -37,3 +37,13 @@ cargo test --locked --no-default-features --features app-server --bin krypper-ap
 
 Direct CLI and TUI builds remain independently usable. No JavaScript runtime or
 GUI is needed for the probe. The feature is opt-in and adds no dependencies.
+
+## Separate read-only process fixture
+
+`cargo test --locked --no-default-features --features app-server --test app_server_snapshot_fixture`
+runs a non-installed child with its own synthetic TaskSession over the same
+bounded frame transport. The host, not the request, binds a single task.
+The fixture projects its real lifecycle snapshot without returning goals or
+other tasks. It rejects a supplied task identifier, unsupported version, or
+mutation request. This fixture does not enable a snapshot method on the
+production handshake probe and does not read an existing workspace or session.

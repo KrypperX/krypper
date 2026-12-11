@@ -1,4 +1,4 @@
-use crate::protocol::Reply;
+use serde::Serialize;
 use std::io::{self, BufRead, Write};
 
 const MAX_REQUEST_BYTES: usize = 4096;
@@ -30,7 +30,7 @@ pub(super) fn read_request(input: impl BufRead) -> io::Result<Frame> {
     })
 }
 
-pub(super) fn write_reply(mut output: impl Write, reply: &Reply) -> io::Result<()> {
+pub(super) fn write_reply(mut output: impl Write, reply: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut output, reply).map_err(io::Error::other)?;
     output.write_all(b"\n")?;
     output.flush()
