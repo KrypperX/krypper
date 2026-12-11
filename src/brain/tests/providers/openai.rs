@@ -169,3 +169,128 @@ fn openai_responses_parser_preserves_optional_validated_call_ids() {
         );
     }
 }
+
+#[test]
+fn openai_responses_usage_is_optional_exact_and_requires_an_accepted_decision() {
+    use crate::brain::parse::parse_responses_decision;
+    let verbs = crate::brain::AdvertisedToolNames::all_builtins();
+    let mut response = json!({
+        "status": "completed",
+        "output": [openai_function_call("complete_task", json!({"result":"done"}))]
+    });
+    let parse = |response: &Value| {
+        parse_responses_decision(
+            response.to_string().as_bytes(),
+            ModelProvider::OpenAi,
+            &verbs,
+        )
+    };
+    assert_eq!(parse(&response).unwrap().1, None);
+    response["usage"] = json!({
+        "input_tokens": 12,
+        "output_tokens": 0,
+        "input_tokens_details": {"cached_tokens": 2},
+        "output_tokens_details": {"reasoning_tokens": null},
+    });
+    let usage = parse(&response).unwrap().1.unwrap();
+    assert_eq!(usage.prompt_tokens, Some(12));
+    assert_eq!(usage.completion_tokens, Some(0));
+    assert_eq!(usage.total_tokens, None);
+    assert_eq!(usage.cached_prompt_tokens, Some(2));
+    assert_eq!(usage.reasoning_completion_tokens, None);
+    response["usage"]["total_tokens"] = json!(13);
+    assert_eq!(parse(&response).unwrap().1, None);
+    response["usage"]["total_tokens"] = json!(12);
+    response["usage"]["input_tokens_details"]["cached_tokens"] = json!(13);
+    assert_eq!(parse(&response).unwrap().1, None);
+    response["usage"]["input_tokens_details"]["cached_tokens"] = json!(2);
+    response["status"] = json!("incomplete");
+    assert!(parse(&response).is_err());
+    response["status"] = json!("completed");
+    response["output"][0]["name"] = json!("unknown_tool");
+    assert!(parse(&response).is_err());
+}
+
+#[test]
+fn openai_responses_rejects_contradictory_partial_totals_without_rejecting_action() {
+    use crate::brain::parse::parse_responses_decision;
+    let verbs = crate::brain::AdvertisedToolNames::all_builtins();
+    for (field, is_input) in [("input_tokens", true), ("output_tokens", false)] {
+        let mut response = json!({
+            "status": "completed",
+            "output": [openai_function_call("complete_task", json!({"result":"done"}))],
+            "usage": {"total_tokens":3}
+        });
+        let parse = |response: &Value| {
+            parse_responses_decision(
+                response.to_string().as_bytes(),
+                ModelProvider::OpenAi,
+                &verbs,
+            )
+            .expect("usage is advisory and does not reject a valid decision")
+        };
+        response["usage"][field] = json!(12);
+        assert_eq!(parse(&response).1, None, "known {field} exceeds total");
+        response["usage"][field] = json!(3);
+        let usage = parse(&response).1.expect("consistent partial report");
+        assert_eq!(usage.prompt_tokens, is_input.then_some(3));
+        assert_eq!(usage.completion_tokens, (!is_input).then_some(3));
+        assert_eq!(usage.total_tokens, Some(3));
+    }
+}
+
+#[test]
+fn openai_responses_usage_subsets_must_fit_reported_total_without_parents() {
+    use crate::brain::parse::parse_responses_decision;
+    let verbs = all_advertised_tools();
+    for invalid_usage in [
+        json!({"total_tokens":3, "input_tokens_details":{"cached_tokens":4}}),
+        json!({"total_tokens":3, "output_tokens_details":{"reasoning_tokens":4}}),
+        json!({"total_tokens":3, "input_tokens_details":{"cached_tokens":2},
+            "output_tokens_details":{"reasoning_tokens":2}}),
+        json!({"total_tokens":3, "input_tokens":2,
+            "output_tokens_details":{"reasoning_tokens":2}}),
+        json!({"total_tokens":u64::MAX, "input_tokens_details":{"cached_tokens":u64::MAX},
+            "output_tokens_details":{"reasoning_tokens":1}}),
+    ] {
+        let response = json!({
+            "status":"completed",
+            "output":[openai_function_call("complete_task", json!({"result":"done"}))],
+            "usage":invalid_usage,
+        });
+        let (_, usage) = parse_responses_decision(
+            response.to_string().as_bytes(),
+            ModelProvider::OpenAi,
+            &verbs,
+        )
+        .expect("completed decision must not be rejected");
+        assert_eq!(
+            usage, None,
+            "subset lower bound exceeds total: {invalid_usage}"
+        );
+    }
+
+    let response = json!({
+        "status":"completed",
+        "output":[openai_function_call("complete_task", json!({"result":"done"}))],
+        "usage":{"total_tokens":3, "input_tokens_details":{"cached_tokens":2},
+            "output_tokens_details":{"reasoning_tokens":1}},
+    });
+    let usage = parse_responses_decision(
+        response.to_string().as_bytes(),
+        ModelProvider::OpenAi,
+        &verbs,
+    )
+    .unwrap()
+    .1
+    .unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (None, None));
+    assert_eq!(
+        (
+            usage.cached_prompt_tokens,
+            usage.reasoning_completion_tokens,
+            usage.total_tokens
+        ),
+        (Some(2), Some(1), Some(3))
+    );
+}

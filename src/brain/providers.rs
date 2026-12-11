@@ -9,11 +9,11 @@ use super::{
     build_anthropic_request_with_extensions, build_gemini_request_with_extensions,
     build_responses_request_with_extensions, consume_decision_budget, enable_responses_streaming,
     encode_model_request, gemini_generate_content_endpoint, hosted_model_agent,
-    parse_anthropic_response_with_metadata, parse_gemini_response_with_metadata,
-    parse_responses_response_with_metadata, post_hosted, post_hosted_sse_with_headers_cancellation,
-    post_hosted_with_headers, post_profile_with_bearer, post_responses_text_stream,
-    tool_definitions, validate_endpoint, validate_model_name, validate_model_name_for_provider,
-    AdvertisedToolNames, ModelError, OllamaDecisionSource, SYSTEM_INSTRUCTIONS,
+    parse_anthropic_response_with_metadata, parse_gemini_response_with_metadata, post_hosted,
+    post_hosted_sse_with_headers_cancellation, post_hosted_with_headers, post_profile_with_bearer,
+    post_responses_text_stream, tool_definitions, validate_endpoint, validate_model_name,
+    validate_model_name_for_provider, AdvertisedToolNames, ModelError, OllamaDecisionSource,
+    SYSTEM_INSTRUCTIONS,
 };
 use crate::contracts::goal_turn::{
     task_cancellation_requested, BoundedDecisionSource, DecisionSelection, WorkspaceAction,
@@ -220,6 +220,8 @@ pub(crate) trait ProviderDecisionSource: BoundedDecisionSource {
         self.supports_token_usage()
     }
 
+    fn enable_final_token_usage(&mut self) {}
+
     fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
         None
     }
@@ -249,6 +251,18 @@ impl ProviderDecisionSource for OllamaDecisionSource {
 
 impl ProviderDecisionSource for GeminiDecisionSource {}
 impl ProviderDecisionSource for ResponsesDecisionSource {
+    fn supports_final_token_usage(&self) -> bool {
+        self.supports_builtin_final_usage()
+    }
+
+    fn enable_final_token_usage(&mut self) {
+        self.enable_reported_usage();
+    }
+
+    fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+        self.take_reported_usage()
+    }
+
     fn supports_text_deltas(&self) -> bool {
         self.supports_cli_text_deltas()
     }
@@ -796,6 +810,10 @@ impl ModelDecisionSource {
 
     pub(crate) fn supports_final_token_usage(&self) -> bool {
         self.source.supports_final_token_usage()
+    }
+
+    pub(crate) fn enable_final_token_usage(&mut self) {
+        self.source.enable_final_token_usage();
     }
 
     pub(crate) fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {

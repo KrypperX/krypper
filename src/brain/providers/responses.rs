@@ -1,4 +1,5 @@
 use super::*;
+use crate::brain::parse::{parse_responses_decision, responses_token_usage};
 
 /// Provider families that use the OpenAI Responses protocol.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,10 +30,25 @@ impl ResponsesProvider {
 pub struct ResponsesDecisionSource {
     provider: ResponsesProvider,
     text_deltas_supported: bool,
+    final_usage_enabled: bool,
+    last_token_usage: Option<ModelTokenUsage>,
     pub(super) core: HostedSourceCore,
 }
 
 impl ResponsesDecisionSource {
+    pub(super) fn supports_builtin_final_usage(&self) -> bool {
+        self.provider == ResponsesProvider::OpenAi
+            && self.core.endpoint == ResponsesProvider::OpenAi.endpoint()
+    }
+
+    pub(super) fn enable_reported_usage(&mut self) {
+        self.final_usage_enabled = true;
+    }
+
+    pub(super) fn take_reported_usage(&mut self) -> Option<ModelTokenUsage> {
+        self.last_token_usage.take()
+    }
+
     pub(super) fn supports_cli_text_deltas(&self) -> bool {
         self.text_deltas_supported
     }
@@ -84,6 +100,7 @@ impl ResponsesDecisionSource {
     where
         F: FnMut(String) -> Result<(), ModelError>,
     {
+        self.last_token_usage = None;
         if task_cancellation_requested(cancellation) {
             return Ok(DecisionSelection {
                 action: WorkspaceAction::Cancel,
@@ -112,6 +129,8 @@ impl ResponsesDecisionSource {
         let mut assembly =
             super::streaming::ResponsesFinalActions::new(1, MAX_STREAMED_TOOL_ARGUMENT_BYTES);
         let mut final_calls = None;
+        let mut final_usage = None;
+        let collect_usage = self.final_usage_enabled && provider == ModelProvider::OpenAi;
         let mut transport_done = false;
         super::post_hosted_sse_with_headers_cancellation(
             &self.core.agent,
@@ -154,6 +173,11 @@ impl ResponsesDecisionSource {
                     on_text(text)?;
                 }
                 if let Some(calls) = completed_calls {
+                    if collect_usage {
+                        final_usage = serde_json::from_str::<Value>(&frame.data)
+                            .ok()
+                            .and_then(|event| responses_token_usage(&event["response"]));
+                    }
                     final_calls = Some(calls);
                 }
                 Ok(())
@@ -183,8 +207,10 @@ impl ResponsesDecisionSource {
                     provider,
                     "missing tool call",
                 ))?;
+        let action = action_from_provider_call(provider, &name, &arguments, &advertised_tools)?;
+        self.last_token_usage = final_usage;
         Ok(DecisionSelection {
-            action: action_from_provider_call(provider, &name, &arguments, &advertised_tools)?,
+            action,
             tool_call_id,
         })
     }
@@ -266,6 +292,8 @@ impl ResponsesDecisionSource {
         Self {
             provider,
             text_deltas_supported,
+            final_usage_enabled: false,
+            last_token_usage: None,
             core: HostedSourceCore::new(
                 model,
                 api_key,
@@ -301,6 +329,7 @@ impl ResponsesDecisionSource {
         project_guidance: Option<&str>,
         streaming: bool,
     ) -> Result<DecisionSelection, ModelError> {
+        self.last_token_usage = None;
         if streaming {
             return self.stream_validated_action(
                 goal,
@@ -330,7 +359,11 @@ impl ResponsesDecisionSource {
             None,
             &request,
         )?;
-        parse_responses_response_with_metadata(&response, provider, &advertised_tools)
+        let (selection, usage) = parse_responses_decision(&response, provider, &advertised_tools)?;
+        if self.final_usage_enabled {
+            self.last_token_usage = usage;
+        }
+        Ok(selection)
     }
 
     fn choose_with_cancellation(

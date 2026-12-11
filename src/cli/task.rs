@@ -283,6 +283,9 @@ where
             "--task-model-usage-events requires a provider that reports final token usage",
         );
     }
+    if let Some(source) = model_source.as_mut().filter(|_| usage_route.is_some()) {
+        source.enable_final_token_usage();
+    }
     let ResolvedTaskOptions {
         arguments:
             TaskArguments {

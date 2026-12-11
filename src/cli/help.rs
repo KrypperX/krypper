@@ -103,7 +103,7 @@ pub(super) fn write_task_help(output: &mut dyn Write) -> io::Result<()> {
             "  --task-outcome-events  with --json, append a typed task outcome when known\n",
             "  --task-history-events  with --json, emit lifecycle and activity at turn boundaries\n",
             "  --task-history-after CURSOR  with --resume and history events, omit an acknowledged saved prefix\n  --cursor-errors json        with --task-history-after, write a typed cursor rejection to stderr\n",
-            "  --task-model-usage-events emit final provider counts to --json for an explicit built-in Ollama or OpenAI-compatible route\n  --model-usage-jsonl emit provider token counts and decision latency as prefixed JSON records to stderr\n",
+            "  --task-model-usage-events emit final provider counts to --json for an explicit built-in Ollama, OpenAI Responses or OpenAI-compatible route\n  --model-usage-jsonl emit provider token counts and decision latency as prefixed JSON records to stderr\n",
             "  --repository-context-json PATH add bounded JSON from \x60krypper context\x60 as untrusted advisory data (OpenAI-compatible providers only)\n",
             "  --observation-context-budget-bytes N cap model-facing observation JSON and report any text compaction (1..2097152; model-backed tasks only)\n",
             "  -h, --help           show this help message and exit\n\n",

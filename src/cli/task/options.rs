@@ -50,7 +50,9 @@ impl TaskArguments {
 fn final_usage_provider(provider: Option<&ProviderSelection>) -> Option<ModelProvider> {
     match provider {
         Some(ProviderSelection::BuiltIn(
-            provider @ (ModelProvider::Ollama | ModelProvider::OpenAiCompatible(_)),
+            provider @ (ModelProvider::Ollama
+            | ModelProvider::OpenAi
+            | ModelProvider::OpenAiCompatible(_)),
         )) => Some(*provider),
         _ => None,
     }
@@ -435,7 +437,7 @@ pub(super) fn parse_task_arguments(
         });
         if !has_usage_route || !bounded_model_id {
             return Err(Cow::Borrowed(
-                "--task-model-usage-events requires an explicit built-in Ollama or OpenAI-compatible --provider and model ID",
+                "--task-model-usage-events requires an explicit built-in Ollama, OpenAI Responses or OpenAI-compatible --provider and model ID",
             ));
         }
     }
@@ -519,6 +521,25 @@ mod usage_tests {
         ])
         .unwrap();
         assert_eq!(ollama.final_usage_route(), Some(("ollama", "qwen3:8b")));
+        let openai = parse(&[
+            "--json",
+            "--task-model-usage-events",
+            "--provider",
+            "openai",
+            "--model",
+            "test-model",
+        ])
+        .unwrap();
+        assert_eq!(openai.final_usage_route(), Some(("openai", "test-model")));
+        assert!(parse(&[
+            "--json",
+            "--task-model-usage-events",
+            "--provider",
+            "xai",
+            "--model",
+            "test-model",
+        ])
+        .is_err());
         for provider in ["cloudflare", "cloudflare-ai-gateway"] {
             let model = "@cf/meta/llama-3.1-8b-instruct";
             let arguments = parse(&[
