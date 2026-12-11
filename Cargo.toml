@@ -20,7 +20,18 @@ name = "krypper-tui"
 path = "src/bin/krypper-tui/main.rs"
 required-features = ["tui"]
 
+[[bin]]
+name = "krypper-app-server"
+path = "src/bin/krypper-app-server/main.rs"
+required-features = ["app-server"]
+
+[[test]]
+name = "app_server"
+path = "tests/app_server.rs"
+required-features = ["app-server"]
+
 [features]
+app-server = []
 tui = ["dep:crossterm", "dep:ratatui"]
 bounded-workspace-host-fixture = ["krypper-sandbox/bounded-workspace-host-fixture"]
 

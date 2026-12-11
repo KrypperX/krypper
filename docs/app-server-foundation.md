@@ -1,0 +1,39 @@
+# Local App Server handshake probe
+
+Krypper's App Server starts as an explicitly built Rust child process, not a
+service, a required CLI dependency, or an execution engine. This probe performs
+one initialization exchange and exits. It is not included in the CLI/TUI
+packages and has no network listener, task access, provider access, or mutation
+commands.
+
+## Contract and transport
+
+- The client writes one UTF-8 JSON object followed by LF on stdin. The payload
+  bound is 4,096 bytes before LF. The server reads at most one extra byte to
+  distinguish a valid boundary frame from overflow.
+- The required request fields are a numeric `request_id`, a protocol
+  `version`, and `method: "initialize"`. The two capability arrays are
+  optional. The server returns a response on stdout and exits; EOF before any
+  frame sends no response. Stdout is reserved for protocol data.
+- Initialization reuses the neutral in-process frontend version. It grants no
+  authority, and the result has an empty capability list because this transport
+  does not implement any task operation yet. Required capabilities are rejected;
+  optional capabilities do not enable anything.
+- Errors are fixed codes. The server correlates valid envelopes by numeric
+  request ID; malformed, oversize, and truncated frames have a null request ID.
+  It neither echoes input nor attempts to recover the stream after an error.
+- JSON lines keep the initial local exchange small and directly inspectable
+  without an HTTP stack. This is a provisional handshake format, not a
+  multi-client, stable public API. Task snapshots and metadata history are later
+  work and must reuse the existing host-authorized projections.
+
+## Run and verify
+
+```sh
+printf '%s\n' '{"request_id":1,"version":1,"method":"initialize"}' |
+  cargo run --locked --no-default-features --features app-server --bin krypper-app-server
+cargo test --locked --no-default-features --features app-server --bin krypper-app-server --test app_server
+```
+
+Direct CLI and TUI builds remain independently usable. No JavaScript runtime or
+GUI is needed for the probe. The feature is opt-in and adds no dependencies.
