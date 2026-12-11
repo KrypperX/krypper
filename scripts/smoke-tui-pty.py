@@ -731,7 +731,7 @@ def smoke_live_final_token_report(binary, *, compact=False):
     read_fd, writer = os.pipe()
     proc = None
     sequence = 0
-    width, status_row = (36, 2) if compact else (80, 3)
+    width, status_row = (32, 2) if compact else (80, 3)
     inset = b"" if compact else b" "
 
     def expect(screen, status, full=b"", short=b""):
@@ -762,7 +762,7 @@ def smoke_live_final_token_report(binary, *, compact=False):
         send("turn_started", first)
         expect(screen, b"Task running")
         usage(first, 1, prompt_tokens=18, completion_tokens=4, total_tokens=22)
-        expect(screen, b"Task running", b" | Last token report: in 18 out 4 total 22", b" | Last I:18 O:4 T:22")
+        expect(screen, b"Running" if compact else b"Task running", b" | Last token report: in 18 out 4 total 22", b" | Last I:18 O:4 T:22")
         usage(first, 2, completion_tokens=0)
         expect(screen, b"Task running", b" | Last token report: out 0", b" | Last O:0")
         # Model a wholly unsent start for the second turn. Activity is
@@ -786,7 +786,7 @@ def smoke_live_final_token_report(binary, *, compact=False):
         for fd in (master, slave, read_fd, writer):
             os.close(fd)
     if compact:
-        print("Unix PTY 36 columns: compact live token reports keep exact counts and status")
+        print("Unix PTY 32 columns: exact live token reports fit beside the shorter task status")
         return
     print("Unix PTY: live final token reports follow the observed turn and preserve separate outcome")
     print("Unix PTY: new activity without a start clears the prior live token report")

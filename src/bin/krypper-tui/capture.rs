@@ -27,6 +27,7 @@ pub(super) struct EventStatus {
     compact: &'static str,
     narrow_marker: &'static str,
     token_report: Option<TokenReport>,
+    compact_usage_label: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,7 @@ impl EventStatus {
             compact,
             narrow_marker: "",
             token_report: None,
+            compact_usage_label: false,
         }
     }
 
@@ -66,10 +68,27 @@ impl EventStatus {
         }
     }
 
-    pub(super) fn usage_suffix(self, width: u16) -> Option<String> {
+    pub(super) fn label_and_usage(self, width: u16) -> (&'static str, Option<String>) {
+        let label = self.label(width);
+        let preferred = (label == self.full || (self.compact_usage_label && label == self.compact))
+            .then(|| self.usage_suffix(label, width))
+            .flatten()
+            .map(|suffix| (label, Some(suffix)));
+        // Keep the status meaningful even when a shorter label makes room
+        // for counts; do not replace the outcome or the narrow marker.
+        preferred
+            .or_else(|| {
+                (self.compact_usage_label && label == self.full && self.compact != label)
+                    .then(|| self.usage_suffix(self.compact, width))
+                    .flatten()
+                    .map(|suffix| (self.compact, Some(suffix)))
+            })
+            .unwrap_or((label, None))
+    }
+
+    fn usage_suffix(self, label: &str, width: u16) -> Option<String> {
         let usage = self.token_report?;
-        // Do not replace an outcome with counts or leave a partial label.
-        if self.full.len() > usize::from(width) {
+        if label.is_empty() || label.len() > usize::from(width) {
             return None;
         }
         for (prefix, labels) in [
@@ -86,7 +105,7 @@ impl EventStatus {
                     let _ = write!(suffix, "{label}{value}");
                 }
             }
-            if self.full.len() + suffix.len() <= usize::from(width) {
+            if label.len() + suffix.len() <= usize::from(width) {
                 return Some(suffix);
             }
         }
@@ -472,6 +491,7 @@ impl EventCapture {
         };
         if !ended || self.outcome.is_some() {
             status.token_report = self.token_report;
+            status.compact_usage_label = true;
         }
         status
     }
@@ -626,12 +646,18 @@ mod tests {
         let view = EventCapture::decode(&encode([usage.clone()])).unwrap();
         let status = view.recorded_status();
         assert_eq!(
-            status.usage_suffix(46),
+            status.label_and_usage(46).1,
             Some(" | Last token report: in 42".into())
         );
-        assert_eq!(status.usage_suffix(45).as_deref(), Some(" | Last I:42"));
-        assert_eq!(status.usage_suffix(31).as_deref(), Some(" | Last I:42"));
-        assert_eq!(status.usage_suffix(30), None);
+        assert_eq!(
+            status.label_and_usage(45).1.as_deref(),
+            Some(" | Last I:42")
+        );
+        assert_eq!(
+            status.label_and_usage(31).1.as_deref(),
+            Some(" | Last I:42")
+        );
+        assert_eq!(status.label_and_usage(30).1, None);
         let mut later = usage.clone();
         if let StreamEvent::TaskModelUsageFinal {
             turn_id,
@@ -651,14 +677,14 @@ mod tests {
         let valid = encode([usage.clone(), later.clone()]);
         let newest = EventCapture::decode(&valid).unwrap();
         assert_eq!(
-            newest.recorded_status().usage_suffix(80),
+            newest.recorded_status().label_and_usage(80).1,
             Some(" | Last token report: out 0".into())
         );
         let mut damaged = valid;
         damaged.extend_from_slice(b"{");
         let recovered = EventCapture::decode_recovering_tail(&damaged).unwrap();
         assert_eq!(recovered.recorded_status().label(9), "!");
-        assert_eq!(recovered.recorded_status().usage_suffix(80), None);
+        assert_eq!(recovered.recorded_status().label_and_usage(80).1, None);
         if let StreamEvent::TaskModelUsageFinal {
             completion_tokens, ..
         } = &mut later
@@ -669,7 +695,8 @@ mod tests {
             EventCapture::decode(&encode([usage.clone(), later]))
                 .unwrap()
                 .recorded_status()
-                .usage_suffix(80),
+                .label_and_usage(80)
+                .1,
             None
         );
         let mut live = EventCapture::live();
@@ -679,7 +706,7 @@ mod tests {
             event: usage.clone(),
         })
         .unwrap();
-        assert_eq!(live.live_status(false).usage_suffix(80), None);
+        assert_eq!(live.live_status(false).label_and_usage(80).1, None);
         assert!(view.display_text().is_none());
         assert_eq!(view.recorded_status().label(32), "No outcome recorded");
         assert!(EventCapture::decode(&encode([usage, outcome(Uuid::new_v4())])).is_err());
@@ -694,23 +721,32 @@ mod tests {
             total: Some(18),
         });
         assert_eq!(
-            status.usage_suffix(33).as_deref(),
+            status.label_and_usage(33).1.as_deref(),
             Some(" | Last I:18 O:0 T:18")
         );
-        assert_eq!(status.usage_suffix(32), None);
-        assert_eq!(status.label(32), "Task running");
+        assert_eq!(status.label_and_usage(32), ("Task running", None));
+        status.compact_usage_label = true;
+        assert_eq!(
+            status.label_and_usage(32),
+            ("Running", Some(" | Last I:18 O:0 T:18".into()))
+        );
+        assert_eq!(status.label_and_usage(16), ("Task running", None));
         assert_eq!(status.label(9), "Running");
-        assert_eq!(status.usage_suffix(9), None);
+        assert_eq!(status.label_and_usage(9).1, None);
         status.token_report = Some(TokenReport {
             input: None,
             output: Some(0),
             total: Some(u64::MAX),
         });
         assert_eq!(
-            status.usage_suffix(47).as_deref(),
+            status.label_and_usage(47).1.as_deref(),
             Some(" | Last O:0 T:18446744073709551615")
         );
-        assert_eq!(status.usage_suffix(45), None);
+        assert_eq!(
+            status.label_and_usage(45),
+            ("Running", Some(" | Last O:0 T:18446744073709551615".into()))
+        );
+        assert_eq!(status.label_and_usage(30), ("Task running", None));
     }
 
     #[test]
@@ -791,11 +827,11 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(
-                capture.live_status(false).usage_suffix(80).as_deref(),
+                capture.live_status(false).label_and_usage(80).1.as_deref(),
                 expected
             );
-            assert_eq!(capture.live_status(false).usage_suffix(16), None);
-            assert_eq!(capture.live_status(true).usage_suffix(80), None);
+            assert_eq!(capture.live_status(false).label_and_usage(16).1, None);
+            assert_eq!(capture.live_status(true).label_and_usage(80).1, None);
         }
         assert_eq!(capture.live_status(false).label(80), "Outcome: failed");
     }
