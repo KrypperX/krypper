@@ -902,6 +902,12 @@ fn interact(
                                 palette::Command::LatestReply => {
                                     reply.follow_tail();
                                 }
+                                palette::Command::PageUp => {
+                                    reply.page_up();
+                                }
+                                palette::Command::PageDown => {
+                                    reply.page_down();
+                                }
                             }
                             palette = None;
                         }
