@@ -281,8 +281,14 @@ pub(in crate::brain) fn responses_token_usage(response: &Value) -> Option<ModelT
     if let Some(total) = usage.total_tokens {
         let consistent = match (usage.prompt_tokens, usage.completion_tokens) {
             (Some(input), Some(output)) => input.checked_add(output) == Some(total),
-            (Some(known), None) | (None, Some(known)) => known <= total,
-            (None, None) => true,
+            (input, output) => {
+                // A subset bounds its missing parent but is never added twice.
+                let min_input = input.or(usage.cached_prompt_tokens).unwrap_or(0);
+                let min_output = output.or(usage.reasoning_completion_tokens).unwrap_or(0);
+                min_input
+                    .checked_add(min_output)
+                    .is_some_and(|min| min <= total)
+            }
         };
         if !consistent {
             return None;

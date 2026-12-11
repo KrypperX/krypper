@@ -238,3 +238,59 @@ fn openai_responses_rejects_contradictory_partial_totals_without_rejecting_actio
         assert_eq!(usage.total_tokens, Some(3));
     }
 }
+
+#[test]
+fn openai_responses_usage_subsets_must_fit_reported_total_without_parents() {
+    use crate::brain::parse::parse_responses_decision;
+    let verbs = all_advertised_tools();
+    for invalid_usage in [
+        json!({"total_tokens":3, "input_tokens_details":{"cached_tokens":4}}),
+        json!({"total_tokens":3, "output_tokens_details":{"reasoning_tokens":4}}),
+        json!({"total_tokens":3, "input_tokens_details":{"cached_tokens":2},
+            "output_tokens_details":{"reasoning_tokens":2}}),
+        json!({"total_tokens":3, "input_tokens":2,
+            "output_tokens_details":{"reasoning_tokens":2}}),
+        json!({"total_tokens":u64::MAX, "input_tokens_details":{"cached_tokens":u64::MAX},
+            "output_tokens_details":{"reasoning_tokens":1}}),
+    ] {
+        let response = json!({
+            "status":"completed",
+            "output":[openai_function_call("complete_task", json!({"result":"done"}))],
+            "usage":invalid_usage,
+        });
+        let (_, usage) = parse_responses_decision(
+            response.to_string().as_bytes(),
+            ModelProvider::OpenAi,
+            &verbs,
+        )
+        .expect("completed decision must not be rejected");
+        assert_eq!(
+            usage, None,
+            "subset lower bound exceeds total: {invalid_usage}"
+        );
+    }
+
+    let response = json!({
+        "status":"completed",
+        "output":[openai_function_call("complete_task", json!({"result":"done"}))],
+        "usage":{"total_tokens":3, "input_tokens_details":{"cached_tokens":2},
+            "output_tokens_details":{"reasoning_tokens":1}},
+    });
+    let usage = parse_responses_decision(
+        response.to_string().as_bytes(),
+        ModelProvider::OpenAi,
+        &verbs,
+    )
+    .unwrap()
+    .1
+    .unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (None, None));
+    assert_eq!(
+        (
+            usage.cached_prompt_tokens,
+            usage.reasoning_completion_tokens,
+            usage.total_tokens
+        ),
+        (Some(2), Some(1), Some(3))
+    );
+}
