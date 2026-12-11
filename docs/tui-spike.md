@@ -218,7 +218,9 @@ With the CLI's opt-in `--json --task-start-event`, the viewer can show
 `Task running` before the first provider decision or action returns.
 On an eligible producer route, adding `--task-model-usage-events` lets a wide
 live viewer display the latest final token report for the observed turn as
-it arrives. The row keeps the task status first, shows only provider-reported
+it arrives. With both flags, the CLI announces the start of each continued
+turn in the same invocation before sending that turn's report. The row keeps
+the task status first, shows only provider-reported
 counts, and clears the report at a new turn or a disconnected stream without
 a recorded outcome. It does not count tokens while the provider generates a
 reply, accumulate a session total, or change the launcher defaults.
