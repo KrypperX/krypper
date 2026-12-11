@@ -1810,7 +1810,7 @@ def smoke_local_read(binary, measure=False):
                 env={**os.environ, "TERM": "xterm-256color"},
             )
             screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 20, 21, 22, 23), track_prompt_marker=True)
-            hints = b" Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End"
+            hints = b" Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply | Ctrl+Home/End"
             screen.wait_for(master, b" Krypper local read", row=2)
             if start is None:
                 screen.wait_for(master, hints, row=23)
@@ -2136,6 +2136,8 @@ def smoke_command_palette(binary):
         process = launch(binary, slave)
         screen = StatusRow(80, rows=(4, 22, 23), track_prompt_marker=True)
         screen.wait_for(master, b" Commands: Ctrl+P or /help", row=4)
+        hints = b" Enter: run | Esc: exit | /help: menu | Ctrl+O: newline | PgUp/PgDn: reply"
+        screen.wait_for(master, hints, row=23)
         # Move the caret into the draft, then type a query entirely in the menu.
         os.write(master, b"draft\x1b[D\x1b[D")
         screen.wait_for(master, b" > draft", row=22, cursor=(22, 7))
@@ -2149,6 +2151,7 @@ def smoke_command_palette(binary):
         screen.wait_for(master, b" > draft", row=22, cursor=(22, 7))
         os.write(master, b"X")
         screen.wait_for(master, b" > draXft", row=22, cursor=(22, 8))
+        screen.wait_for(master, hints, row=23)
         os.write(master, b"\x1b[H" + b"\x1b[3~" * 6 + b"/h")
         screen.wait_for(master, b" /help | Tab: complete | Esc: exit", row=23)
         os.write(master, b"\t")
