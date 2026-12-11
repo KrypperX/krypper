@@ -1,17 +1,5 @@
-use krypper::frontend::FrontendProtocol;
-use serde::{Deserialize, Serialize};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    request_id: u32,
-    version: u16,
-    method: String,
-    #[serde(default)]
-    required_capabilities: Vec<String>,
-    #[serde(default)]
-    optional_capabilities: Vec<String>,
-}
+use super::initialization::{InitializeRequest, Rejection};
+use serde::Serialize;
 
 #[derive(Serialize)]
 pub(super) struct Reply {
@@ -53,22 +41,25 @@ impl Reply {
 }
 
 pub(super) fn initialize(bytes: &[u8]) -> Reply {
-    let Ok(request) = serde_json::from_slice::<Request>(bytes) else {
+    let Ok(request) = serde_json::from_slice::<InitializeRequest>(bytes) else {
         return Reply::error(None, ErrorCode::InvalidRequest);
     };
     let id = Some(request.request_id);
     if request.method != "initialize" {
         return Reply::error(id, ErrorCode::MethodNotSupported);
     }
-    let Ok(negotiated) = FrontendProtocol::negotiate(request.version, &[], &[]) else {
-        return Reply::error(id, ErrorCode::UnsupportedVersion);
+    // Preserve the one-shot probe's version-first error order. Its fixed
+    // wire allowlist stays empty even when in-process projections exist.
+    const VERSION_FIRST: bool = true;
+    let negotiated = match request.select::<VERSION_FIRST>(&[]) {
+        Ok(negotiated) => negotiated,
+        Err(Rejection::UnsupportedVersion) => {
+            return Reply::error(id, ErrorCode::UnsupportedVersion);
+        }
+        Err(Rejection::UnsupportedRequiredCapability) => {
+            return Reply::error(id, ErrorCode::UnsupportedRequiredCapability);
+        }
     };
-    // In-process support is not a wire capability. This probe has no task-
-    // access channel, so it cannot truthfully negotiate any of these names.
-    if !request.required_capabilities.is_empty() {
-        return Reply::error(id, ErrorCode::UnsupportedRequiredCapability);
-    }
-    let _ignored_optional_capabilities = request.optional_capabilities;
     Reply {
         request_id: id,
         body: ReplyBody::Ok {
