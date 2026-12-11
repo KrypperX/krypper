@@ -2176,10 +2176,10 @@ def smoke_local_model_pilot(binary):
     """Submit a literal multiline draft to the real host with a synthetic local provider."""
     goal = "fixture alpha\nfixture beta"
     file_name = "SYNTHETIC_ONLY-local.txt"
-    for denied in (False, True):
+    for case in ("read", "denied", "cancelled"):
         replies = (
             [("create_file", {"path": "SYNTHETIC_ONLY-denied.txt", "contents": "no write"})]
-            if denied else [
+            if case == "denied" else [
                 ("read_file", {"path": file_name}),
                 ("complete_task", {"result": "fixture completed"}),
             ]
@@ -2205,7 +2205,7 @@ def smoke_local_model_pilot(binary):
                          "KRYPPER_TUI_FIXTURE_WORKSPACE": str(work),
                          "KRYPPER_TUI_FIXTURE_LISTENER_FD": str(model.fileno())},
                 )
-                screen = StatusRow(80, rows=(21,))
+                screen = StatusRow(80, rows=range(2, 22))
                 screen.feed(wait_for(master, b"Ollama."))
                 os.write(master, b"fixture alpha\x0ffixture beta")
                 screen.feed(wait_for(master, b"lines)"))
@@ -2213,13 +2213,25 @@ def smoke_local_model_pilot(binary):
                     raise RuntimeError("editing a draft should not contact the provider")
                 os.write(master, b"\r")
                 screen.wait_for(master, b" running", row=21)
-                model.step(1)
-                if denied:
-                    screen.feed(wait_for(master, b"refused"))
+                if case == "cancelled":
+                    if not select.select([model.socket], [], [], 4)[0]:
+                        raise RuntimeError("provider request was not in flight before cancellation")
+                    os.write(master, b"\x03")
+                    screen.wait_for(master, b" cancelling", row=21)
+                    model.step(1)
+                    screen.wait_for(master, b" cancelled", row=21)
+                    if select.select([model.socket], [], [], 0)[0]:
+                        raise RuntimeError("a cancelled turn sent a follow-up provider request")
+                    if any(b"[File read]" in row for row in screen.rows.values()):
+                        raise RuntimeError("a cancelled turn reported that it read the file")
                 else:
-                    model.step(2)
-                    screen.feed(wait_for(master, b"[File"))
-                    screen.wait_for(master, b" succeeded", row=21)
+                    model.step(1)
+                    if case == "denied":
+                        screen.feed(wait_for(master, b"refused"))
+                    else:
+                        model.step(2)
+                        screen.feed(wait_for(master, b"[File"))
+                        screen.wait_for(master, b" succeeded", row=21)
                 if list(work.iterdir()) != [document] or document.read_text(encoding="utf-8") != "SYNTHETIC_ONLY-local-data":
                     raise RuntimeError("read-only model task changed the workspace")
                 os.write(master, b"\x1b")
@@ -2232,7 +2244,7 @@ def smoke_local_model_pilot(binary):
                     process.wait(timeout=5)
                 os.close(master)
                 os.close(slave)
-    print("Unix PTY: local model composer sends one multiline goal, completes a read and refuses a write")
+    print("Unix PTY: local model composer completes a read, refuses a write and cancels a delayed turn")
 
 
 def smoke_builtin_ollama_final_usage(binary, cli):
