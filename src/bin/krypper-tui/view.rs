@@ -182,15 +182,18 @@ fn key_hints(mode: ComposerMode, running: bool, width: u16) -> &'static str {
     } else {
         match mode {
             ComposerMode::Preview => &[
-                "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
-                "Enter: run | Ctrl+O: newline | Esc: exit | PgUp/PgDn: reply",
+                "Enter: run | Esc: exit | /help: menu | Ctrl+O: newline | PgUp/PgDn: reply | Ctrl+Home/End",
+                "Enter: run | Esc: exit | /help: menu | Ctrl+O: newline | PgUp/PgDn: reply",
+                "Enter: run | Esc: exit | /help: menu | Ctrl+O: newline",
+                "Enter: run | Esc: exit | /help: menu",
                 "Enter: run | Esc: exit",
                 "Enter | Esc",
             ],
             #[cfg(any(test, target_os = "linux", target_os = "macos"))]
             ComposerMode::LocalRead => &[
-                "Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
-                "Enter: read | Esc: exit | PgUp/PgDn: reply",
+                "Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply | Ctrl+Home/End",
+                "Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply",
+                "Enter: read | Esc: exit | /help: menu",
                 "Enter: read | Esc: exit",
                 "Enter | Esc",
             ],
@@ -1228,7 +1231,7 @@ mod tests {
                 80,
                 24,
                 22,
-                "Enter: read | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
+                "Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply | Ctrl+Home/End",
                 "Ctrl+C: cancel | Esc: exit | PgUp/PgDn: reply | Ctrl+Home/End",
             ),
             (
@@ -1534,9 +1537,12 @@ mod tests {
         assert_eq!(row(32, Some(cancelled)), "Enter: run | Esc: exit");
         assert_eq!(row(8, Some(running)), "^C | Esc");
         assert_eq!(row(8, None), "Esc");
-        assert!(row(78, None).contains("Ctrl+Home/End"));
+        assert_eq!(row(40, None), "Enter: run | Esc: exit | /help: menu");
+        assert_eq!(row(40, Some(running)), "Ctrl+C: cancel | Esc: exit");
+        assert!(row(78, None).contains("/help: menu"));
         let idle = row(100, None);
         assert!(idle.contains("Ctrl+O: newline") && idle.contains("PgUp/PgDn: reply"));
+        assert!(idle.contains("/help: menu") && idle.contains("Ctrl+Home/End"));
         let active = row(100, Some(running));
         assert!(active.contains("PgUp/PgDn: reply") && !active.contains("Enter: run"));
     }
