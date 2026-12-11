@@ -509,7 +509,28 @@ pub(super) fn render_state(
     }
     // A visible caret also avoids Ratatui's hidden-cursor Drop path on output errors.
     frame.set_cursor_position(caret);
-    frame.render_widget(Line::from(key_hints(mode, cancellable, keys.width)), keys);
+    let hints = if !cancellable && crate::palette::help_discovery(input) {
+        let choices = if input == crate::palette::HELP_COMMAND {
+            [
+                "/help | Enter: menu | Esc: exit",
+                "/help | Enter: menu",
+                "/help",
+            ]
+        } else {
+            [
+                "/help | Tab: complete | Esc: exit",
+                "/help | Tab: complete",
+                "/help",
+            ]
+        };
+        choices
+            .into_iter()
+            .find(|label| label.len() <= usize::from(keys.width))
+            .unwrap_or_else(|| key_hints(mode, cancellable, keys.width))
+    } else {
+        key_hints(mode, cancellable, keys.width)
+    };
+    frame.render_widget(Line::from(hints), keys);
 }
 
 #[cfg(test)]
