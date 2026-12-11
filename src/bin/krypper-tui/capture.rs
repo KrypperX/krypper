@@ -26,6 +26,14 @@ pub(super) struct EventStatus {
     full: &'static str,
     compact: &'static str,
     narrow_marker: &'static str,
+    recorded_usage: Option<RecordedUsage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecordedUsage {
+    input: Option<u64>,
+    output: Option<u64>,
+    total: Option<u64>,
 }
 
 impl EventStatus {
@@ -34,6 +42,7 @@ impl EventStatus {
             full,
             compact,
             narrow_marker: "",
+            recorded_usage: None,
         }
     }
 
@@ -56,6 +65,26 @@ impl EventStatus {
             ""
         }
     }
+
+    pub(super) fn usage_suffix(self, width: u16) -> Option<String> {
+        let usage = self.recorded_usage?;
+        // Do not replace an outcome with counts or leave a partial label.
+        if self.full.len() > usize::from(width) {
+            return None;
+        }
+        let mut suffix = String::from(" | Last token report:");
+        for (label, value) in [
+            ("in", usage.input),
+            ("out", usage.output),
+            ("total", usage.total),
+        ] {
+            if let Some(value) = value {
+                use std::fmt::Write as _;
+                let _ = write!(suffix, " {label} {value}");
+            }
+        }
+        (self.full.len() + suffix.len() <= usize::from(width)).then_some(suffix)
+    }
 }
 
 #[derive(Default)]
@@ -64,6 +93,7 @@ pub(super) struct EventCapture {
     normalized_tab_offsets: Vec<usize>,
     outcome: Option<TaskInvocationOutcome>,
     recovered_incomplete_tail: bool,
+    recorded_usage: Option<RecordedUsage>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     task: Option<Uuid>,
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -323,8 +353,28 @@ impl EventCapture {
                     self.reported_task_state.get_or_insert(TaskState::Running);
                 }
             }
-            StreamEvent::TaskModelUsageFinal { task_id, .. }
-            | StreamEvent::TurnCompleted { task_id, .. }
+            StreamEvent::TaskModelUsageFinal {
+                task_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                ..
+            } => {
+                bind_task(&mut self.task, &task_id)?;
+                if !self.is_live {
+                    // Replace the entire report. Never fill missing counts from
+                    // an earlier turn, infer a total or add cached subsets.
+                    self.recorded_usage = [prompt_tokens, completion_tokens, total_tokens]
+                        .iter()
+                        .any(Option::is_some)
+                        .then_some(RecordedUsage {
+                            input: prompt_tokens,
+                            output: completion_tokens,
+                            total: total_tokens,
+                        });
+                }
+            }
+            StreamEvent::TurnCompleted { task_id, .. }
             | StreamEvent::ProcessOutputDelta { task_id, .. }
             | StreamEvent::ActivityPositionUpdated { task_id, .. } => {
                 bind_task(&mut self.task, &task_id)?;
@@ -397,7 +447,7 @@ impl EventCapture {
         if self.recovered_incomplete_tail {
             return EventStatus::incomplete_capture();
         }
-        match self.outcome {
+        let mut status = match self.outcome {
             Some(TaskInvocationOutcome::Paused) => {
                 EventStatus::new("Recorded outcome: paused", "Paused")
             }
@@ -411,7 +461,9 @@ impl EventCapture {
                 EventStatus::new("Recorded outcome: cancelled", "Cancelled")
             }
             None => EventStatus::new("No outcome recorded", "Unknown"),
-        }
+        };
+        status.recorded_usage = self.recorded_usage;
+        status
     }
 }
 
@@ -501,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_metadata_binds_the_task_without_rendering_counts_or_an_outcome() {
+    fn recorded_usage_keeps_only_the_last_report_and_never_implies_an_outcome() {
         let id = Uuid::new_v4();
         let usage = StreamEvent::TaskModelUsageFinal {
             task_id: id.to_string(),
@@ -517,6 +569,60 @@ mod tests {
             reasoning_completion_tokens: None,
         };
         let view = EventCapture::decode(&encode([usage.clone()])).unwrap();
+        let status = view.recorded_status();
+        assert_eq!(
+            status.usage_suffix(46),
+            Some(" | Last token report: in 42".into())
+        );
+        assert_eq!(status.usage_suffix(45), None);
+        let mut later = usage.clone();
+        if let StreamEvent::TaskModelUsageFinal {
+            turn_id,
+            decision,
+            prompt_tokens,
+            completion_tokens,
+            cached_prompt_tokens,
+            ..
+        } = &mut later
+        {
+            *turn_id = Uuid::new_v4().to_string();
+            *decision = 2;
+            *prompt_tokens = None;
+            *completion_tokens = Some(0);
+            *cached_prompt_tokens = Some(99);
+        }
+        let valid = encode([usage.clone(), later.clone()]);
+        let newest = EventCapture::decode(&valid).unwrap();
+        assert_eq!(
+            newest.recorded_status().usage_suffix(80),
+            Some(" | Last token report: out 0".into())
+        );
+        let mut damaged = valid;
+        damaged.extend_from_slice(b"{");
+        let recovered = EventCapture::decode_recovering_tail(&damaged).unwrap();
+        assert_eq!(recovered.recorded_status().label(9), "!");
+        assert_eq!(recovered.recorded_status().usage_suffix(80), None);
+        if let StreamEvent::TaskModelUsageFinal {
+            completion_tokens, ..
+        } = &mut later
+        {
+            *completion_tokens = None;
+        }
+        assert_eq!(
+            EventCapture::decode(&encode([usage.clone(), later]))
+                .unwrap()
+                .recorded_status()
+                .usage_suffix(80),
+            None
+        );
+        let mut live = EventCapture::live();
+        live.apply(StreamEnvelope {
+            version: 1,
+            sequence: 1,
+            event: usage.clone(),
+        })
+        .unwrap();
+        assert_eq!(live.live_status(false).usage_suffix(80), None);
         assert!(view.display_text().is_none());
         assert_eq!(view.recorded_status().label(32), "No outcome recorded");
         assert!(EventCapture::decode(&encode([usage, outcome(Uuid::new_v4())])).is_err());
