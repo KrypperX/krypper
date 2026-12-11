@@ -2127,12 +2127,83 @@ def smoke_follow_launcher(binary, cli, *, hangup=False, provider_error=False):
         print("Unix PTY: task launcher restores the terminal and drains the CLI after viewer exit")
 
 
+def smoke_builtin_ollama_final_usage(binary, cli):
+    """Exercise the two real binaries without starting or contacting an Ollama service."""
+    script = Path(__file__).with_name("follow-cli-task.py")
+    # Acquire the real built-in local port before starting the launcher.
+    # If it is occupied, fail without ever contacting the existing listener.
+    with OllamaFixture(
+        [("complete_task", {"result": "fixture completed"})],
+        port=11434,
+        terminal_usage=(7, 0),
+    ) as provider, tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        work = root / "workspace"
+        work.mkdir()
+        master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)
+        process = None
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            process = subprocess.Popen(
+                [
+                    sys.executable, "-B", str(script), "--cli", str(cli), "--tui", str(binary),
+                    "--provider", "ollama", "--model", "fixture-model", "--workspace", str(work),
+                    "--goal", "Complete the fixture", "--max-actions", "1",
+                    "--task-model-usage-events",
+                ],
+                stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                env={"HOME": directory, "XDG_CONFIG_HOME": directory,
+                     "PATH": os.defpath, "TERM": "xterm-256color"},
+            )
+            screen = StatusRow(80, rows=(3,))
+            screen.wait_for(master, b" Task running", row=3)
+            if screen.rows[3].rstrip() != b" Task running":
+                raise RuntimeError("the viewer showed a report before the provider replied")
+            provider.step(1)
+            expected = b" Outcome: succeeded | Last token report: in 7 out 0"
+            screen.wait_for(master, expected, row=3)
+            if screen.rows[3].rstrip() != expected:
+                raise RuntimeError("Ollama status showed an unreported field")
+            os.write(master, b"\x1b")
+            wait_for(master, b"\x1b[?1049l")
+            if (
+                process.wait(timeout=5) != 0
+                or termios.tcgetattr(slave) != original
+                or any(work.iterdir())
+            ):
+                raise RuntimeError("usage smoke did not preserve exit, terminal and workspace")
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            os.close(master)
+            os.close(slave)
+    print("Unix PTY: real CLI and viewer show Ollama input/output, no unreported total")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--measure-linux", action="store_true", help="read local Linux /proc metrics")
     parser.add_argument("--cli-binary", type=Path, help="exercise real CLI live event delivery")
+    parser.add_argument(
+        "--builtin-ollama-usage-only",
+        action="store_true",
+        help="only test local Ollama usage with a synthetic fixture; needs a free port 11434",
+    )
     args = parser.parse_args()
+    if args.builtin_ollama_usage_only:
+        if not args.cli_binary or args.measure_linux:
+            parser.error("--builtin-ollama-usage-only needs --cli-binary and no --measure-linux")
+        smoke_builtin_ollama_final_usage(
+            args.binary.resolve(strict=True), args.cli_binary.resolve(strict=True),
+        )
+        return
     if args.measure_linux and sys.platform != "linux":
         parser.error("--measure-linux requires Linux /proc")
     binary = args.binary.resolve(strict=True)
