@@ -721,6 +721,64 @@ def smoke_diff_reply_styles(binary):
     print("Unix PTY: recorded and settled live diff lines retain markers and distinct foreground")
 
 
+def smoke_live_final_token_report(binary):
+    """Drive the existing nonblocking-viewer pipe without a provider connection."""
+    task, first, second = [
+        f"00000000-0000-4000-8000-{index:012d}" for index in (1, 2, 3)
+    ]
+    master, slave = pty.openpty()
+    read_fd, writer = os.pipe()
+    proc = None
+    sequence = 0
+
+    def send(kind, turn, **fields):
+        nonlocal sequence
+        sequence += 1
+        event = dict(version=1, sequence=sequence, type=kind, task_id=task,
+                     turn_id=turn, **fields)
+        os.write(writer, (json.dumps(event) + "\n").encode())
+
+    def usage(turn, decision, **counts):
+        send("task_model_usage_final", turn, decision=decision, attempt=1,
+             provider="groq", model="SYNTHETIC_ONLY", **counts)
+
+    try:
+        original = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        os.set_blocking(read_fd, False)
+        proc = subprocess.Popen(
+            [str(binary), "--take-terminal", "--follow-events-fd", str(read_fd)],
+            stdin=slave, stdout=slave, stderr=slave, pass_fds=(read_fd,),
+            start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+        )
+        screen = StatusRow(80, rows=(3,))
+        screen.wait_for(master, b" Waiting for task activity", row=3)
+        send("turn_started", first)
+        screen.wait_for(master, b" Task running", row=3)
+        usage(first, 1, prompt_tokens=18, completion_tokens=4, total_tokens=22)
+        screen.wait_for(master, b" Task running | Last token report: in 18 out 4 total 22", row=3)
+        usage(first, 2, completion_tokens=0)
+        screen.wait_for(master, b" Task running | Last token report: out 0", row=3)
+        send("turn_started", second)
+        screen.wait_for(master, b" Task running", row=3)
+        usage(first, 3, completion_tokens=99)
+        usage(second, 1, total_tokens=14)
+        screen.wait_for(master, b" Task running | Last token report: total 14", row=3)
+        send("task_outcome", second, outcome="failed")
+        screen.wait_for(master, b" Outcome: failed | Last token report: total 14", row=3)
+        os.write(master, b"\x1b")
+        wait_for(master, b"\x1b[?1049l")
+        if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+            raise RuntimeError("live token report viewer did not restore the terminal")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        for fd in (master, slave, read_fd, writer):
+            os.close(fd)
+    print("Unix PTY: live final token reports follow the observed turn and preserve separate outcome")
+
+
 def check_fragmented_status_row():
     screen = StatusRow(32)
     screen.feed(b"\x1b[2;1HActivity received")
@@ -2004,6 +2062,7 @@ def main():
     smoke_short_preview_resize(binary)
     smoke_event_capture(binary)
     smoke_diff_reply_styles(binary)
+    smoke_live_final_token_report(binary)
     if args.cli_binary:
         check_fragmented_status_row()
         cli = args.cli_binary.resolve(strict=True)
