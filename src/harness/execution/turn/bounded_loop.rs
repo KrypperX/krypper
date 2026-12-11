@@ -39,7 +39,10 @@ pub(super) fn run_goal_turn_with_budget_and_gate<D: BoundedDecisionSource + ?Siz
     let mut activity: Vec<CorrelatedTurnActivity> = Vec::new();
     let mut actions_taken = 0;
     let cancellation = session.task_cancellation_flag(task_id);
-    let needs_root_project_guidance = decision_source.needs_root_project_guidance();
+    let needs_root_project_guidance = permission_gate
+        .as_deref()
+        .is_none_or(ActionPermissionGate::allows_automatic_project_guidance)
+        && decision_source.needs_root_project_guidance();
     let root_project_guidance = if needs_root_project_guidance && max_actions > 0 {
         session
             .read_root_project_guidance(task_id)

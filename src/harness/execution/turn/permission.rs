@@ -75,6 +75,11 @@ impl<'a> ActionPermissionGate<'a> {
         self
     }
 
+    /// Implicit file reads are outside the read-only host's registered action policy.
+    pub(super) fn allows_automatic_project_guidance(&self) -> bool {
+        !self.workspace_reads_only
+    }
+
     /// Attach the CLI's scoped signal handler. Embedders can continue to manage cancellation
     /// through `TaskSession` directly without installing process-global signal handlers.
     pub(crate) fn with_process_interrupt_registrar(

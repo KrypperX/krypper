@@ -158,6 +158,7 @@ pub fn run_tui_local_read_cancellable(
 /// Run one explicitly selected local Ollama task through the pinned host.
 /// This supports registered workspace reads only. It cannot request a new
 /// grant, select another endpoint, load saved settings or read terminal input.
+/// Automatic project guidance is disabled; file content requires an explicit read.
 /// The caller should use a disposable workspace: a supported read can provide
 /// its content to the selected local model. The event sink receives metadata,
 /// not raw provider replies or workspace contents.

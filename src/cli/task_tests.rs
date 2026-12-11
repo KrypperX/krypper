@@ -2072,13 +2072,18 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
     const CONTENT: &str = "private-fixture-file-data";
     const GOAL: &str = "frontend fixture prompt\n/help is text, not a command";
     const ABORTED_GOAL: &str = "do not dispatch this cancelled fixture";
-    const DENIED_FILE: &str = "fixture-must-not-be-created.txt";
+    const DENIED_FILE: &str = "nested/fixture-must-not-be-created.txt";
+    const ROOT_GUIDANCE: &str = "root guidance fixture marker";
+    const NESTED_GUIDANCE: &str = "nested guidance fixture marker";
     const DENIED_GOAL: &str = "--help";
     const STDIN: &str = "unused-direct-turn-input";
 
     let fixture = TempWorkspace::new();
     let file = fixture.path().join(FILE);
     fs::write(&file, CONTENT).unwrap();
+    fs::write(fixture.path().join("AGENTS.md"), ROOT_GUIDANCE).unwrap();
+    fs::create_dir(fixture.path().join("nested")).unwrap();
+    fs::write(fixture.path().join("nested/AGENTS.md"), NESTED_GUIDANCE).unwrap();
     let root = Arc::new(crate::tools::capture_workspace_root_at(fixture.path()).unwrap());
     let response = |name, arguments| {
         let mut response: Value = serde_json::from_str(&model_tool(name, arguments)).unwrap();
@@ -2297,8 +2302,16 @@ fn pinned_frontend_model_task_keeps_goal_data_and_cancellation_scoped() {
             }),
             "the multiline frontend goal must remain model data"
         );
-        assert!(!body.to_string().contains(ABORTED_GOAL));
+        let serialized = body.to_string();
+        assert!(!serialized.contains(ABORTED_GOAL));
+        assert!(!serialized.contains(ROOT_GUIDANCE));
+        assert!(!serialized.contains(NESTED_GUIDANCE));
+        assert_eq!(serialized.contains(CONTENT), index == 1);
     }
     assert_eq!(fs::read_to_string(&file).unwrap(), CONTENT);
-    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 3);
+    assert_eq!(
+        fs::read_dir(fixture.path().join("nested")).unwrap().count(),
+        1
+    );
 }
