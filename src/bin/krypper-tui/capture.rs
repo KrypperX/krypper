@@ -72,18 +72,25 @@ impl EventStatus {
         if self.full.len() > usize::from(width) {
             return None;
         }
-        let mut suffix = String::from(" | Last token report:");
-        for (label, value) in [
-            ("in", usage.input),
-            ("out", usage.output),
-            ("total", usage.total),
+        for (prefix, labels) in [
+            (" | Last token report:", [" in ", " out ", " total "]),
+            (" | Last", [" I:", " O:", " T:"]),
         ] {
-            if let Some(value) = value {
-                use std::fmt::Write as _;
-                let _ = write!(suffix, " {label} {value}");
+            let mut suffix = String::from(prefix);
+            for (label, value) in labels
+                .into_iter()
+                .zip([usage.input, usage.output, usage.total])
+            {
+                if let Some(value) = value {
+                    use std::fmt::Write as _;
+                    let _ = write!(suffix, "{label}{value}");
+                }
+            }
+            if self.full.len() + suffix.len() <= usize::from(width) {
+                return Some(suffix);
             }
         }
-        (self.full.len() + suffix.len() <= usize::from(width)).then_some(suffix)
+        None
     }
 }
 
@@ -622,7 +629,9 @@ mod tests {
             status.usage_suffix(46),
             Some(" | Last token report: in 42".into())
         );
-        assert_eq!(status.usage_suffix(45), None);
+        assert_eq!(status.usage_suffix(45).as_deref(), Some(" | Last I:42"));
+        assert_eq!(status.usage_suffix(31).as_deref(), Some(" | Last I:42"));
+        assert_eq!(status.usage_suffix(30), None);
         let mut later = usage.clone();
         if let StreamEvent::TaskModelUsageFinal {
             turn_id,
@@ -674,6 +683,34 @@ mod tests {
         assert!(view.display_text().is_none());
         assert_eq!(view.recorded_status().label(32), "No outcome recorded");
         assert!(EventCapture::decode(&encode([usage, outcome(Uuid::new_v4())])).is_err());
+    }
+
+    #[test]
+    fn compact_token_report_is_exact_and_either_fits_in_full_or_disappears() {
+        let mut status = EventStatus::new("Task running", "Running");
+        status.token_report = Some(TokenReport {
+            input: Some(18),
+            output: Some(0),
+            total: Some(18),
+        });
+        assert_eq!(
+            status.usage_suffix(33).as_deref(),
+            Some(" | Last I:18 O:0 T:18")
+        );
+        assert_eq!(status.usage_suffix(32), None);
+        assert_eq!(status.label(32), "Task running");
+        assert_eq!(status.label(9), "Running");
+        assert_eq!(status.usage_suffix(9), None);
+        status.token_report = Some(TokenReport {
+            input: None,
+            output: Some(0),
+            total: Some(u64::MAX),
+        });
+        assert_eq!(
+            status.usage_suffix(47).as_deref(),
+            Some(" | Last O:0 T:18446744073709551615")
+        );
+        assert_eq!(status.usage_suffix(45), None);
     }
 
     #[test]
