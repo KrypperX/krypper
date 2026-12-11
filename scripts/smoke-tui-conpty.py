@@ -223,6 +223,29 @@ def exercise_compact(c):
     exit_with_escape(c)
 
 
+def exercise_compact_palette(c):
+    c.output.expect(b"preview")
+    c.write(b"draft")
+    c.output.expect(b"draft", allow_cursor_visibility=True)
+    c.write(b"\x1b[D\x1b[D\x10")
+    c.output.expect(b"Ctrl+Home", allow_cursor_visibility=True)
+    c.write(b"z")
+    c.output.expect(b"matching", allow_cursor_visibility=True)
+    # Close with the same control key, unambiguous even when X follows it.
+    # If search leaked into the draft, or the caret jumped to the end, the
+    # edited suffix would not be Xft.
+    c.write(b"\x10X")
+    c.output.expect(b"Xft", allow_cursor_visibility=True)
+    c.write(b"\x1b[H" + b"\x1b[3~" * 6 + b"/help\r")
+    c.output.expect(b"Ctrl+End", allow_cursor_visibility=True)
+    c.write(b"l\r")
+    # A real viewport action returns input to the same composer.
+    c.write(b"freshpalette\r")
+    c.output.expect(b"running")
+    c.output.expect(b"succeeded")
+    exit_with_escape(c)
+
+
 def exercise_compact_thai(c):
     c.output.expect(b"preview")
     # Wait for the base to be painted before delivering the tone-mark key.
@@ -523,6 +546,8 @@ def main():
     print("Windows ConPTY 32x9: ready, running, succeeded, cancelled and Escape exit verified")
     print("Windows ConPTY 32x9: multiline draft stays editable before submission")
     print("Windows ConPTY: original default and echo-disabled input modes restored exactly")
+    run(binary, exercise_compact_palette, cols=32, rows=9, no_echo=True)
+    print("Windows ConPTY 32x9: palette filtering and draft/caret restoration verified")
     run(binary, exercise_compact_thai, cols=32, rows=9, no_echo=True, thai_control=True)
     print("Windows ConPTY: Thai draft and caret survive widening before grapheme deletion")
     run(binary, exercise_compact_resize, cols=32, rows=9, no_echo=True)

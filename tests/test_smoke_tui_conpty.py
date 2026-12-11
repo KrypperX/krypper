@@ -63,6 +63,30 @@ class ConptySmokeHarness(TestCase):
         with self.assertRaisesRegex(AssertionError, "closed before"):
             output.expect(b"firstdraft", allow_cursor_visibility=True)
 
+    def test_command_palette_uses_modifier_and_literal_entry_in_the_same_session(self):
+        console = Mock()
+        console.wait.return_value = 0
+        SMOKE.exercise_compact_palette(console)
+        self.assertEqual(console.mock_calls, [
+            call.output.expect(b"preview"),
+            call.write(b"draft"),
+            call.output.expect(b"draft", allow_cursor_visibility=True),
+            call.write(b"\x1b[D\x1b[D\x10"),
+            call.output.expect(b"Ctrl+Home", allow_cursor_visibility=True),
+            call.write(b"z"),
+            call.output.expect(b"matching", allow_cursor_visibility=True),
+            call.write(b"\x10X"),
+            call.output.expect(b"Xft", allow_cursor_visibility=True),
+            call.write(b"\x1b[H" + b"\x1b[3~" * 6 + b"/help\r"),
+            call.output.expect(b"Ctrl+End", allow_cursor_visibility=True),
+            call.write(b"l\r"),
+            call.write(b"freshpalette\r"),
+            call.output.expect(b"running"),
+            call.output.expect(b"succeeded"),
+            call.write(b"\x1b"),
+            call.wait(5000),
+        ])
+
     def test_compact_session_requires_fresh_running_and_terminal_states(self):
         console = Mock()
         console.wait.return_value = 0
