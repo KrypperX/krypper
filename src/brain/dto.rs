@@ -9,6 +9,8 @@ pub(crate) struct OllamaChatResponse {
     pub(super) done: Option<bool>,
     pub(super) done_reason: Option<String>,
     pub(super) error: Option<Value>,
+    pub(super) prompt_eval_count: Option<Value>,
+    pub(super) eval_count: Option<Value>,
 }
 
 impl OllamaChatResponse {

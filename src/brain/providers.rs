@@ -216,6 +216,10 @@ pub(crate) trait ProviderDecisionSource: BoundedDecisionSource {
         false
     }
 
+    fn supports_final_token_usage(&self) -> bool {
+        self.supports_token_usage()
+    }
+
     fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
         None
     }
@@ -230,6 +234,14 @@ pub(crate) trait ProviderDecisionSource: BoundedDecisionSource {
 }
 
 impl ProviderDecisionSource for OllamaDecisionSource {
+    fn supports_final_token_usage(&self) -> bool {
+        self.has_builtin_endpoint()
+    }
+
+    fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+        OllamaDecisionSource::take_token_usage(self)
+    }
+
     fn ollama_source_mut(&mut self) -> Option<&mut OllamaDecisionSource> {
         self.has_builtin_endpoint().then_some(self)
     }
@@ -780,6 +792,10 @@ impl ModelDecisionSource {
 
     pub(crate) fn supports_token_usage(&self) -> bool {
         self.source.supports_token_usage()
+    }
+
+    pub(crate) fn supports_final_token_usage(&self) -> bool {
+        self.source.supports_final_token_usage()
     }
 
     pub(crate) fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {

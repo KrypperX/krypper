@@ -19,6 +19,7 @@ use super::http::*;
 use super::limits::*;
 use super::parse::*;
 use super::plan::*;
+use super::providers::ModelTokenUsage;
 use super::reflection;
 use super::reflection::*;
 use super::request::*;
@@ -88,6 +89,7 @@ pub struct OllamaDecisionSource {
     pub(super) address: SocketAddr,
     profile_endpoint: Option<String>,
     streaming_enabled: bool,
+    last_token_usage: Option<ModelTokenUsage>,
     pub(super) agent: Agent,
     pub(super) remaining_decisions: usize,
     pub(super) extension_declarations: Vec<serde_json::Value>,
@@ -137,6 +139,7 @@ impl OllamaDecisionSource {
             address,
             profile_endpoint: None,
             streaming_enabled,
+            last_token_usage: None,
             agent: model_agent(),
             remaining_decisions: action_budget,
             extension_declarations: extension_declarations.to_vec(),
@@ -154,6 +157,7 @@ impl OllamaDecisionSource {
             address: OLLAMA_ADDRESS,
             profile_endpoint: Some(endpoint),
             streaming_enabled: false,
+            last_token_usage: None,
             agent: hosted_model_agent(),
             remaining_decisions: action_budget,
             extension_declarations: Vec::new(),
@@ -171,6 +175,10 @@ impl OllamaDecisionSource {
 
     pub(crate) fn has_builtin_endpoint(&self) -> bool {
         self.profile_endpoint.is_none()
+    }
+
+    pub(super) fn take_token_usage(&mut self) -> Option<ModelTokenUsage> {
+        self.last_token_usage.take()
     }
 
     /// Requests one bounded, ordered set of workspace operations from the local model.
@@ -566,6 +574,7 @@ impl OllamaDecisionSource {
         if streaming {
             let mut tool_calls = Vec::new();
             let mut completed = false;
+            let mut usage = None;
             let accept_record = |record: &[u8]| {
                 if completed {
                     return Err(ModelError::InvalidToolCall(
@@ -625,6 +634,8 @@ impl OllamaDecisionSource {
                         }
                         Some(_) => return Err(ModelError::InvalidJson),
                     }
+                    usage =
+                        ollama_token_usage(chunk.get("prompt_eval_count"), chunk.get("eval_count"));
                     completed = true;
                 }
                 Ok(())
@@ -654,13 +665,19 @@ impl OllamaDecisionSource {
                 }
             });
             let response = serde_json::to_vec(&response).map_err(|_| ModelError::InvalidJson)?;
-            return parse_model_response_with_metadata(&response, &advertised_tools);
+            let selection = parse_model_response_with_metadata(&response, &advertised_tools)?;
+            self.last_token_usage = usage;
+            return Ok(selection);
         }
         let response = match self.profile_endpoint.as_deref() {
             Some(endpoint) => post_chat_at_endpoint(&self.agent, endpoint, &request)?,
             None => post_chat(&self.agent, self.address, &request)?,
         };
-        parse_model_response_with_metadata(&response, &advertised_tools)
+        let (selection, usage) = parse_ollama_decision(&response, &advertised_tools)?;
+        if self.has_builtin_endpoint() {
+            self.last_token_usage = usage;
+        }
+        Ok(selection)
     }
 }
 
@@ -695,6 +712,7 @@ impl BoundedDecisionSource for OllamaDecisionSource {
         guidance: Option<&str>,
         cancellation: Option<&std::sync::atomic::AtomicBool>,
     ) -> DecisionSelection {
+        self.last_token_usage = None;
         if task_cancellation_requested(cancellation) {
             return DecisionSelection {
                 action: WorkspaceAction::Cancel,
@@ -708,6 +726,7 @@ impl BoundedDecisionSource for OllamaDecisionSource {
                 tool_call_id: None,
             });
         if task_cancellation_requested(cancellation) {
+            self.last_token_usage = None;
             DecisionSelection {
                 action: WorkspaceAction::Cancel,
                 tool_call_id: None,

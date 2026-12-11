@@ -23,6 +23,26 @@ pub(crate) fn parse_model_response_with_metadata(
     response: &[u8],
     advertised_tools: &AdvertisedToolNames,
 ) -> Result<DecisionSelection, ModelError> {
+    parse_ollama_decision(response, advertised_tools).map(|(selection, _)| selection)
+}
+
+pub(super) fn ollama_token_usage(
+    prompt_count: Option<&Value>,
+    completion_count: Option<&Value>,
+) -> Option<ModelTokenUsage> {
+    let prompt_tokens = prompt_count.and_then(Value::as_u64);
+    let completion_tokens = completion_count.and_then(Value::as_u64);
+    (prompt_tokens.is_some() || completion_tokens.is_some()).then_some(ModelTokenUsage {
+        prompt_tokens,
+        completion_tokens,
+        ..ModelTokenUsage::default()
+    })
+}
+
+pub(super) fn parse_ollama_decision(
+    response: &[u8],
+    advertised_tools: &AdvertisedToolNames,
+) -> Result<(DecisionSelection, Option<ModelTokenUsage>), ModelError> {
     let response: OllamaChatResponse =
         serde_json::from_slice(response).map_err(|_| ModelError::InvalidJson)?;
     if response.reports_unsuccessful_completion() {
@@ -30,6 +50,14 @@ pub(crate) fn parse_model_response_with_metadata(
             "Ollama response did not complete successfully",
         ));
     }
+    let usage = if response.done == Some(true) {
+        ollama_token_usage(
+            response.prompt_eval_count.as_ref(),
+            response.eval_count.as_ref(),
+        )
+    } else {
+        None
+    };
     let message = response
         .message
         .ok_or(ModelError::InvalidToolCall("missing assistant message"))?;
@@ -53,10 +81,13 @@ pub(crate) fn parse_model_response_with_metadata(
         &call.function.arguments,
         advertised_tools,
     )?;
-    Ok(DecisionSelection {
-        action,
-        tool_call_id,
-    })
+    Ok((
+        DecisionSelection {
+            action,
+            tool_call_id,
+        },
+        usage,
+    ))
 }
 
 pub(crate) fn parse_model_plan_response(

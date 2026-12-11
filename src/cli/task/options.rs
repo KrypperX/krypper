@@ -41,13 +41,18 @@ impl TaskArguments {
         if !self.task_model_usage_events {
             return None;
         }
-        let Some(ProviderSelection::BuiltIn(provider @ ModelProvider::OpenAiCompatible(_))) =
-            &self.provider
-        else {
-            return None;
-        };
+        let provider = final_usage_provider(self.provider.as_ref())?;
         let model = self.model.as_deref()?;
-        Some((provider_descriptor(*provider).selector, model))
+        Some((provider_descriptor(provider).selector, model))
+    }
+}
+
+fn final_usage_provider(provider: Option<&ProviderSelection>) -> Option<ModelProvider> {
+    match provider {
+        Some(ProviderSelection::BuiltIn(
+            provider @ (ModelProvider::Ollama | ModelProvider::OpenAiCompatible(_)),
+        )) => Some(*provider),
+        _ => None,
     }
 }
 
@@ -397,15 +402,15 @@ pub(super) fn parse_task_arguments(
         return Err(Cow::Borrowed("--task-start-event requires --json"));
     }
     if task_model_usage_events {
+        if verified {
+            return Err(Cow::Borrowed(
+                "--task-model-usage-events is not supported with --verified",
+            ));
+        }
         if !json {
             return Err(Cow::Borrowed("--task-model-usage-events requires --json"));
         }
-        let has_compatible_route = matches!(
-            provider,
-            Some(ProviderSelection::BuiltIn(ModelProvider::OpenAiCompatible(
-                _
-            )))
-        );
+        let has_usage_route = final_usage_provider(provider.as_ref()).is_some();
         let is_workers_ai_route = matches!(
             provider,
             Some(ProviderSelection::BuiltIn(ModelProvider::OpenAiCompatible(
@@ -428,9 +433,9 @@ pub(super) fn parse_task_arguments(
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-._/:@".contains(&byte))
         });
-        if !has_compatible_route || !bounded_model_id {
+        if !has_usage_route || !bounded_model_id {
             return Err(Cow::Borrowed(
-                "--task-model-usage-events requires an explicit built-in OpenAI-compatible --provider and model ID",
+                "--task-model-usage-events requires an explicit built-in Ollama or OpenAI-compatible --provider and model ID",
             ));
         }
     }
@@ -487,7 +492,7 @@ mod usage_tests {
     use super::*;
 
     #[test]
-    fn typed_usage_requires_json_and_an_explicit_bounded_compatible_route() {
+    fn typed_usage_requires_json_and_an_explicit_bounded_supported_route() {
         let parse = |args: &[&str]| {
             parse_task_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
         };
@@ -504,6 +509,16 @@ mod usage_tests {
             arguments.final_usage_route(),
             Some(("groq", "openai/gpt-oss-120b"))
         );
+        let ollama = parse(&[
+            "--json",
+            "--task-model-usage-events",
+            "--provider",
+            "ollama",
+            "--model",
+            "qwen3:8b",
+        ])
+        .unwrap();
+        assert_eq!(ollama.final_usage_route(), Some(("ollama", "qwen3:8b")));
         for provider in ["cloudflare", "cloudflare-ai-gateway"] {
             let model = "@cf/meta/llama-3.1-8b-instruct";
             let arguments = parse(&[
@@ -528,6 +543,17 @@ mod usage_tests {
         .is_err());
         for args in [
             vec![
+                "--json",
+                "--task-model-usage-events",
+                "--provider",
+                "ollama",
+                "--model",
+                "model",
+                "--verified",
+                "--verify-file",
+                "Cargo.toml",
+            ],
+            vec![
                 "--task-model-usage-events",
                 "--provider",
                 "groq",
@@ -539,7 +565,7 @@ mod usage_tests {
                 "--json",
                 "--task-model-usage-events",
                 "--provider",
-                "ollama",
+                "anthropic",
                 "--model",
                 "model",
             ],

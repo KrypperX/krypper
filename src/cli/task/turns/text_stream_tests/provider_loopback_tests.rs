@@ -3,8 +3,8 @@
 use super::{drive_text_source, drive_text_source_to_outputs, TestTaskOutput};
 use crate::agent_loop::WorkspaceObservation;
 use crate::brain::{
-    AdapterId, ModelDecisionSource, OpenAiCompatibleDecisionSource, OpenAiCompatibleProvider,
-    ResponsesDecisionSource, ResponsesProvider,
+    AdapterId, ModelDecisionSource, OllamaDecisionSource, OpenAiCompatibleDecisionSource,
+    OpenAiCompatibleProvider, ResponsesDecisionSource, ResponsesProvider,
 };
 use crate::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
 use serde_json::{json, Value};
@@ -437,5 +437,167 @@ fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure(
             assert!(!raw.contains(forbidden));
         }
         assert!(!String::from_utf8(stderr).unwrap().contains(KEY));
+    }
+}
+
+#[test]
+fn native_ollama_final_token_reports_use_the_existing_cli_event_sink() {
+    const MODEL: &str = "fixture:8b";
+    const PROVIDER_DETAIL: &str = "private-ollama-fixture-note";
+    for streaming in [false, true] {
+        for (opt_in, rejected) in [(true, false), (true, true), (false, false)] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                for index in 0..2 {
+                    let mut stream = accept(&listener);
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(WAIT)).unwrap();
+                    stream.set_write_timeout(Some(WAIT)).unwrap();
+                    let request = read_request(&mut stream);
+                    assert_eq!(request["model"], MODEL);
+                    assert_eq!(request["stream"], streaming);
+                    let call = if index == 0 {
+                        json!({
+                            "function": {"name":"list_directory","arguments":{"path":"."}}
+                        })
+                    } else {
+                        json!({
+                            "function": {"name":"complete_task","arguments":{"result":"done"}}
+                        })
+                    };
+                    let mut terminal = if index == 0 {
+                        json!({"done":true,"prompt_eval_count":0,"eval_count":4})
+                    } else {
+                        json!({"done":true,"prompt_eval_count":-1,"eval_count":"unknown"})
+                    };
+                    terminal["fixture_note"] = json!(PROVIDER_DETAIL);
+                    if index == 1 && rejected {
+                        terminal["done_reason"] = json!("length");
+                        terminal["prompt_eval_count"] = json!(91);
+                    }
+                    let (body, mime) = if streaming {
+                        let partial = json!({
+                            "done":false,
+                            "prompt_eval_count":99,
+                            "eval_count":98,
+                            "message":{"role":"assistant","tool_calls":[call]}
+                        });
+                        terminal["message"] = json!({"role":"assistant","content":""});
+                        (format!("{partial}\n{terminal}\n"), "application/x-ndjson")
+                    } else {
+                        terminal["message"] = json!({"role":"assistant","tool_calls":[call]});
+                        (terminal.to_string(), "application/json")
+                    };
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let provider = if streaming {
+                OllamaDecisionSource::with_streaming_endpoint(MODEL, 2, address)
+            } else {
+                OllamaDecisionSource::with_endpoint(MODEL, 2, address)
+            };
+            let source = ModelDecisionSource::from_source_for_test(AdapterId::OLLAMA, provider);
+            assert!(source.supports_final_token_usage());
+            assert!(
+                !source.supports_token_usage(),
+                "legacy diagnostic remains compatible-only"
+            );
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let (run, _, task, _workspace) = drive_text_source_to_outputs(
+                source,
+                false,
+                None,
+                true,
+                true,
+                TestTaskOutput {
+                    stdout: &mut stdout,
+                    stderr: &mut stderr,
+                    usage_route: opt_in.then_some(("ollama", MODEL)),
+                    model_usage_jsonl: false,
+                    task_start_event: true,
+                    cancellation: None,
+                },
+            );
+            server.join().unwrap();
+            let run = run.expect("CLI records a terminal outcome");
+            let mut reader =
+                JsonlEventReader::new(stdout.as_slice(), NonZeroUsize::new(FRAME_LIMIT).unwrap());
+            let mut reports = 0;
+            let mut started = false;
+            let mut outcome = None;
+            while let Some(frame) = reader.next_event().unwrap() {
+                assert!(outcome.is_none());
+                match frame.event {
+                    StreamEvent::TurnStarted { .. } => started = true,
+                    StreamEvent::TaskModelUsageFinal {
+                        task_id,
+                        turn_id,
+                        decision,
+                        attempt,
+                        provider,
+                        model,
+                        prompt_tokens,
+                        completion_tokens,
+                        total_tokens,
+                        cached_prompt_tokens,
+                        reasoning_completion_tokens,
+                    } => {
+                        assert!(started);
+                        assert_eq!(
+                            (task_id, turn_id),
+                            (task.to_string(), run.turn_id.to_string())
+                        );
+                        assert_eq!((decision, attempt), (1, 1));
+                        assert_eq!((provider.as_str(), model.as_str()), ("ollama", MODEL));
+                        assert_eq!((prompt_tokens, completion_tokens), (Some(0), Some(4)));
+                        assert_eq!(
+                            (
+                                total_tokens,
+                                cached_prompt_tokens,
+                                reasoning_completion_tokens
+                            ),
+                            (None, None, None)
+                        );
+                        reports += 1;
+                    }
+                    StreamEvent::TaskOutcome {
+                        outcome: result, ..
+                    } => outcome = Some(result),
+                    _ => {}
+                }
+            }
+            assert_eq!(reports, usize::from(opt_in));
+            assert_eq!(
+                outcome,
+                Some(if rejected {
+                    TaskInvocationOutcome::Failed
+                } else {
+                    TaskInvocationOutcome::Succeeded
+                })
+            );
+            assert!(started);
+            let stdout = String::from_utf8(stdout).unwrap();
+            let stderr = String::from_utf8(stderr).unwrap();
+            assert!(!stdout.contains(PROVIDER_DETAIL));
+            assert!(!stderr.contains(PROVIDER_DETAIL));
+            assert!(!stderr.contains("KRYPPER_MODEL_USAGE "));
+            if opt_in {
+                let event = stdout
+                    .lines()
+                    .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                    .find(|event| event["type"] == "task_model_usage_final")
+                    .expect("a raw usage event was published");
+                for field in [
+                    "total_tokens",
+                    "cached_prompt_tokens",
+                    "reasoning_completion_tokens",
+                ] {
+                    assert!(!event.as_object().unwrap().contains_key(field), "{field}");
+                }
+            }
+        }
     }
 }

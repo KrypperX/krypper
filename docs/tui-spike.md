@@ -292,10 +292,13 @@ python3 scripts/follow-cli-task.py \
 ```
 
 Add `--task-model-usage-events` to that helper command to show final
-provider-reported counts when they fit next to the status. Use an explicit built-in
-OpenAI-compatible provider/model that supports the CLI flag. The CLI rejects
-unsupported routes; the helper does not substitute another model or rerun the
-task. If it exits with a missing outcome, check the task state or saved
+provider-reported counts when they fit next to the status. Use an explicit
+built-in Ollama or OpenAI-compatible provider and model. For Ollama, this
+view uses the input and output counts from a completed
+[chat response](https://docs.ollama.com/api/chat); missing values and the
+unreported total remain unknown. The CLI rejects unsupported routes. The helper
+does not substitute another model or rerun the task. If it exits with a missing
+outcome, check the task state or saved
 checkpoint before retrying: a delivery error does not mean the task did not run.
 
 The helper waits up to five seconds for a compatible viewer to draw its first
