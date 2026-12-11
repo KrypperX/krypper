@@ -323,7 +323,43 @@ fn responses_final_usage_reaches_the_cli_only_after_accepted_completion() {
 
 #[test]
 fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure() {
-    const MODEL: &str = "openai/gpt-oss-120b";
+    verify_compatible_final_token_reports(
+        OpenAiCompatibleProvider::Groq,
+        "groq",
+        "openai/gpt-oss-120b",
+    );
+}
+
+#[test]
+fn nvidia_nim_final_token_reports_use_the_explicit_cli_route_without_streaming() {
+    verify_compatible_final_token_reports(
+        OpenAiCompatibleProvider::NvidiaNim,
+        "nvidia_nim",
+        "nvidia/fixture-model",
+    );
+}
+
+fn verify_compatible_final_token_reports(
+    route: OpenAiCompatibleProvider,
+    selector: &'static str,
+    model_id: &'static str,
+) {
+    use crate::cli::task::options::parse_task_arguments;
+    use std::ffi::OsString;
+
+    let flags = [
+        "--json",
+        "--task-model-usage-events",
+        "--provider",
+        selector,
+        "--model",
+        model_id,
+    ]
+    .map(OsString::from);
+    let arguments = parse_task_arguments(&flags).expect("typed usage accepts the built-in route");
+    let usage_route = arguments.final_usage_route();
+    assert_eq!(usage_route, Some((selector, model_id)));
+
     const KEY: &str = "synthetic-local-test-key";
     const ERROR_MARKER: &str = "fixture-private-provider-error";
     #[derive(Clone, Copy)]
@@ -370,8 +406,13 @@ fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure(
                 stream.set_read_timeout(Some(WAIT)).unwrap();
                 stream.set_write_timeout(Some(WAIT)).unwrap();
                 let request = read_request(&mut stream);
-                assert_eq!(request["model"], MODEL);
+                assert_eq!(request["model"], model_id);
                 assert_eq!(request["stream"], false);
+                if route == OpenAiCompatibleProvider::NvidiaNim {
+                    assert_eq!(request["tool_choice"], "auto");
+                    assert!(request.get("parallel_tool_calls").is_none());
+                    assert!(request.get("n").is_none());
+                }
                 assert!(request["tools"]
                     .as_array()
                     .unwrap()
@@ -406,13 +447,8 @@ fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure(
             }
         });
 
-        let model = OpenAiCompatibleDecisionSource::with_endpoint(
-            MODEL,
-            OpenAiCompatibleProvider::Groq,
-            KEY,
-            2,
-            endpoint,
-        );
+        let model =
+            OpenAiCompatibleDecisionSource::with_endpoint(model_id, route, KEY, 2, endpoint);
         let source = ModelDecisionSource::from_source_for_test(AdapterId::OPENAI_COMPATIBLE, model);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -425,7 +461,7 @@ fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure(
             TestTaskOutput {
                 stdout: &mut stdout,
                 stderr: &mut stderr,
-                usage_route: Some(("groq", MODEL)),
+                usage_route,
                 model_usage_jsonl: false,
                 task_start_event: true,
                 cancellation: None,
@@ -479,7 +515,7 @@ fn compatible_final_token_reports_remain_distinct_from_missing_data_and_failure(
                     assert_eq!((task_id, turn_id), (task.clone(), turn.clone()));
                     assert_eq!(
                         (provider.as_str(), model.as_str(), attempt),
-                        ("groq", MODEL, 1)
+                        (selector, model_id, 1)
                     );
                     samples.push((
                         decision,
