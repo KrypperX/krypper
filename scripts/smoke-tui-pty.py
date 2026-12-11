@@ -1909,6 +1909,68 @@ def smoke_local_read(binary, measure=False):
     print("Unix PTY: local read scrollback preserves the draft, caret and latest outcome")
 
 
+def smoke_follow_launcher_token_option(binary):
+    """Use a synthetic producer to verify opt-in wiring, not provider support."""
+    script = Path(__file__).with_name("follow-cli-task.py")
+    with tempfile.TemporaryDirectory() as directory:
+        cli = Path(directory) / "fixture-cli"
+        cli.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "assert args[:7] == ['task', '--json', '--task-start-event', '--task-history-events',"
+            " '--task-outcome-events', '--permission-mode', 'ask']\n"
+            "assert args[7:11] == ['--provider', 'groq', '--model', 'fixture-model']\n"
+            "assert args[11] == '--workspace' and args[13:17] == ['--max-actions', '4', '--goal', 'fixture']\n"
+            "assert args[17:] in ([], ['--task-model-usage-events'])\n"
+            "task = '00000000-0000-4000-8000-000000000001'\n"
+            "turn = '00000000-0000-4000-8000-000000000002'\n"
+            "events = [dict(type='turn_started')]\n"
+            "if args[17:]:\n"
+            "    events.append(dict(type='task_model_usage_final', decision=1, attempt=1,"
+            " provider='groq', model='SYNTHETIC_ONLY', completion_tokens=0, total_tokens=12))\n"
+            "events.append(dict(type='task_outcome', outcome='succeeded'))\n"
+            "for sequence, event in enumerate(events, 1):\n"
+            "    print(json.dumps(dict(version=1, sequence=sequence, task_id=task, turn_id=turn, **event)))\n",
+            encoding="utf-8",
+        )
+        cli.chmod(0o700)
+        for enabled in (False, True):
+            master, slave = pty.openpty()
+            proc = None
+            try:
+                original = termios.tcgetattr(slave)
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                command = [sys.executable, str(script), "--cli", str(cli), "--tui", str(binary),
+                           "--workspace", directory, "--provider", "groq", "--model",
+                           "fixture-model", "--goal", "fixture"]
+                if enabled:
+                    command.append("--task-model-usage-events")
+                proc = subprocess.Popen(
+                    command, stdin=slave, stdout=slave, stderr=slave,
+                    start_new_session=True, env={**os.environ, "TERM": "xterm-256color"},
+                )
+                expected = b" Outcome: succeeded"
+                if enabled:
+                    expected += b" | Last token report: out 0 total 12"
+                StatusRow(80, rows=(3,)).wait_for(master, expected, row=3)
+                os.write(master, b"\x1b")
+                wait_for(master, b"\x1b[?1049l")
+                if proc.wait(timeout=5) != 0 or termios.tcgetattr(slave) != original:
+                    raise RuntimeError("launcher usage opt-in did not preserve outcome or terminal")
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                os.close(slave)
+                os.close(master)
+    print("Unix PTY: launcher relays final token reports only when explicitly requested")
+
+
 def smoke_launcher_requires_viewer(binary, *, stderr=subprocess.PIPE):
     script = Path(__file__).with_name("follow-cli-task.py")
     with tempfile.TemporaryDirectory() as directory:
@@ -2067,6 +2129,7 @@ def main():
     smoke_event_capture(binary)
     smoke_diff_reply_styles(binary)
     smoke_live_final_token_report(binary)
+    smoke_follow_launcher_token_option(binary)
     if args.cli_binary:
         check_fragmented_status_row()
         cli = args.cli_binary.resolve(strict=True)

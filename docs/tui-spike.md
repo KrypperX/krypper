@@ -288,6 +288,13 @@ python3 scripts/follow-cli-task.py \
   --goal "Finish with a short reply without editing any files."
 ```
 
+Add `--task-model-usage-events` to that helper command to show final
+provider-reported counts on a wide terminal. Use an explicit built-in
+OpenAI-compatible provider/model that supports the CLI flag. The CLI rejects
+unsupported routes; the helper does not substitute another model or rerun the
+task. If it exits with a missing outcome, check the task state or saved
+checkpoint before retrying: a delivery error does not mean the task did not run.
+
 The helper waits up to five seconds for a compatible viewer to draw its first
 frame. If the viewer fails to initialize or does not confirm readiness, the CLI
 task does not start. Once ready, the helper starts a normal model-backed CLI

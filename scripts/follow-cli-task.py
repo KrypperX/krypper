@@ -122,11 +122,15 @@ def run(args, shutdown):
         os.close(ready_read)
         ready_read = None
         shutdown.check()
+        command = [args.cli, "task", "--json", "--task-start-event", "--task-history-events",
+                   "--task-outcome-events", "--permission-mode", "ask", "--provider", args.provider,
+                   "--model", args.model, "--workspace", args.workspace, "--max-actions",
+                   str(args.max_actions), "--goal", args.goal]
+        if args.task_model_usage_events:
+            # The CLI owns eligibility and provider validation.
+            command.append("--task-model-usage-events")
         producer = subprocess.Popen(
-            [args.cli, "task", "--json", "--task-start-event", "--task-history-events",
-             "--task-outcome-events", "--permission-mode", "ask", "--provider", args.provider,
-             "--model", args.model, "--workspace", args.workspace, "--max-actions",
-             str(args.max_actions), "--goal", args.goal],
+            command,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -140,10 +144,13 @@ def run(args, shutdown):
         viewer_status = wait_child(viewer, shutdown)
         shutdown.check()
         if status:
-            return (
-                status if status > 0 else 128 - status,
-                f"Krypper CLI exited with status {status}; use the CLI directly for diagnostics.",
+            advice = (
+                "check task state before retrying; token report delivery may have failed."
+                if args.task_model_usage_events
+                else "use the CLI directly for diagnostics."
             )
+            return status if status > 0 else 128 - status, f"Krypper CLI exited with status {status}; {advice}"
+
         if viewer_status not in {0, 130}:
             return 1, "Krypper CLI completed, but the viewer did not exit normally."
         return 0, None
@@ -190,6 +197,8 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--goal", required=True)
     parser.add_argument("--max-actions", type=action_budget, default=4)
+    parser.add_argument("--task-model-usage-events", action="store_true",
+                        help="show final token reports from an eligible built-in provider and model")
     args = parser.parse_args()
     if sys.platform not in {"linux", "darwin"} or not os.isatty(0) or not os.isatty(1):
         parser.error("run from a standalone Linux or macOS terminal")
