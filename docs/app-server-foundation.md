@@ -54,3 +54,19 @@ non-installed child. It keeps the acknowledgement cursor in that child and
 checks ordered metadata with no gaps or duplicate positions across pages. The
 fixture cannot select another task, accept a wire cursor or page size, or
 modify state. Production still handles initialization only.
+
+### Run the local probe example from source
+
+Build the optional probe and the example together, then run the example
+in the same Cargo output directory:
+
+```sh
+cargo build --locked --no-default-features --features app-server --bin krypper-app-server --example app_server_probe
+cargo run --locked --no-default-features --features app-server --example app_server_probe
+```
+
+The example only launches the trusted, co-built probe next to Cargo's
+`examples` directory. It takes no arguments, does not search `PATH`, and
+does not install the probe. Success requires one correlated initialize
+reply with no task capabilities, stdout EOF, and a successful child
+exit. It does not start a session, run a task, or open a network port.
