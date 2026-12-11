@@ -51,6 +51,21 @@ fn main() -> ExitCode {
     }
 }
 
+// This entrypoint exists only in Rust's test binary. Normal TUI builds never
+// dispatch interactive drafts or workspace contents to the local HTTP host.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+#[ignore = "run through the synthetic provider PTY smoke script"]
+fn local_model_composer_fixture() {
+    let root = std::env::var_os("KRYPPER_TUI_FIXTURE_WORKSPACE")
+        .expect("the PTY smoke script supplies a disposable fixture workspace");
+    let workspace = LocalReadWorkspace::capture(Path::new(&root)).unwrap();
+    assert_eq!(
+        run_interactive(Some(EventInput::LocalModelFixture(workspace))).unwrap(),
+        ExitCode::SUCCESS
+    );
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next(), args.next()) {
@@ -93,24 +108,6 @@ fn run() -> io::Result<ExitCode> {
                         "for the scripted preview (no model or workspace access)",
                     ),
                 ))
-            }
-        }
-        (Some(take), Some(mode), Some(root), Some(model))
-            if take == "--take-terminal" && mode == "--model-local-read" && args.next().is_none() =>
-        {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            {
-                let model = model.to_str().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "expected a UTF-8 local model name")
-                })?;
-                krypper::cli::validate_tui_local_model_name(model)?;
-                let workspace = LocalReadWorkspace::capture(Path::new(&root))?;
-                run_interactive(Some(EventInput::LocalModel { workspace, model: model.to_owned() }))
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            {
-                let _ = (root, model);
-                Err(io::Error::new(io::ErrorKind::Unsupported, "local model pilot is available only on Linux and macOS"))
             }
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -204,10 +201,6 @@ fn write_help(mut output: impl Write) -> io::Result<()> {
          krypper-tui --take-terminal --read-local WORKSPACE\n\n\
          Submit one relative file path at a time from an absolute workspace.\n\
          No model, file contents, or workspace changes.\n\
-         krypper-tui --take-terminal --model-local-read WORKSPACE MODEL\n\
-         Experimental: submit to an explicit local Ollama model from a disposable\n\
-         workspace. It can receive contents of permitted reads. The TUI shows\n\
-         activity and outcomes, not model replies; there are no write grants.\n\
          Set KRYPPER_TUI_REDUCED_MOTION=1 to hide the local working dot\n\
          while keeping the task status visible."
     )?;
@@ -223,11 +216,8 @@ enum EventInput {
     Live(i32),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     LocalRead(LocalReadWorkspace),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    LocalModel {
-        workspace: LocalReadWorkspace,
-        model: String,
-    },
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    LocalModelFixture(LocalReadWorkspace),
 }
 
 enum EventView {
@@ -341,9 +331,9 @@ fn run_interactive_with_ready(
             local = Some(local_read::LocalTask::Read(root));
             None
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some(EventInput::LocalModel { workspace, model }) => {
-            local = Some(local_read::LocalTask::Model { workspace, model });
+        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        Some(EventInput::LocalModelFixture(workspace)) => {
+            local = Some(local_read::LocalTask::ModelFixture(workspace));
             None
         }
         None => None,
@@ -766,9 +756,8 @@ fn interact(
                     );
                     let conversation = if task.is_model() && prompt.is_empty() {
                         let mut lines = vec![
-                            "Krypper local model pilot",
-                            "Read-only task. Use a disposable workspace.",
-                            "Permitted file contents go to local Ollama.",
+                            "Krypper local model fixture",
+                            "Read-only task using synthetic Ollama.",
                             "Commands: Ctrl+P or /help",
                         ];
                         if let Some(warning) = local_warning {
@@ -801,11 +790,7 @@ fn interact(
                                 local_result.as_ref().and_then(|result| result.state)
                             })
                         },
-                        if task.is_model() {
-                            view::ComposerMode::LocalModel
-                        } else {
-                            view::ComposerMode::LocalRead
-                        },
+                        task.composer_mode(),
                         &mut reply,
                     );
                     if let Some(menu) = &palette {

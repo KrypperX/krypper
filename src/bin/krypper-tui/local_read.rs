@@ -146,25 +146,23 @@ pub(super) struct ReadResult {
 
 pub(super) enum LocalTask {
     Read(LocalReadWorkspace),
-    Model {
-        workspace: LocalReadWorkspace,
-        model: String,
-    },
+    #[cfg(test)]
+    ModelFixture(LocalReadWorkspace),
 }
 
 impl LocalTask {
     pub(super) fn start(&self, draft: &str) -> io::Result<RunningRead> {
         match self {
             Self::Read(workspace) => RunningRead::start(workspace, draft),
-            Self::Model { workspace, model } => {
+            #[cfg(test)]
+            Self::ModelFixture(workspace) => {
                 let workspace = workspace.clone();
-                let model = model.clone();
                 let goal = draft.to_owned();
                 RunningRead::spawn(move |progress, cancellation| {
                     let mut frames = Frames::new(progress);
                     let code = match krypper::cli::run_tui_local_model_read_only(
                         &workspace,
-                        &model,
+                        "fixture-model",
                         &goal,
                         &mut frames,
                         cancellation,
@@ -194,8 +192,20 @@ impl LocalTask {
         }
     }
 
+    pub(super) fn composer_mode(&self) -> super::view::ComposerMode {
+        match self {
+            Self::Read(_) => super::view::ComposerMode::LocalRead,
+            #[cfg(test)]
+            Self::ModelFixture(_) => super::view::ComposerMode::LocalModel,
+        }
+    }
+
     pub(super) fn is_model(&self) -> bool {
-        matches!(self, Self::Model { .. })
+        match self {
+            Self::Read(_) => false,
+            #[cfg(test)]
+            Self::ModelFixture(_) => true,
+        }
     }
 }
 

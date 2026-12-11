@@ -159,8 +159,9 @@ pub fn run_tui_local_read_cancellable(
 /// This supports registered workspace reads only. It cannot request a new
 /// grant, select another endpoint, load saved settings or read terminal input.
 /// Automatic project guidance is disabled; file content requires an explicit read.
-/// The caller should use a disposable workspace: a supported read can provide
-/// its content to the selected local model. The event sink receives metadata,
+/// This adapter does not authenticate the process serving the local endpoint.
+/// Callers must independently trust that endpoint and use a disposable workspace:
+/// a permitted read can send its contents to the service. The event sink receives metadata,
 /// not raw provider replies or workspace contents.
 pub fn run_tui_local_model_read_only(
     workspace: &LocalReadWorkspace,
@@ -210,8 +211,8 @@ pub fn run_tui_local_model_read_only(
     )
 }
 
-/// Validate a local pilot model before starting or taking over the terminal.
-pub fn validate_tui_local_model_name(model: &str) -> io::Result<()> {
+/// Validate a local pilot model before starting a task.
+fn validate_tui_local_model_name(model: &str) -> io::Result<()> {
     crate::brain::validate_model_name_for_provider(model, crate::brain::ModelProvider::Ollama)
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     // The pilot accepts local names/tags, not endpoint-like strings or paths.

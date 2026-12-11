@@ -2196,11 +2196,12 @@ def smoke_local_model_pilot(binary):
             try:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
                 process = subprocess.Popen(
-                    [str(binary), "--take-terminal", "--model-local-read", str(work), "fixture-model"],
+                    [str(binary), "--ignored", "--exact", "local_model_composer_fixture", "--nocapture"],
                     stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                     env={"HOME": directory, "XDG_CONFIG_HOME": directory,
                          "PATH": os.defpath, "TERM": "xterm-256color",
-                         "KRYPPER_TUI_REDUCED_MOTION": "1"},
+                         "KRYPPER_TUI_REDUCED_MOTION": "1",
+                         "KRYPPER_TUI_FIXTURE_WORKSPACE": str(work)},
                 )
                 screen = StatusRow(80, rows=(21,))
                 screen.feed(wait_for(master, b"Ollama."))
@@ -2291,6 +2292,35 @@ def smoke_builtin_ollama_final_usage(binary, cli):
     print("Unix PTY: real CLI and viewer show Ollama input/output, no unreported total")
 
 
+def check_model_pilot_not_exposed(binary):
+    common = dict(capture_output=True, check=False, timeout=5)
+    help_result = subprocess.run([str(binary), "--help"], **common)
+    if help_result.returncode != 0 or b"--model-local-read" in help_result.stdout:
+        raise RuntimeError("the production TUI must not advertise the fixture model mode")
+    with tempfile.TemporaryDirectory() as directory:
+        master, slave = pty.openpty()
+        process = None
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            process = subprocess.Popen(
+                [str(binary), "--take-terminal", "--model-local-read", directory, "fixture-model"],
+                stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                env={"PATH": os.defpath, "TERM": "xterm-256color"},
+            )
+            code = process.wait(timeout=5)
+            output = bytearray()
+            while select.select([master], [], [], 0)[0]:
+                output.extend(os.read(master, 4096))
+            if code == 0 or b"\x1b[?1049h" in output:
+                raise RuntimeError("the production TUI must reject the fixture mode before terminal takeover")
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            os.close(master)
+            os.close(slave)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -2302,7 +2332,7 @@ def main():
         help="only test local Ollama usage with a synthetic fixture; needs a free port 11434",
     )
     parser.add_argument("--local-model-pilot-only", action="store_true",
-                        help="exercise the native local model composer; requires a free loopback port 11434")
+                        help="exercise the local composer in its Rust test binary; requires a free loopback port 11434")
     args = parser.parse_args()
     if args.local_model_pilot_only:
         if args.builtin_ollama_usage_only or args.measure_linux or args.cli_binary:
@@ -2319,6 +2349,7 @@ def main():
     if args.measure_linux and sys.platform != "linux":
         parser.error("--measure-linux requires Linux /proc")
     binary = args.binary.resolve(strict=True)
+    check_model_pilot_not_exposed(binary)
     smoke(binary, args.measure_linux)
     if args.measure_linux:
         measure_idle_live_view(binary)
