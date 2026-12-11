@@ -143,6 +143,23 @@ def rehearse_local_install(archive, expected_digest, work, platform_name, script
     # Prove the macOS installer sets all file and directory permissions,
     # even if the inherited mask removes every permission bit.
     options = {"umask": 0o777} if platform_name == "macOS" else {}
+    if platform_name == "macOS":
+        acl_parent = work / "acl parent"
+        acl_parent.mkdir()
+        acl_prefix = acl_parent / "new prefix"
+        # This disposable fixture adds only a deny rule, not write access.
+        subprocess.run(["/bin/chmod", "+a", "everyone deny delete", str(acl_parent)], check=True, timeout=10)
+        try:
+            result = subprocess.run(
+                [*command[:-1], str(acl_prefix)], capture_output=True, text=True,
+                check=False, timeout=60, **options,
+            )
+            if (not result.returncode or "must not have an extended ACL" not in result.stderr
+                    or list(acl_parent.iterdir())):
+                raise RuntimeError("macOS installer did not refuse a parent with an extended ACL")
+        finally:
+            subprocess.run(["/bin/chmod", "-N", str(acl_parent)], check=True, timeout=10)
+        print("Native macOS refused ACL-bearing install parent before staging", flush=True)
     bad_digest = command.copy()
     bad_digest[4] = "0" * 64
     result = subprocess.run(bad_digest, capture_output=True, text=True, check=False, timeout=60, **options)

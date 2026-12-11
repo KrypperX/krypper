@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+import errno
 import os
 from pathlib import Path
 import platform
@@ -30,11 +31,34 @@ def check_native_executable(path, architecture):
     raise ValueError(f"expected a thin macOS {architecture} executable: {path.name}")
 
 
+def require_no_extended_acl(libc, fd):
+    get_acl = getattr(libc, "acl_get_fd", None)
+    free_acl = getattr(libc, "acl_free", None)
+    if get_acl is None or free_acl is None:
+        raise ValueError("cannot verify whether the install directory has an extended ACL")
+    get_acl.argtypes = (ctypes.c_int,)
+    get_acl.restype = ctypes.c_void_p
+    free_acl.argtypes = (ctypes.c_void_p,)
+    free_acl.restype = ctypes.c_int
+
+    # Darwin acl_get_fd queries the extended ACL on this open object.
+    # A missing ACL is ENOENT; other errors do not establish absence.
+    ctypes.set_errno(0)
+    acl = get_acl(fd)
+    if acl:
+        free_acl(acl)
+        raise ValueError("install directory must not have an extended ACL")
+    error = ctypes.get_errno()
+    if error != errno.ENOENT:
+        raise ValueError(f"cannot verify whether the install directory has an extended ACL: {os.strerror(error)}")
+
+
 def install(snapshot, prefix, architecture):
     prefix = prefix.absolute()
     if prefix.name in ("", ".", ".."):
         raise ValueError("choose a new prefix directory")
-    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameatx_np", None)
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameatx_np", None)
     if rename is None:
         raise ValueError("atomic no-replace installation is unavailable on this host")
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
@@ -46,10 +70,19 @@ def install(snapshot, prefix, architecture):
         parent_info = os.fstat(parent_fd)
         if parent_info.st_uid != os.geteuid() or parent_info.st_mode & 0o022:
             raise ValueError("install parent must be owned by you and not writable by others")
+        # Unix mode bits alone do not constrain an inheritable Darwin ACL.
+        require_no_extended_acl(libc, parent_fd)
         staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent))
         identity = staging.lstat()
         try:
             staging.chmod(0o700)
+            stage_fd = os.open(staging.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            try:
+                if not os.path.samestat(identity, os.fstat(stage_fd)):
+                    raise ValueError("install staging directory changed")
+                require_no_extended_acl(libc, stage_fd)
+            finally:
+                os.close(stage_fd)
             # Create parents before children and restore owner traversal even
             # when the inherited umask removes owner permission bits.
             for directory in ("bin", "notices", "notices/crossterm", "notices/models-dev"):
@@ -70,6 +103,7 @@ def install(snapshot, prefix, architecture):
                 identity, os.stat(staging.name, dir_fd=parent_fd, follow_symlinks=False),
             ):
                 raise ValueError("install parent or staging directory changed")
+            require_no_extended_acl(libc, parent_fd)
             # Darwin RENAME_EXCL: do not silently fall back to a replacing rename.
             if rename(parent_fd, os.fsencode(staging.name), parent_fd, os.fsencode(prefix.name), 0x00000004):
                 error = ctypes.get_errno()
