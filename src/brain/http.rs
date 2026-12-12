@@ -92,7 +92,30 @@ fn is_retryable_pre_send_error(error: &ureq::Error) -> bool {
 }
 
 fn send_with_pre_send_retry<T>(
+    send: impl FnMut() -> Result<T, ureq::Error>,
+) -> Result<T, ureq::Error> {
+    retry_pre_send(send, std::thread::sleep)
+}
+
+fn send_cancellable_with_pre_send_retry<T>(
+    cancellation: Option<&AtomicBool>,
     mut send: impl FnMut() -> Result<T, ureq::Error>,
+    wait: impl FnMut(Duration),
+) -> Result<Option<T>, ureq::Error> {
+    retry_pre_send(
+        || {
+            if task_cancellation_requested(cancellation) {
+                return Ok(None);
+            }
+            send().map(Some)
+        },
+        wait,
+    )
+}
+
+fn retry_pre_send<T>(
+    mut send: impl FnMut() -> Result<T, ureq::Error>,
+    mut wait: impl FnMut(Duration),
 ) -> Result<T, ureq::Error> {
     let mut retries = 0;
     loop {
@@ -100,7 +123,7 @@ fn send_with_pre_send_retry<T>(
             Ok(response) => return Ok(response),
             Err(error) if retries < MAX_PRE_SEND_RETRIES && is_retryable_pre_send_error(&error) => {
                 retries += 1;
-                std::thread::sleep(PRE_SEND_RETRY_DELAY);
+                wait(PRE_SEND_RETRY_DELAY);
             }
             Err(error) => return Err(error),
         }
@@ -420,7 +443,7 @@ where
     if body.len() > MAX_MODEL_REQUEST_BYTES {
         return Err(ModelError::RequestTooLarge);
     }
-    let response = send_with_pre_send_retry(|| {
+    let send = || {
         let request = agent.post(endpoint);
         let request = if cancellation.is_some() {
             request
@@ -445,9 +468,11 @@ where
                 request.header(*name, *value)
             });
         request.send(body)
-    });
+    };
+    let response = send_cancellable_with_pre_send_retry(cancellation, send, std::thread::sleep);
     let response = match response {
-        Ok(response) => response,
+        Ok(Some(response)) => response,
+        Ok(None) => return Ok(()),
         Err(error) if is_cancelled_poll_timeout(&error, cancellation) => return Ok(()),
         Err(ureq::Error::StatusCode(status)) => {
             return Err(ModelError::ProviderHttpStatus(provider, status));
@@ -822,6 +847,60 @@ mod transport_configuration_tests {
             &ureq::Error::Timeout(ureq::Timeout::PerRead),
             Some(&cancellation)
         ));
+    }
+
+    #[test]
+    fn cancellation_prevents_a_send_after_pre_send_retry_backoff() {
+        let cancellation = AtomicBool::new(false);
+        let attempts = Cell::new(0);
+        let waits = Cell::new(0);
+
+        let outcome: Option<()> = send_cancellable_with_pre_send_retry(
+            Some(&cancellation),
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(ureq::Error::ConnectionFailed)
+            },
+            |delay| {
+                assert_eq!(delay, PRE_SEND_RETRY_DELAY);
+                waits.set(waits.get() + 1);
+                cancellation.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome, None);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(waits.get(), 1);
+    }
+
+    #[test]
+    fn cancellation_aware_pre_send_retry_keeps_the_backoff_when_not_cancelled() {
+        let cancellation = AtomicBool::new(false);
+        let attempts = Cell::new(0);
+        let waits = Cell::new(0);
+
+        let outcome = send_cancellable_with_pre_send_retry(
+            Some(&cancellation),
+            || {
+                let attempt = attempts.get() + 1;
+                attempts.set(attempt);
+                if attempt == 1 {
+                    Err(ureq::Error::ConnectionFailed)
+                } else {
+                    Ok("response")
+                }
+            },
+            |delay| {
+                assert_eq!(delay, PRE_SEND_RETRY_DELAY);
+                waits.set(waits.get() + 1);
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome, Some("response"));
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(waits.get(), 1);
     }
 
     #[test]
