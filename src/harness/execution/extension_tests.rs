@@ -122,7 +122,7 @@ fn approved_registered_dispatch_revalidates_and_invokes_once_per_approval() {
             .to_owned()
     }
 
-    let workspace = crate::test_support::TempDir::with_prefix("krypper-extension-approval-");
+    let workspace = crate::test_support::TempDir::with_prefix("rejentt-extension-approval-");
     let mut session = TaskSession::new_in_workspace(workspace.path()).expect("workspace session");
     let task_id = session.create_task("approved extension").id();
     let turn_id = {
@@ -206,7 +206,7 @@ fn denial_schema_failure_and_revocation_during_prompt_never_invoke_handler() {
         "unexpected".to_owned()
     }
 
-    let workspace = crate::test_support::TempDir::with_prefix("krypper-extension-denial-");
+    let workspace = crate::test_support::TempDir::with_prefix("rejentt-extension-denial-");
     let mut session = TaskSession::new_in_workspace(workspace.path()).expect("workspace session");
     let task_id = session.create_task("denied extension").id();
     let turn_id = {
@@ -402,7 +402,7 @@ fn managed_workspace_change_during_prompt_denies_the_effect() {
         "unexpected".to_owned()
     }
 
-    let workspace = crate::test_support::TempDir::with_prefix("krypper-extension-revision-");
+    let workspace = crate::test_support::TempDir::with_prefix("rejentt-extension-revision-");
     let mut session = TaskSession::new_in_workspace(workspace.path()).expect("workspace session");
     let task_id = session.create_task("approved extension").id();
     let turn_id = {
