@@ -18,7 +18,7 @@ it through `Tools/workspace-safety`. The runner must never receive a writable
 descriptor or mount of the authorized host workspace. The current bounded
 profile is explicitly draft-only and discards its copy on exit; there is no
 promotion implementation today. [Current profile contract](offline-cargo-profile.md#draft-disposable-bounded-workspace-profile),
-[runner setup](../src/bin/krypper-sandbox-runner.rs#L74-L105),
+[runner setup](../src/bin/rejentt-sandbox-runner.rs#L74-L105),
 [Tools registry effects](../src/tools/registry.rs#L500-L540)
 
 The existing copy path best preserves the Product boundary: the workspace
@@ -28,13 +28,13 @@ authorization would change the host workspace.
 OverlayFS is a possible later staging backend, but needs extra host contracts
 and an export design. A writable host bind would let payload code mutate the
 workspace without going through Tools and should be rejected. [Product mount
-construction](../crates/krypper-sandbox/src/sandbox.rs#L233-L260),
+construction](../crates/rejentt-sandbox/src/sandbox.rs#L233-L260),
 [Bubblewrap bind semantics](https://github.com/containers/bubblewrap/blob/v0.11.0/bwrap.xml)
 
 ## Current Product behavior and limits
 
 The bounded profile pins the captured workspace as a read-only FD bind at
-`/run/krypper-workspace-source` and mounts a separate 256 MiB tmpfs at
+`/run/rejentt-workspace-source` and mounts a separate 256 MiB tmpfs at
 `/workspace`. The trusted runner copies into that tmpfs before acknowledging
 setup or starting the payload. Its copy limits are 32 MiB per file, 128 MiB
 total copied data, 8,192 entries, and depth 32. It verifies source identities
@@ -42,10 +42,10 @@ and metadata during the copy, rejects mount crossings and special files,
 preserves symlink entries, and keeps only regular-file data plus executable
 bits; directory modes become `0700`. The code explicitly says this checked copy
 is neither a filesystem transaction nor an atomic source snapshot. When the
-sandbox exits, its workspace changes are discarded. [Mount sizes and paths](../crates/krypper-sandbox/src/runner_contract.rs#L13-L24),
-[bounded copy contract and limits](../crates/krypper-sandbox/src/bounded_workspace.rs#L12-L49),
-[copy and metadata policy](../crates/krypper-sandbox/src/bounded_workspace.rs#L221-L313),
-[source link-count check and per-path copy](../crates/krypper-sandbox/src/bounded_workspace.rs#L80-L101),
+sandbox exits, its workspace changes are discarded. [Mount sizes and paths](../crates/rejentt-sandbox/src/runner_contract.rs#L13-L24),
+[bounded copy contract and limits](../crates/rejentt-sandbox/src/bounded_workspace.rs#L12-L49),
+[copy and metadata policy](../crates/rejentt-sandbox/src/bounded_workspace.rs#L221-L313),
+[source link-count check and per-path copy](../crates/rejentt-sandbox/src/bounded_workspace.rs#L80-L101),
 [draft profile behavior](offline-cargo-profile.md#draft-disposable-bounded-workspace-profile)
 
 Regular files are created anew per path in the tmpfs, so source hard-link
@@ -53,14 +53,14 @@ identity is not preserved. The source's link count is part of the snapshot
 stamp, but this is a consistency check, not hard-link reconstruction. A v1
 promoter should reject changed source paths with multiple links and reject
 payload-created hard-link relationships, or define and disclose explicit
-normalization to independent files. [Snapshot stamp](../crates/krypper-sandbox/src/bounded_workspace.rs#L80-L101),
-[exclusive per-path file creation](../crates/krypper-sandbox/src/bounded_workspace.rs#L285-L313)
+normalization to independent files. [Snapshot stamp](../crates/rejentt-sandbox/src/bounded_workspace.rs#L80-L101),
+[exclusive per-path file creation](../crates/rejentt-sandbox/src/bounded_workspace.rs#L285-L313)
 
 Workspace mutation is already owned by TaskSession and Tools. The registry
 classifies `create_directory`, `create_file`, `replace_text`, and `apply_patch`
 as workspace mutations requiring existing task authorization. The current
 workspace-safety APIs are path-relative, reject symlink traversal for mutation,
-protect `.git` and `.krypper`, and limit text files to 1 MiB. They do not expose
+protect `.git` and `.rejentt`, and limit text files to 1 MiB. They do not expose
 delete, rename, symlink creation, binary replacement, or arbitrary mode changes
 as TaskSession workspace operations. [Registry](../src/tools/registry.rs#L508-L535),
 [path protection](../src/tools/workspace_safety/paths.rs#L114-L129),
@@ -78,8 +78,8 @@ rejected or reported unsupported, never silently omitted.
 
 | Approach | How it stages writes | Main constraints | Assessment |
 | --- | --- | --- | --- |
-| OverlayFS / Bubblewrap overlay | Reads merge from a lower tree; writes and deletions land in an upper tree. OverlayFS copies lower objects up on write and represents lower-file removals with whiteouts or opaque directories. [Kernel OverlayFS docs](https://docs.kernel.org/filesystems/overlayfs.html) | Bubblewrap added `--overlay`, `--tmp-overlay`, `--ro-overlay`, and `--overlay-src` in 0.11.0; Product's fixed contract is Bubblewrap 0.10.0 or a compatible build for its existing options. Overlay options are unavailable in setuid Bubblewrap. An exportable upper requires explicit `--overlay`, not `--tmp-overlay`: the latter stores writes in a hidden backing location inaccessible to the host and child, while the child still sees its writes through the merged mount. Those hidden writes cannot be exported afterward. The work directory must be empty and on the upper's filesystem; the upper filesystem needs OverlayFS-compatible xattrs and `d_type`. Bwrap's overlay options take host paths, while Product currently pins the lower with an FD bind. [Bubblewrap 0.11.0 release](https://github.com/containers/bubblewrap/releases/tag/v0.11.0), [Bubblewrap 0.11.0 overlay options](https://github.com/containers/bubblewrap/blob/v0.11.0/bwrap.xml), [Product host contract](offline-cargo-profile.md#required-host-capabilities), [Product pinned bind](../crates/krypper-sandbox/src/sandbox.rs#L233-L251) | Potentially reduces eager copying, but requires a new Bubblewrap and kernel capability contract, pinned-lower handling, a bounded upper exporter that understands OverlayFS metadata, and new host evidence. Keep as a later alternative only if copy cost justifies it. |
-| Existing bounded copy plus trusted diff export | Copies the pinned, read-only lower into an empty tmpfs; the payload writes only to the copy. A trusted component compares the final copy against a baseline manifest and submits bounded changes to TaskSession/Tools. | No diff export or promotion exists now. The exporter needs its own limits and must treat the payload's files and paths as untrusted. TaskSession mutation APIs support a narrower set of changes than the sandbox can create. The revision fence serializes managed writes against process runs that hold a shared lease; it does not observe direct host writes, and current file/list/search reads do not acquire a shared lease. [Copy contract](../crates/krypper-sandbox/src/bounded_workspace.rs#L20-L49), [revision fence](../src/core/task.rs#L738-L740), [TaskSession writes](../src/core/lifecycle/session/workspace.rs#L225-L400), [unleased TaskSession reads](../src/core/lifecycle/session/workspace.rs#L135-L212) | Recommended. It reuses the already pinned source, tmpfs quota, and trusted Tools effect boundary. Add a snapshot-time baseline manifest and a bounded post-run exporter; do not treat a payload-generated patch as trusted or authorized. |
+| OverlayFS / Bubblewrap overlay | Reads merge from a lower tree; writes and deletions land in an upper tree. OverlayFS copies lower objects up on write and represents lower-file removals with whiteouts or opaque directories. [Kernel OverlayFS docs](https://docs.kernel.org/filesystems/overlayfs.html) | Bubblewrap added `--overlay`, `--tmp-overlay`, `--ro-overlay`, and `--overlay-src` in 0.11.0; Product's fixed contract is Bubblewrap 0.10.0 or a compatible build for its existing options. Overlay options are unavailable in setuid Bubblewrap. An exportable upper requires explicit `--overlay`, not `--tmp-overlay`: the latter stores writes in a hidden backing location inaccessible to the host and child, while the child still sees its writes through the merged mount. Those hidden writes cannot be exported afterward. The work directory must be empty and on the upper's filesystem; the upper filesystem needs OverlayFS-compatible xattrs and `d_type`. Bwrap's overlay options take host paths, while Product currently pins the lower with an FD bind. [Bubblewrap 0.11.0 release](https://github.com/containers/bubblewrap/releases/tag/v0.11.0), [Bubblewrap 0.11.0 overlay options](https://github.com/containers/bubblewrap/blob/v0.11.0/bwrap.xml), [Product host contract](offline-cargo-profile.md#required-host-capabilities), [Product pinned bind](../crates/rejentt-sandbox/src/sandbox.rs#L233-L251) | Potentially reduces eager copying, but requires a new Bubblewrap and kernel capability contract, pinned-lower handling, a bounded upper exporter that understands OverlayFS metadata, and new host evidence. Keep as a later alternative only if copy cost justifies it. |
+| Existing bounded copy plus trusted diff export | Copies the pinned, read-only lower into an empty tmpfs; the payload writes only to the copy. A trusted component compares the final copy against a baseline manifest and submits bounded changes to TaskSession/Tools. | No diff export or promotion exists now. The exporter needs its own limits and must treat the payload's files and paths as untrusted. TaskSession mutation APIs support a narrower set of changes than the sandbox can create. The revision fence serializes managed writes against process runs that hold a shared lease; it does not observe direct host writes, and current file/list/search reads do not acquire a shared lease. [Copy contract](../crates/rejentt-sandbox/src/bounded_workspace.rs#L20-L49), [revision fence](../src/core/task.rs#L738-L740), [TaskSession writes](../src/core/lifecycle/session/workspace.rs#L225-L400), [unleased TaskSession reads](../src/core/lifecycle/session/workspace.rs#L135-L212) | Recommended. It reuses the already pinned source, tmpfs quota, and trusted Tools effect boundary. Add a snapshot-time baseline manifest and a bounded post-run exporter; do not treat a payload-generated patch as trusted or authorized. |
 | Writable host bind | Binds the authorized workspace directly into the sandbox read-write; payload writes immediately affect host files. Bubblewrap's `--bind` mounts a host path into the sandbox. [Bubblewrap bind option](https://github.com/containers/bubblewrap/blob/v0.11.0/bwrap.xml) | No staging or diff gate. Payload filesystem syscalls bypass TaskSession/Tools path rules, protected metadata checks, quotas, revision tracking, and per-operation outcomes. There is no bounded multi-file recovery boundary. | Reject. It violates the required effect authority and turns sandbox execution into direct workspace write access. |
 
 ### OverlayFS and namespace details
@@ -93,7 +93,7 @@ lists OverlayFS as mountable by a process with `CAP_SYS_ADMIN` in the user
 namespace that owns its mount namespace, since Linux 5.11. This makes a
 trusted setup-time overlay mount a candidate without enabling nested namespaces
 for the payload, but does not prove that a host kernel, policy, filesystem, or
-Bubblewrap build will permit it. [Product namespace command](../crates/krypper-sandbox/src/sandbox.rs#L145-L195),
+Bubblewrap build will permit it. [Product namespace command](../crates/rejentt-sandbox/src/sandbox.rs#L145-L195),
 [Linux user namespace mount permissions](https://man7.org/linux/man-pages/man7/user_namespaces.7.html)
 
 OverlayFS requires the work directory and upper directory to share a
@@ -142,8 +142,8 @@ host writes. [Bubblewrap path arguments](https://github.com/containers/bubblewra
    the in-namespace tmpfs must stay available, because it would also kill the
    runner and tear down the mount namespace. Nor does the separate Full Access
    process-group/pipe cleanup flag prove that the bounded payload tree is
-   quiescent. [Bounded run cleanup order](../crates/krypper-sandbox/src/linux/contained_run.rs#L243-L253),
-   [whole-cgroup cleanup](../crates/krypper-sandbox/src/linux/cgroup.rs#L267-L295),
+   quiescent. [Bounded run cleanup order](../crates/rejentt-sandbox/src/linux/contained_run.rs#L243-L253),
+   [whole-cgroup cleanup](../crates/rejentt-sandbox/src/linux/cgroup.rs#L267-L295),
    [Full Access cleanup limitation](process-execution-safety.md#L288-L293)
 
    The promotion design must therefore provide a separate payload-only
@@ -164,10 +164,10 @@ host writes. [Bubblewrap path arguments](https://github.com/containers/bubblewra
 
    The current copy manifest checks source metadata during copying but does not
    retain content hashes or implement a post-run diff.
-   [Runner payload exec](../src/bin/krypper-sandbox-runner.rs#L185-L201),
-   [mount namespace and tmpfs setup](../crates/krypper-sandbox/src/sandbox.rs#L180-L260),
-   [current snapshot manifest](../crates/krypper-sandbox/src/bounded_workspace.rs#L80-L128),
-   [copy completion](../crates/krypper-sandbox/src/bounded_workspace.rs#L190-L218)
+   [Runner payload exec](../src/bin/rejentt-sandbox-runner.rs#L185-L201),
+   [mount namespace and tmpfs setup](../crates/rejentt-sandbox/src/sandbox.rs#L180-L260),
+   [current snapshot manifest](../crates/rejentt-sandbox/src/bounded_workspace.rs#L80-L128),
+   [copy completion](../crates/rejentt-sandbox/src/bounded_workspace.rs#L190-L218)
 
 3. **Apply only through TaskSession and Tools.** Add one explicit registered
    mutation operation whose request/authorization is bound to the exact change
@@ -194,7 +194,7 @@ host writes. [Bubblewrap path arguments](https://github.com/containers/bubblewra
    atomically visible. A conservative first version can support only
    new directories, new UTF-8 files up to 1 MiB, and eligible UTF-8 file
    updates up to 1 MiB. It should reject deletes, renames, binaries, symlinks,
-   unsupported modes, hard-link topology changes and all `.git`/`.krypper`
+   unsupported modes, hard-link topology changes and all `.git`/`.rejentt`
    paths. Add later mutation types only with their own reviewed Tools contracts.
    [TaskSession and Tools
    separation](../src/core/lifecycle/session/workspace.rs#L225-L400),

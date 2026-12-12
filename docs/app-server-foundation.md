@@ -31,8 +31,8 @@ commands.
 
 ```sh
 printf '%s\n' '{"request_id":1,"version":1,"method":"initialize"}' |
-  cargo run --locked --no-default-features --features app-server --bin krypper-app-server
-cargo test --locked --no-default-features --features app-server --bin krypper-app-server --test app_server
+  cargo run --locked --no-default-features --features app-server --bin rejentt-app-server
+cargo test --locked --no-default-features --features app-server --bin rejentt-app-server --test app_server
 ```
 
 Direct CLI and TUI builds remain independently usable. No JavaScript runtime or
@@ -61,7 +61,7 @@ Build the optional probe and the example together, then run the example
 in the same Cargo output directory:
 
 ```sh
-cargo build --locked --no-default-features --features app-server --bin krypper-app-server --example app_server_probe
+cargo build --locked --no-default-features --features app-server --bin rejentt-app-server --example app_server_probe
 cargo run --locked --no-default-features --features app-server --example app_server_probe
 ```
 

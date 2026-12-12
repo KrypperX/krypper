@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a user outcome that current Krypper behavior does not support.
+description: Propose a user outcome that current Rejentt behavior does not support.
 title: "[feature]: "
 labels:
   - enhancement
@@ -15,7 +15,7 @@ body:
     id: baseline
     attributes:
       label: Current behavior and existing functionality
-      description: Describe what Krypper does today and why it does not meet this need. Link related issues or pull requests.
+      description: Describe what Rejentt does today and why it does not meet this need. Link related issues or pull requests.
     validations:
       required: true
   - type: textarea

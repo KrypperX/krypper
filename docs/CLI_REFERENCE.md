@@ -2,10 +2,9 @@
 
 Rejentt is a local Rust command-line tool and in-process task runtime. Workspace operations run locally; explicitly selected hosted model providers require network access.
 
-Rejentt was previously named Krypper. Existing binary names (`krypper`,
-`krypper-tui`, `krypper-app-server`, and `krypper-sandbox-runner`), the
-`KRYPPER_*` environment variables, the per-user `krypper` configuration
-directory, and `.krypper` workspace metadata locations remain unchanged.
+Rejentt uses the `rejentt` binary and Rust crate names. Configuration,
+environment variables, workspace metadata, and release artifacts use the
+Rejentt identity.
 
 See [DEVELOPMENT.md](../DEVELOPMENT.md) for the current code layout, proposed
 module boundaries, observability contract, and migration rules.
@@ -26,17 +25,17 @@ mkdir -p "task workspace"
 cargo run -- task --goal "Summarize the brief" --max-actions 3 --workspace "task workspace"
 ```
 
-The release binary is `target/release/krypper`. Run it with the directory you
+The release binary is `target/release/rejentt`. Run it with the directory you
 want to work in as the process current directory. For example, to list another
-workspace, run `/path/to/krypper/target/release/krypper list` after changing to
+workspace, run `/path/to/rejentt/target/release/rejentt list` after changing to
 that workspace.
 
 To install just the main CLI from a checkout into a separate user-owned
 directory, run from the repository root:
 
 ```sh
-cargo install --path . --bin krypper --locked --root "$HOME/.local/krypper"
-"$HOME/.local/krypper/bin/krypper" --version
+cargo install --path . --bin rejentt --locked --root "$HOME/.local/rejentt"
+"$HOME/.local/rejentt/bin/rejentt" --version
 ```
 
 `--version` prints the built package version, not the Git commit. The main-only
@@ -46,14 +45,14 @@ offline process actions. On Linux, if you use the
 into the same root so the CLI can find its sibling runner:
 
 ```sh
-cargo install --path . --bin krypper --bin krypper-sandbox-runner --locked --root "$HOME/.local/krypper"
+cargo install --path . --bin rejentt --bin rejentt-sandbox-runner --locked --root "$HOME/.local/rejentt"
 ```
 
 Installing the runner does not replace the profile's host and configuration
 prerequisites. Use the same install root to remove the installed binaries:
 
 ```sh
-cargo uninstall --root "$HOME/.local/krypper" krypper
+cargo uninstall --root "$HOME/.local/rejentt" rejentt
 ```
 
 This removes the binaries installed by Cargo, not workspace files or Rejentt
@@ -98,16 +97,16 @@ The default permission mode is `ask`. Save a per-user preference or override it
 for one task:
 
 ```sh
-krypper setup --permission-mode ask
-krypper setup --permission-mode risk-based
-krypper setup --permission-mode full-access
-krypper setup --offline-process --toolchain-root /opt/krypper/toolchain --registry-root /opt/krypper/cargo/registry
-krypper task --goal "Review this workspace" --max-actions 5 --permission-mode ask
-krypper task --goal "Review and test this workspace" --max-actions 5 --sandbox-profile offline
+rejentt setup --permission-mode ask
+rejentt setup --permission-mode risk-based
+rejentt setup --permission-mode full-access
+rejentt setup --offline-process --toolchain-root /opt/rejentt/toolchain --registry-root /opt/rejentt/cargo/registry
+rejentt task --goal "Review this workspace" --max-actions 5 --permission-mode ask
+rejentt task --goal "Review and test this workspace" --max-actions 5 --sandbox-profile offline
 ```
 
 The permission preference is stored in a separate per-user file, independent of
-provider credentials and model defaults. `KRYPPER_CONFIG`, workspace files,
+provider credentials and model defaults. `REJENTT_CONFIG`, workspace files,
 model output, and checkpoints cannot select or elevate a permission mode.
 `task --no-config` uses Ask unless the task has an explicit `--permission-mode`.
 The active mode is printed before the task runs. It is chosen for each
@@ -120,9 +119,9 @@ profile only when its trusted host configuration is present. Ask requires a
 trusted exact-action prompt where an effect supports one; unknown Full Access
 effects remain unavailable. Offline process tools stay unavailable unless the
 task opts in with `--sandbox-profile offline`. Configure private user-level
-toolchain and offline registry roots with `krypper setup --offline-process
+toolchain and offline registry roots with `rejentt setup --offline-process
 --toolchain-root PATH --registry-root PATH`; setup validates existing roots but
-does not install files. The configuration ignores `KRYPPER_CONFIG` and
+does not install files. The configuration ignores `REJENTT_CONFIG` and
 workspace contents. The task workspace and both host roots must be disjoint,
 and neither host root may overlap the private per-user settings directory that
 stores credentials and provider profiles. The private settings file must also
@@ -133,7 +132,7 @@ paths overlap. Mounted toolchain and registry contents are read-only but remain
 readable by sandboxed Cargo/Rustc and model-controlled
 build code; do not put secrets in those roots. A
 workspace rooted at the user's home directory is therefore rejected when it
-contains that settings file. `krypper setup --status` reports whether the
+contains that settings file. `rejentt setup --status` reports whether the
 profile is configured and describes the settings-directory and per-task
 workspace checks. This process profile is Linux-only.
 Here, `offline` applies only to Rejentt process actions; model/provider
@@ -149,7 +148,7 @@ are configured. Missing TTY or denied approval prevents dispatch. Full Access
 does not auto-grant either sandbox process action: fixed Cargo still requires
 its exact per-action prompt, and direct argv remains unavailable in Full Access.
 A resumed task needs the profile flag again and receives new one-shot grants.
-`krypper setup --status`
+`rejentt setup --status`
 continues to report the selected permission mode and Linux host-process path.
 
 Full Access is Linux-only and applies to the registered direct-argv host
@@ -260,7 +259,7 @@ increasing sequence numbers and deduplicated activity-position updates. This
 CLI option exports task metadata; it does not stream model response text or
 tool output. Use `--model-usage-jsonl` separately for provider usage records.
 
-For scripts, use `krypper task --json` (with the usual task arguments). While
+For scripts, use `rejentt task --json` (with the usual task arguments). While
 running a task, stdout contains only versioned event JSONL, one JSON object
 per line; prompts, observations, summaries, and diagnostics go to stderr.
 The events are the same metadata-only projection as `--stream-events-jsonl`.
@@ -318,7 +317,7 @@ Add `--stream-text-jsonl` with `--json` to receive provider text while a model
 decision is in progress:
 
 ```sh
-krypper task --goal "Summarize the brief" --max-actions 3 \
+rejentt task --goal "Summarize the brief" --max-actions 3 \
   --json --stream-text-jsonl
 ```
 
@@ -338,14 +337,14 @@ Anthropic thinking and signature deltas, prompts, and tool results are not
 included. Unsupported providers, verified mode, and automatic fallback are
 rejected before a provider request.
 
-The built-in Gemini route separately supports `KRYPPER_GEMINI_STREAM=1`
+The built-in Gemini route separately supports `REJENTT_GEMINI_STREAM=1`
 for native streamed decisions. It does not emit `--stream-text-jsonl` previews.
 Leave the variable unset to keep the ordinary non-streaming route; configured
 Gemini profiles are always non-streaming. Incomplete streams do not yield an
 action or trigger a retry through the non-streaming route.
 
 The built-in Groq Chat Completions route separately supports
-`KRYPPER_GROQ_STREAM=1` (or `true`) for `openai/gpt-oss-120b`. Other Groq
+`REJENTT_GROQ_STREAM=1` (or `true`) for `openai/gpt-oss-120b`. Other Groq
 models, configured provider profiles, and custom compatible endpoints remain
 non-streaming. It keeps the fixed Groq endpoint and does not emit
 `--stream-text-jsonl` previews. Groq returns an action only after one
@@ -354,7 +353,7 @@ stream completion; a
 partial stream fails without retrying through the ordinary route. Local
 fixtures do not establish compatibility for every Groq model.
 
-The experimental DeepSeek opt-in, `KRYPPER_DEEPSEEK_STREAM=1` (or `true`),
+The experimental DeepSeek opt-in, `REJENTT_DEEPSEEK_STREAM=1` (or `true`),
 applies only to the built-in Chat Completions route for `deepseek-flash` and
 explicitly disables thinking for that request. Other models, configured
 profiles, and the default remain non-streaming. The adapter preserves usage
@@ -365,7 +364,7 @@ Only local fixtures were run; live compatibility has not been verified.
 
 ### Read and replay saved task history (read-only)
 
-Run `krypper task-history CHECKPOINT [--format snapshot|events] [--limit N]
+Run `rejentt task-history CHECKPOINT [--format snapshot|events] [--limit N]
 [--after CURSOR] [--cursor-errors json]` from the workspace that owns the checkpoint. The command
 reads only an existing, validated, single-task checkpoint; it does not start a
 turn, load a provider, ask for approval, or repeat any action. The default
@@ -440,7 +439,7 @@ text is removed and the structured observations still exceed the limit, the
 model decision fails with `context_too_large`. This creates a model-facing
 copy and does not alter the authoritative TaskSession observations or workspace output.
 For each request that was compacted, stderr receives a
-`KRYPPER_CONTEXT_COMPACTION` JSON record with original and sent byte counts,
+`REJENTT_CONTEXT_COMPACTION` JSON record with original and sent byte counts,
 compacted field count, and omitted byte count. The record contains no prompt or
 workspace text.
 
@@ -551,7 +550,7 @@ final check.
 Before commit, Rejentt rechecks a staged file's inode before removing it and
 reports when cleanup fails. An external process with write access to the target
 directory may still race the check and unlink. Abrupt termination may leave a
-hidden `.krypper-replace-<UUID>` file in the target directory. Rejentt does not
+hidden `.rejentt-replace-<UUID>` file in the target directory. Rejentt does not
 sweep matching names automatically because a name alone cannot prove that a file
 is stale or owned by Rejentt; inspect such files before removing them.
 
@@ -684,7 +683,7 @@ Use `--provider cloudflare` for direct Workers AI calls with `@cf/...` model IDs
 
 To enter Cloudflare values without putting the token in shell history or writing it to a file, run `source scripts/cloudflare-workers-ai-env.sh` from the repository root. The helper exports credentials and the optional gateway ID in the current Bash session; run `unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_AI_GATEWAY_ID` when finished. The inference endpoint requires an Account API token with `Workers AI - Read`. AI Gateway management permissions apply to gateway configuration and logs, not model inference. See Cloudflare's [Workers AI REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) and [AI Gateway REST API guide](https://developers.cloudflare.com/ai-gateway/usage/rest-api/) for setup and model ID formats.
 
-Pass `--model-usage-jsonl` to a model-backed task to emit one `KRYPPER_MODEL_USAGE` JSON record per decision to stderr. Compatible providers can report prompt, completion and total token counts; absent fields are `null`. When the provider reports compatible usage details, the record also includes `cached_prompt_tokens` or `reasoning_completion_tokens`. Unknown details are omitted, and known zero values are preserved. These details are subsets of the prompt or completion counts; do not add them to the total. The record also includes decision latency and contains no prompt, response text or credentials. This option is useful for evaluations and requires an OpenAI-compatible provider such as Cloudflare Workers AI.
+Pass `--model-usage-jsonl` to a model-backed task to emit one `REJENTT_MODEL_USAGE` JSON record per decision to stderr. Compatible providers can report prompt, completion and total token counts; absent fields are `null`. When the provider reports compatible usage details, the record also includes `cached_prompt_tokens` or `reasoning_completion_tokens`. Unknown details are omitted, and known zero values are preserved. These details are subsets of the prompt or completion counts; do not add them to the total. The record also includes decision latency and contains no prompt, response text or credentials. This option is useful for evaluations and requires an OpenAI-compatible provider such as Cloudflare Workers AI.
 
 Add `--task-model-usage-events` with `--json` and an explicit built-in
 Ollama, OpenAI Responses or OpenAI-compatible provider and model to receive a
@@ -713,11 +712,11 @@ is the only output failure, the normal task report on stderr is printed before
 the usage delivery error is returned. If a later output write also fails, the
 normal report may be absent even if a pause checkpoint was saved. Check the task
 state or checkpoint before repeating work. On Linux and macOS the
-recorded viewer (`krypper-tui`) can inspect the validated prefix of a truncated
+recorded viewer (`rejentt-tui`) can inspect the validated prefix of a truncated
 capture with `--recover-incomplete-tail`, without inferring an outcome. See
 `docs/tui-spike.md` in the product repository for build and usage instructions.
 
-For controlled evaluations, pass `--repository-context-json PATH` with a JSON file written by `krypper context`. Rejentt adds it as a separate, untrusted advisory block without changing the task goal. It accepts context objects containing a `snippets` or `modules` array, caps the declared context at 4 KiB and the encoded JSON at 8 KiB, and supports OpenAI-compatible providers. The file's context is sent with the task request. This option cannot be combined with checkpoint or resume options.
+For controlled evaluations, pass `--repository-context-json PATH` with a JSON file written by `rejentt context`. Rejentt adds it as a separate, untrusted advisory block without changing the task goal. It accepts context objects containing a `snippets` or `modules` array, caps the declared context at 4 KiB and the encoded JSON at 8 KiB, and supports OpenAI-compatible providers. The file's context is sent with the task request. This option cannot be combined with checkpoint or resume options.
 
 To compare saved manual routing with automatic routing on isolated fixture
 tasks, see the [model routing evaluation guide](model-routing-evaluation.md).
@@ -843,7 +842,7 @@ files, and guidance changed during a safe read fail before a write.
 ### Opt-in repository context
 
 Embedding code may call
-`krypper::harness::execution::create_plan_with_repository_context` to add one
+`rejentt::harness::execution::create_plan_with_repository_context` to add one
 bounded retrieval step before that existing planning flow. Retrieval derives at
 most three literal goal queries, reuses `TaskSession` tree search and safe file
 reads, and includes at most four snippets, three lines each. Every snippet
@@ -920,7 +919,7 @@ for its local chat tool-call format.
 
 ### Guided per-user setup
 
-Run `krypper setup` from any directory to choose a provider, search the offline
+Run `rejentt setup` from any directory to choose a provider, search the offline
 model catalog, enter credentials, review the selection, and save a default
 model without a TUI.
 The provider list accepts its displayed name or number and marks the saved
@@ -932,12 +931,12 @@ Cloudflare Workers AI direct and Cloudflare AI Gateway are separate choices.
 The catalog is informational and offline; a model ID can also be entered
 manually.
 
-`krypper models` remains offline and uses the embedded snapshot or the user's
-last refreshed cache. `krypper models --refresh` explicitly contacts the
+`rejentt models` remains offline and uses the embedded snapshot or the user's
+last refreshed cache. `rejentt models --refresh` explicitly contacts the
 configured public catalog feeds and atomically saves a verified cache.
 Use `--refresh` to update optional reference prices and feature metadata when
 the sources report them; the ordinary command makes no network requests.
-Human-readable `krypper models` output groups rows into provider tables with
+Human-readable `rejentt models` output groups rows into provider tables with
 model names and IDs, context/output limits, declared tool/reasoning support,
 modalities, reference prices, available features, and status. Unknown values
 stay marked as unknown. `--provenance` also shows catalog origin, age, source
@@ -949,14 +948,14 @@ and do not represent provider invoices. See the
 [provider routing migration guide](provider-routing-migration.md) for the
 backward-compatible config changes.
 
-Use `krypper setup --status` to show provider readiness, the selected route and
+Use `rejentt setup --status` to show provider readiness, the selected route and
 reason, and catalog provenance without printing credentials. Add `--json` for
 a machine-readable status object.
 
 Automatic model choice is per-user and opt-in:
 
 ```sh
-krypper setup --routing-mode automatic
+rejentt setup --routing-mode automatic
 ```
 
 The saved provider/model remains the provider scope anchor. By default, route
@@ -971,7 +970,7 @@ Bounded fallback is a separate opt-in and needs an aggregate estimated-cost
 ceiling:
 
 ```sh
-krypper setup --routing-mode automatic --fallback-budget-usd 0.25
+rejentt setup --routing-mode automatic --fallback-budget-usd 0.25
 ```
 
 The CLI bounds a fallback chain to two additional routes and three provider
@@ -990,13 +989,13 @@ it does not remove an active task's routing record.
 
 Credential prompts do not echo the value. Rejentt stores credentials separately
 from `config.toml`, in an authenticated encrypted envelope in `credentials.json`
-in the user's legacy `krypper` config directory. The encryption key is held in
+in the user's `rejentt` config directory. The encryption key is held in
 the current user's system credential vault: Secret Service on Linux, Keychain
 on macOS, or Windows Credential Manager. The file and its parent directory keep
 their private-permission checks. If the system vault is locked, missing, or
 unavailable, saved credentials fail closed without a plaintext fallback. A
 legacy plaintext file is migrated only after the user explicitly approves the
-prompt in `krypper setup`; replacement is atomic, while old backups and
+prompt in `rejentt setup`; replacement is atomic, while old backups and
 filesystem snapshots are outside Rejentt's control. Credentials are never
 written to the project workspace, printed, or logged.
 
@@ -1005,15 +1004,15 @@ invalid environment value does not fall back to the saved value. `--no-config`
 ignores saved model defaults and saved credentials for one run; provider
 environment variables remain available. Explicit `--model` or `--provider`
 flags ignore the saved model/provider pair but can still use saved credentials.
-`KRYPPER_CONFIG` overrides the model defaults read by `task`; `krypper setup`
+`REJENTT_CONFIG` overrides the model defaults read by `task`; `rejentt setup`
 always writes to the ordinary per-user configuration directory.
 
 ### Browse provider connections
 
-Run `krypper providers` to browse the bundled provider directory without
+Run `rejentt providers` to browse the bundled provider directory without
 configuring a provider, reading credentials, or using the network. Use
-`krypper providers --provider nvidia --json` to inspect a catalog entry;
-use `krypper providers --provider openai` to inspect an existing built-in.
+`rejentt providers --provider nvidia --json` to inspect a catalog entry;
+use `rejentt providers --provider openai` to inspect an existing built-in.
 
 A listed provider is not necessarily connectable through built-in setup.
 The directory reports connection methods only from trusted built-in definitions,
@@ -1024,15 +1023,15 @@ are unchanged.
 
 ### NVIDIA NIM
 
-Choose **NVIDIA NIM** in `krypper setup` and select a model; no endpoint or
+Choose **NVIDIA NIM** in `rejentt setup` and select a model; no endpoint or
 profile file is required for the built-in route. With `NVIDIA_API_KEY` supplied
 by a secure environment, use `--provider nvidia_nim --model <model-id>`.
-Browse the bundled NVIDIA records with `krypper providers --provider nvidia`.
+Browse the bundled NVIDIA records with `rejentt providers --provider nvidia`.
 The underscore in the built-in selector keeps any existing custom profile
 called `nvidia` distinct; its credentials and destination are unchanged.
 When saved by setup, the built-in key uses a separate encrypted credential
-file so older builds released under the Krypper name can still read their
-original credentials. Use the current build's `krypper setup --reset` to
+file so older builds released under the Rejentt name can still read their
+original credentials. Use the current build's `rejentt setup --reset` to
 remove both stores; an older build does not know about the NVIDIA NIM
 credential file. Reset attempts key
 removal in both stores before deleting unrelated settings. If Rejentt cannot
@@ -1047,10 +1046,10 @@ See the [NVIDIA hosted API reference](https://docs.api.nvidia.com/nim/reference/
 
 To connect an endpoint that uses one of Rejentt's existing protocols, create
 `provider-profiles.json` in the ordinary per-user configuration directory
-(`$XDG_CONFIG_HOME/krypper/` or `$HOME/.config/krypper/`). This file is never
-read from `KRYPPER_CONFIG` or the task workspace. On Unix, keep it private with
-mode `0600`; `krypper setup --status` reports the profile count, and
-`krypper setup --reset` removes profiles, defaults, saved credentials, and local provider evidence.
+(`$XDG_CONFIG_HOME/rejentt/` or `$HOME/.config/rejentt/`). This file is never
+read from `REJENTT_CONFIG` or the task workspace. On Unix, keep it private with
+mode `0600`; `rejentt setup --status` reports the profile count, and
+`rejentt setup --reset` removes profiles, defaults, saved credentials, and local provider evidence.
 
 Example OpenAI-compatible profile:
 
@@ -1081,7 +1080,7 @@ fragments, or control characters. Proxies are disabled and redirects are not
 followed.
 
 Hosted profiles use the API key format already defined by their protocol
-adapter. For `id: "my-worker"`, set `KRYPPER_PROVIDER_MY_WORKER_API_KEY` in the
+adapter. For `id: "my-worker"`, set `REJENTT_PROVIDER_MY_WORKER_API_KEY` in the
 environment, or save a value under that exact name in the separate per-user
 `credentials.json`. Environment values override saved values. The profile
 file stores only the fixed credential reference; it cannot define headers,
@@ -1090,7 +1089,7 @@ authentication schemes, aliases, endpoint templates, or code.
 Select a profile explicitly with `--provider my-worker` and a model. A saved
 `provider = "my-worker"` default in the existing model configuration is also
 supported when it is in the ordinary per-user model configuration. A
-`KRYPPER_CONFIG` override can select built-in providers but cannot select a
+`REJENTT_CONFIG` override can select built-in providers but cannot select a
 custom profile; use `--provider` or the per-user model configuration. Either
 choice is the user's explicit opt-in to send task data to that profile.
 `--no-config` ignores saved model defaults and saved credentials;
@@ -1102,9 +1101,9 @@ The JSON schema is versioned and strict. It supports at most 16 profiles and
 64 KiB, rejects unknown fields and built-in selector conflicts, and fails
 before a provider request when a profile is invalid or disabled.
 
-Use `krypper setup --status` to show the saved provider/model and whether a
+Use `rejentt setup --status` to show the saved provider/model and whether a
 credential file exists. It never displays credential values. Use
-`krypper setup --reset` to confirm and remove the per-user defaults, provider
+`rejentt setup --reset` to confirm and remove the per-user defaults, provider
 profiles, credential file, and local provider evidence. Removing a file does not erase copies retained
 by filesystem snapshots or backups.
 
@@ -1123,13 +1122,13 @@ unknown.
 ### Default model from a user configuration file (opt in)
 
 Creating the file below is your opt-in: when it exists and you pass neither
-`--model` nor `--provider`, `krypper task` uses its model selection. Manual
+`--model` nor `--provider`, `rejentt task` uses its model selection. Manual
 mode preserves the configured provider/model exactly; automatic mode uses the
 saved provider as its scope anchor and reports a selected route and reason.
 Without the file, nothing changes.
 
 ```toml
-# ~/.config/krypper/config.toml
+# ~/.config/rejentt/config.toml
 provider = "ollama"   # optional; built-in selector or enabled profile ID
 model = "qwen3"       # required when the file sets anything
 # routing_mode = "automatic"
@@ -1137,15 +1136,15 @@ model = "qwen3"       # required when the file sets anything
 # fallback_budget_micro_usd = "250000"
 ```
 
-- **Location:** `$KRYPPER_CONFIG` (absolute path), else
-  `$XDG_CONFIG_HOME/krypper/config.toml`, else `$HOME/.config/krypper/config.toml`.
+- **Location:** `$REJENTT_CONFIG` (absolute path), else
+  `$XDG_CONFIG_HOME/rejentt/config.toml`, else `$HOME/.config/rejentt/config.toml`.
   Rejentt never reads a configuration file from a task workspace, so repository
   contents cannot choose where your task data is sent.
 - **Precedence:** passing `--model` or `--provider` (alone or together) ignores
   the file entirely; the file's provider is never combined with a flag.
   `--no-config` ignores model defaults and saved credentials for one run.
 - **Visibility:** when the file applies, Rejentt prints
-  `krypper: using model '...' (provider: ...) from <path>` to standard error
+  `rejentt: using model '...' (provider: ...) from <path>` to standard error
   before the task starts.
 - **Format:** a small TOML subset: single-line, quoted `key = "value"`
   assignments, blank lines, and `#` comments. Basic and literal TOML strings are
@@ -1158,14 +1157,14 @@ model = "qwen3"       # required when the file sets anything
   skipped.
 - **Credentials:** never stored in this TOML file. Hosted providers read each
   required value from the environment first, then from the separate per-user
-  `credentials.json` written by `krypper setup`. A hosted provider without the
+  `credentials.json` written by `rejentt setup`. A hosted provider without the
   required values fails before any request.
 
 ## In-process local model decisions (opt in)
 
 In-process callers can explicitly select the same local Ollama adapter used by
-`krypper task --model NAME`. Create
-`krypper::OllamaDecisionSource::new(model, action_budget)` and pass it to
+`rejentt task --model NAME`. Create
+`rejentt::OllamaDecisionSource::new(model, action_budget)` and pass it to
 `run_goal_turn_with_budget`:
 
 ```rust
@@ -1257,7 +1256,7 @@ Build and run the two invocations separately from the repository root:
 
 ```sh
 cargo build --example task_session_process_restore --locked
-STATE_DIR="/path/to/krypper saved task"
+STATE_DIR="/path/to/rejentt saved task"
 cargo run --example task_session_process_restore --locked -- save "$STATE_DIR"
 cargo run --example task_session_process_restore --locked -- resume "$STATE_DIR" "selected after restore.txt" "Created by the fresh turn."
 ```
@@ -1272,7 +1271,7 @@ is responsible for cleanup; the example does not delete caller state.
 
 ## Task lifecycle
 
-`krypper::task_lifecycle` provides `Task`, `TaskSession`, `TaskState`, `Turn`,
+`rejentt::task_lifecycle` provides `Task`, `TaskSession`, `TaskState`, `Turn`,
 and `TurnState` for in-process use. Tasks and turns start as `pending`; valid
 transitions append ordered events, and `Task::events()` and `Turn::events()`
 expose read-only histories. A task creates turns in creation order, transitions

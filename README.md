@@ -32,7 +32,7 @@ Rejentt is a local-first command-line application with an embedded, in-process a
 
 Use it to inspect a workspace, work with files, run bounded task turns, or connect to supported AI model providers. Local workspace operations do not require a hosted model; using a hosted provider requires network access and may send task data to that provider.
 
-Rejentt was previously named Krypper. The existing `krypper` and `krypper-tui` commands and per-user data paths are unchanged during this transition.
+`rejentt` and `rejentt-tui` are the command names. The Rust package and sandbox crate use the same Rejentt identity.
 
 Rejentt is in active development. The capabilities below describe the current product, not a promise of future functionality.
 
@@ -85,17 +85,17 @@ From the bundle directory created by the local installer, without changing `PATH
 
 | Platform | Command |
 | --- | --- |
-| Linux or macOS | `./bin/krypper --version` |
-| Windows PowerShell | `.\bin\krypper.exe --version` |
+| Linux or macOS | `./bin/rejentt --version` |
+| Windows PowerShell | `.\bin\rejentt.exe --version` |
 
 From a source checkout after building:
 
 | Platform | Command |
 | --- | --- |
-| Linux or macOS | `./target/release/krypper --version` |
-| Windows PowerShell | `.\target\release\krypper.exe --version` |
+| Linux or macOS | `./target/release/rejentt --version` |
+| Windows PowerShell | `.\target\release\rejentt.exe --version` |
 
-If Rejentt is already on your `PATH`, run `krypper --version`.
+If Rejentt is already on your `PATH`, run `rejentt --version`.
 
 ### 3. Run your first task without an API key
 
@@ -103,11 +103,11 @@ Use the command that matches how you opened Rejentt above:
 
 | How you opened Rejentt | Command |
 | --- | --- |
-| On `PATH` | `krypper task --no-config --goal "Try Rejentt" --max-actions 1` |
-| Linux or macOS test bundle | `./bin/krypper task --no-config --goal "Try Rejentt" --max-actions 1` |
-| Windows test bundle (PowerShell) | `.\bin\krypper.exe task --no-config --goal "Try Rejentt" --max-actions 1` |
-| Linux or macOS source build | `./target/release/krypper task --no-config --goal "Try Rejentt" --max-actions 1` |
-| Windows source build (PowerShell) | `.\target\release\krypper.exe task --no-config --goal "Try Rejentt" --max-actions 1` |
+| On `PATH` | `rejentt task --no-config --goal "Try Rejentt" --max-actions 1` |
+| Linux or macOS test bundle | `./bin/rejentt task --no-config --goal "Try Rejentt" --max-actions 1` |
+| Windows test bundle (PowerShell) | `.\bin\rejentt.exe task --no-config --goal "Try Rejentt" --max-actions 1` |
+| Linux or macOS source build | `./target/release/rejentt task --no-config --goal "Try Rejentt" --max-actions 1` |
+| Windows source build (PowerShell) | `.\target\release\rejentt.exe task --no-config --goal "Try Rejentt" --max-actions 1` |
 
 At the action prompt, enter `complete Hello from Rejentt`. You should see
 `Task outcome: succeeded`. This example makes no model request and does not edit
@@ -120,11 +120,11 @@ Native Windows can run the caller-directed example above, but its workspace
 backend cannot run model-directed tasks. On Windows, use the Linux workflow
 inside WSL2 for the model-directed task.
 
-Use the same executable to run `setup` (for example, `./bin/krypper setup` from
+Use the same executable to run `setup` (for example, `./bin/rejentt setup` from
 an extracted Linux or macOS bundle). Select a supported provider and model.
 Then follow the [model-backed task instructions](docs/CLI_REFERENCE.md).
 If you are using a bundle, replace `cargo run -- task` in the linked examples
-with `./bin/krypper task` from the bundle directory, or `krypper task` if it is on
+with `./bin/rejentt task` from the bundle directory, or `rejentt task` if it is on
 `PATH`. Keep all task arguments and provider environment settings. When working
 from a different directory, use the absolute path to the bundle executable
 (or use `PATH`). Keep credentials local and check the provider's data handling
@@ -136,13 +136,13 @@ The examples below assume the executable is on your PATH.
 
 | Command | Purpose |
 | --- | --- |
-| `krypper list [path]` | List entries in a workspace directory |
-| `krypper show <path>` | Display a UTF-8 file |
-| `krypper write <path> <text>` | Create a new file |
-| `krypper task --goal <goal> --max-actions <n>` | Run a bounded task |
-| `krypper models` | Browse the offline catalog; refresh and show provenance explicitly |
-| `krypper context --goal <goal>` | Show bounded offline repository context, or an opt-in Rust module map |
-| `krypper setup` | Choose a provider, model, and permission mode for this user |
+| `rejentt list [path]` | List entries in a workspace directory |
+| `rejentt show <path>` | Display a UTF-8 file |
+| `rejentt write <path> <text>` | Create a new file |
+| `rejentt task --goal <goal> --max-actions <n>` | Run a bounded task |
+| `rejentt models` | Browse the offline catalog; refresh and show provenance explicitly |
+| `rejentt context --goal <goal>` | Show bounded offline repository context, or an opt-in Rust module map |
+| `rejentt setup` | Choose a provider, model, and permission mode for this user |
 
 ## Platform support
 
@@ -173,7 +173,7 @@ Ask is the default permission mode. Workspace restrictions, provider routing, cr
 <details>
 <summary>Provider configuration, credentials, routing, and Cloudflare setup</summary>
 
-Run `krypper setup` from any directory to choose a provider, search the offline model catalog, review the selection, and save your default model. On later runs, press Enter to keep the saved provider, model, or credential; model choices show names and IDs. Credential input is hidden. Saved provider values are encrypted in the per-user config file with a key stored in the system credential vault; if that vault is locked or unavailable, Rejentt fails closed and does not use a plaintext copy. Existing plaintext credential files require explicit consent in `krypper setup` before migration. Environment variables override saved credentials. Use `krypper setup --status` or `krypper setup --status --json` to inspect routing/readiness without showing credential values. Automatic routing is opt-in with `krypper setup --routing-mode automatic`; cross-provider data transfer and bounded fallback require separate flags. Choose a per-user task permission profile with `krypper setup --permission-mode ask|risk-based|full-access`; Ask is the default. Full Access is a preference only: each Linux task requires a trusted terminal confirmation before provider startup, then the registered direct-argv host process runs with the current OS user's filesystem and network access without a Rejentt sandbox, workspace boundary, or egress restriction. `krypper setup --reset` removes local settings, including the permission mode, stored credentials and routing evidence.
+Run `rejentt setup` from any directory to choose a provider, search the offline model catalog, review the selection, and save your default model. On later runs, press Enter to keep the saved provider, model, or credential; model choices show names and IDs. Credential input is hidden. Saved provider values are encrypted in the per-user config file with a key stored in the system credential vault; if that vault is locked or unavailable, Rejentt fails closed and does not use a plaintext copy. Existing plaintext credential files require explicit consent in `rejentt setup` before migration. Environment variables override saved credentials. Use `rejentt setup --status` or `rejentt setup --status --json` to inspect routing/readiness without showing credential values. Automatic routing is opt-in with `rejentt setup --routing-mode automatic`; cross-provider data transfer and bounded fallback require separate flags. Choose a per-user task permission profile with `rejentt setup --permission-mode ask|risk-based|full-access`; Ask is the default. Full Access is a preference only: each Linux task requires a trusted terminal confirmation before provider startup, then the registered direct-argv host process runs with the current OS user's filesystem and network access without a Rejentt sandbox, workspace boundary, or egress restriction. `rejentt setup --reset` removes local settings, including the permission mode, stored credentials and routing evidence.
 
 For a temporary Cloudflare Workers AI or AI Gateway setup that keeps credentials only in the current shell, source the Bash helper from the repository root:
 

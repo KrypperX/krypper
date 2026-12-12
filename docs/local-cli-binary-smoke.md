@@ -30,9 +30,9 @@ already cached.
   printf 'Dry-run directory: %s\n' "$work"
   bash scripts/build-source-archive.sh "$revision" > "$work/source.tar.gz"
   env -u TAR_OPTIONS -u GZIP tar -xzf "$work/source.tar.gz" -C "$work"
-  cd "$work/krypper-$revision"
+  cd "$work/rejentt-$revision"
   cargo build --release --locked --features tui --target-dir "$work/build" \
-    --bin krypper --bin krypper-tui --bin krypper-sandbox-runner
+    --bin rejentt --bin rejentt-tui --bin rejentt-sandbox-runner
 
   GITHUB_SHA="$revision" bash "$checkout/scripts/smoke-linux-binary-bundle.sh" \
     "$work/build/release"
@@ -81,7 +81,7 @@ From a trusted checkout, set `EXPECTED_SHA256` to the lowercase digest obtained
 from a trusted source separate from the archive, then run:
 
 ```sh
-python3 scripts/verify-local-linux-bundle.py ./krypper-local-linux-x86_64.tar.gz \
+python3 scripts/verify-local-linux-bundle.py ./rejentt-local-linux-x86_64.tar.gz \
   --expected-sha256 "$EXPECTED_SHA256"
 ```
 
@@ -134,11 +134,11 @@ prefix under an existing directory you own that is not writable by others:
 
 ```sh
 EXPECTED_SHA256='replace-with-the-independently-obtained-lowercase-digest'
-sh scripts/install-local-linux.sh ./krypper-local-linux-x86_64.tar.gz \
-  "$EXPECTED_SHA256" "$HOME/krypper-local"
+sh scripts/install-local-linux.sh ./rejentt-local-linux-x86_64.tar.gz \
+  "$EXPECTED_SHA256" "$HOME/rejentt-local"
 ```
 
-After a successful install, run `"$HOME/krypper-local/bin/krypper" --version` to
+After a successful install, run `"$HOME/rejentt-local/bin/rejentt" --version` to
 confirm which installed executable you are using.
 
 The install command is silent on success. It verifies and privately stages the
@@ -160,7 +160,7 @@ same preflight from a trusted checkout. Choose `macos` or `windows` for the
 bundle's filename layout:
 
 ```sh
-python3 scripts/portable_zip_verifier.py ./krypper-cli-tui-smoke.zip \
+python3 scripts/portable_zip_verifier.py ./rejentt-cli-tui-smoke.zip \
   --expected-sha256 "$EXPECTED_SHA256" --target macos
 ```
 
@@ -179,10 +179,10 @@ from the ZIP:
 
 ```powershell
 $ExpectedSha256 = 'replace-with-the-independently-obtained-lowercase-digest'
-python scripts/install-windows-local.py .\krypper-cli-tui-smoke.zip --expected-sha256 $ExpectedSha256 --prefix "$HOME\krypper-local"
+python scripts/install-windows-local.py .\rejentt-cli-tui-smoke.zip --expected-sha256 $ExpectedSha256 --prefix "$HOME\rejentt-local"
 ```
 
-After a successful install, run `& "$HOME\krypper-local\bin\krypper.exe" --version`.
+After a successful install, run `& "$HOME\rejentt-local\bin\rejentt.exe" --version`.
 Use a stable parent directory that other users cannot modify. The installer
 refuses namespace aliases, reparse-point parents and existing destinations.
 It verifies the local archive and checks both executable machine headers
@@ -200,12 +200,12 @@ instead of changing your home directory's permissions:
 
 ```sh
 EXPECTED_SHA256='replace-with-the-independently-obtained-lowercase-digest'
-mkdir -m 700 "$HOME/krypper-tests"
-python3 scripts/install-macos-local.py ./krypper-cli-tui-smoke.zip \
-  --expected-sha256 "$EXPECTED_SHA256" --prefix "$HOME/krypper-tests/local"
+mkdir -m 700 "$HOME/rejentt-tests"
+python3 scripts/install-macos-local.py ./rejentt-cli-tui-smoke.zip \
+  --expected-sha256 "$EXPECTED_SHA256" --prefix "$HOME/rejentt-tests/local"
 ```
 
-After installation, run `"$HOME/krypper-tests/local/bin/krypper" --version`.
+After installation, run `"$HOME/rejentt-tests/local/bin/rejentt" --version`.
 The installer checks the archive and both executable headers for the
 architecture of the running Python interpreter (arm64 or x86_64). It accepts
 the same thin binaries as the local CI ZIP, not universal binaries. It refuses

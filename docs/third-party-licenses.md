@@ -34,7 +34,7 @@ The Linux coverage workflow reports line coverage for all Cargo targets on pull 
 
 ### Inventory dependencies for a local CLI/TUI release rehearsal
 
-Start from a clean, trusted checkout. Set `KRYPPER_INVENTORY_TARGET` to the
+Start from a clean, trusted checkout. Set `REJENTT_INVENTORY_TARGET` to the
 target you intend to build, or leave it unset for Linux x86-64. The examples
 below match the targets checked by [the dependency audit](../deny.toml):
 
@@ -55,7 +55,7 @@ cross-compiled build or proof a binary works on the selected target.
   set -eu
   report="$(mktemp -d)"
   printf 'Release dependency inventory: %s\n' "$report"
-  target="${KRYPPER_INVENTORY_TARGET:-x86_64-unknown-linux-gnu}"
+  target="${REJENTT_INVENTORY_TARGET:-x86_64-unknown-linux-gnu}"
   {
     printf 'Target: %s\n' "$target"
     git rev-parse --verify HEAD
@@ -67,7 +67,7 @@ cross-compiled build or proof a binary works on the selected target.
   inventory() {
     name="$1"
     shift
-    cargo tree --locked --offline -p krypper --target "$target" \
+    cargo tree --locked --offline -p rejentt --target "$target" \
       --no-default-features --edges normal,build --prefix none \
       --format '{p} | {l}' "$@" > "$report/$name.tree"
     sed 's/ (\*)$//' "$report/$name.tree" | LC_ALL=C sort -u > "$report/$name.txt"

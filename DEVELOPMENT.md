@@ -402,13 +402,13 @@ The two streaming opt-ins serve different purposes:
 
 | Decision endpoint | Native decision stream opt-in | CLI text preview with `--json --stream-text-jsonl` |
 | --- | --- | --- |
-| Built-in OpenAI Responses | SSE: `KRYPPER_RESPONSES_STREAM=1` | Yes |
-| Built-in xAI Responses | SSE: `KRYPPER_RESPONSES_STREAM=1` | Yes |
-| Built-in Anthropic Messages | SSE: `KRYPPER_ANTHROPIC_STREAM=1` | Yes |
-| Built-in local Ollama | NDJSON: `KRYPPER_OLLAMA_STREAM=1` | No |
-| Built-in Gemini GenerateContent | SSE: `KRYPPER_GEMINI_STREAM=1` | No |
-| Built-in Groq Chat Completions (`openai/gpt-oss-120b`) | SSE: `KRYPPER_GROQ_STREAM=1` | No |
-| Built-in DeepSeek Chat Completions (`deepseek-flash`, non-thinking) | SSE: `KRYPPER_DEEPSEEK_STREAM=1` | No |
+| Built-in OpenAI Responses | SSE: `REJENTT_RESPONSES_STREAM=1` | Yes |
+| Built-in xAI Responses | SSE: `REJENTT_RESPONSES_STREAM=1` | Yes |
+| Built-in Anthropic Messages | SSE: `REJENTT_ANTHROPIC_STREAM=1` | Yes |
+| Built-in local Ollama | NDJSON: `REJENTT_OLLAMA_STREAM=1` | No |
+| Built-in Gemini GenerateContent | SSE: `REJENTT_GEMINI_STREAM=1` | No |
+| Built-in Groq Chat Completions (`openai/gpt-oss-120b`) | SSE: `REJENTT_GROQ_STREAM=1` | No |
+| Built-in DeepSeek Chat Completions (`deepseek-flash`, non-thinking) | SSE: `REJENTT_DEEPSEEK_STREAM=1` | No |
 | Other built-in OpenAI-compatible chat completions | No | No |
 | Configured profile endpoints | No | No |
 
@@ -440,9 +440,9 @@ remain non-streaming. A flag for a different adapter does not switch a route.
 | `gemini` | `generateContent`; fixture checks the native schema, one candidate and one validated tool call. |
 | `cloudflare` | Compatible chat with `stream: false`; fixture checks direct authentication and one action. |
 | `cloudflare-ai-gateway` | Same compatible chat body; fixture checks the separate gateway header. |
-| `groq` | Compatible chat defaults to `stream: false`; `KRYPPER_GROQ_STREAM=1` enables SSE only for the built-in fixed route with `openai/gpt-oss-120b`. Other models remain non-streaming. Fixtures check one complete indexed call, terminal handling, usage propagation, and no workspace effect on incomplete streams. |
+| `groq` | Compatible chat defaults to `stream: false`; `REJENTT_GROQ_STREAM=1` enables SSE only for the built-in fixed route with `openai/gpt-oss-120b`. Other models remain non-streaming. Fixtures check one complete indexed call, terminal handling, usage propagation, and no workspace effect on incomplete streams. |
 | `openrouter` | Compatible chat with `stream: false`; fixture checks that provider fallback is disabled in the request. |
-| `deepseek` | Compatible chat defaults to `stream: false`; `KRYPPER_DEEPSEEK_STREAM=1` opts in only the built-in route with `deepseek-flash` and explicit non-thinking mode. Fixtures verify terminal-choice usage and no action or retry on an incomplete stream; no live compatibility claim. |
+| `deepseek` | Compatible chat defaults to `stream: false`; `REJENTT_DEEPSEEK_STREAM=1` opts in only the built-in route with `deepseek-flash` and explicit non-thinking mode. Fixtures verify terminal-choice usage and no action or retry on an incomplete stream; no live compatibility claim. |
 | `zai` | Compatible chat with `stream: false` and automatic tool choice; fixture checks accepted tool argument representations. |
 | `mistral` | Compatible chat with `stream: false` and automatic tool choice; fixture checks one supported action. |
 

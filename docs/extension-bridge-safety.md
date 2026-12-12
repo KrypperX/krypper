@@ -1,7 +1,7 @@
 # Extension bridge safety
 
 PR 3 exposes host-registered extension tools through the existing Brain schema
-adapters and Harness dispatch. The `krypper::extensions` module provides the
+adapters and Harness dispatch. The `rejentt::extensions` module provides the
 host-facing declaration and turn APIs. A provider supplies only a registered
 tool name and a JSON argument object. The provider cannot install a handler,
 mint a grant, or choose an arbitrary executor.
@@ -54,7 +54,7 @@ mode does not authorize extensions or bypass their exact approval.
   `WorkspaceObservation::ExtensionCompleted` is an explicitly scoped public API
   migration. Downstream exhaustive matches must add a wildcard arm or the new
   variants.
-- The `krypper::extensions` module adds host-facing declaration, request-builder,
+- The `rejentt::extensions` module adds host-facing declaration, request-builder,
   decision-source and dispatch APIs; the approved dispatch and turn APIs are
   additive and require no changes to built-in provider configuration. Existing
   direct dispatch APIs without a prompt remain source-compatible and fail closed
@@ -114,7 +114,7 @@ mode does not authorize extensions or bypass their exact approval.
   `connect_stdio_authorized`, no child process is launched and all existing
   behaviour is unchanged. The raw handshake is crate-module-private, so callers
   cannot bypass the authorized entry point.
-- The transport is not re-exported through `krypper::extensions`; discovery and
+- The transport is not re-exported through `rejentt::extensions`; discovery and
   invocation are separate opt-in host calls with their own grants and schemas.
 
 ## MCP tool discovery and invocation (PR 5)
@@ -162,7 +162,7 @@ mode does not authorize extensions or bypass their exact approval.
 
 ## Skills manifest loading (PR 6)
 
-- `tools::skills` reads explicit JSON manifests from `.krypper/skills/*.json` and
+- `tools::skills` reads explicit JSON manifests from `.rejentt/skills/*.json` and
   host-supplied workspace-relative paths. It is crate-private and read-only, with
   no CLI default and no tool registration.
 - Bounds: 64 manifests per load, 16 KiB per manifest, 8 KiB of instructions,

@@ -29,10 +29,10 @@ python3 scripts/context_model_evaluation.py \
   --model '<cloudflare-model-id>' \
   --repeats 3 \
   --action-budget 10 \
-  --output /tmp/krypper-context-evaluation.json
+  --output /tmp/rejentt-context-evaluation.json
 ```
 
-Choose a text-generation model with function-calling support from Cloudflare's [Workers AI model catalog](https://developers.cloudflare.com/workers-ai/models/); tool support depends on the selected model. To route the same evaluation through AI Gateway, add `--provider cloudflare-ai-gateway`; use a third-party `author/model` ID or a Workers AI `@cf/...` ID from `krypper models --provider cloudflare-ai-gateway`.
+Choose a text-generation model with function-calling support from Cloudflare's [Workers AI model catalog](https://developers.cloudflare.com/workers-ai/models/); tool support depends on the selected model. To route the same evaluation through AI Gateway, add `--provider cloudflare-ai-gateway`; use a third-party `author/model` ID or a Workers AI `@cf/...` ID from `rejentt models --provider cloudflare-ai-gateway`.
 
 Live mode sends each fixture task and its retrieved repository context to the selected Cloudflare endpoint. The context is passed as a separate untrusted advisory block with `--repository-context-json`, keeping the task goal unchanged so the task's normal bounded search receives the same query in both arms. With four tasks, two arms, three repeats, and a 10-action budget, it can make up to 240 model requests and incur provider charges; runs that finish early make fewer requests. The runner uses disposable workspaces, passes `--no-config`, and does not include credentials, raw prompts, or model responses in the report. Afterward, clear the variables from the current shell:
 

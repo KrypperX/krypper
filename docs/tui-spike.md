@@ -1,6 +1,6 @@
 # Rejentt TUI preview and read-only viewers
 
-Use `krypper-tui --help` (or `-h`) to see the modes available on your platform
+Use `rejentt-tui --help` (or `-h`) to see the modes available on your platform
 without taking over the terminal.
 
 ## Choose a mode
@@ -21,21 +21,21 @@ The model composer is exercised only in the Rust test binary against a
 synthetic loopback service, not through an installed TUI command. An address on
 the same machine does not authenticate the service that receives a draft.
 To run the isolated smoke, use the test executable reported by
-`cargo test --locked --features tui --bin krypper-tui --no-run` as the
+`cargo test --locked --features tui --bin rejentt-tui --no-run` as the
 first argument to `python3 -B scripts/smoke-tui-pty.py TEST_BINARY --local-model-pilot-only`.
 The script binds the fixture before starting the test. The test executable
 validates and retains that listener for its lifetime, so a launcher exit cannot
 release the port underneath an in-flight test. It does not fall back to an
 existing service. Run it with synthetic data only.
 
-Run `krypper-tui --version` to check the built package version without an
+Run `rejentt-tui --version` to check the built package version without an
 interactive terminal. It uses the same Cargo package version as
-`krypper --version`, not a Git revision or release channel.
+`rejentt --version`, not a Git revision or release channel.
 
 Run the separate, opt-in binary from an interactive terminal:
 
 ```sh
-cargo run --locked --features tui --bin krypper-tui -- --take-terminal
+cargo run --locked --features tui --bin rejentt-tui -- --take-terminal
 ```
 
 Pass `--take-terminal` only in a standalone terminal you control, with its
@@ -84,7 +84,7 @@ full area and may hide secondary key hints.
 
 A short heading appears before the first submission. Scripted replies are
 not a product offline mode: the preview does not use a provider, model,
-credentials, workspace tools, or a service. The normal `krypper` binary
+credentials, workspace tools, or a service. The normal `rejentt` binary
 does not enable the TUI feature.
 
 The Rejentt TUI layout is inspired by the OpenAI Codex CLI TUI: an open
@@ -124,16 +124,16 @@ default local debug output; adjust both binary paths if using a different
 target directory.
 
 ```sh
-cargo build --locked --features tui --bin krypper --bin krypper-tui && (
+cargo build --locked --features tui --bin rejentt --bin rejentt-tui && (
   umask 077
-  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
+  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/rejentt-capture.XXXXXXXX") || exit 1
   capture="$capture_dir/events.jsonl"
   trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
 
-  ./target/debug/krypper task --no-config --json --task-outcome-events --max-actions 1 \
+  ./target/debug/rejentt task --no-config --json --task-outcome-events --max-actions 1 \
     --goal "Example" > "$capture"
   # At the action prompt, enter: complete done
-  ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
+  ./target/debug/rejentt-tui --take-terminal --view-events-fd 3 3<"$capture"
 )
 ```
 
@@ -147,15 +147,15 @@ not read credentials saved by setup. Use the binaries built above:
 ```sh
 (
   umask 077
-  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/krypper-capture.XXXXXXXX") || exit 1
+  capture_dir=$(mktemp -d "${TMPDIR:-/tmp}/rejentt-capture.XXXXXXXX") || exit 1
   capture="$capture_dir/events.jsonl"
   trap 'rm -f "$capture"; rmdir "$capture_dir"' 0
 
-  ./target/debug/krypper task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
+  ./target/debug/rejentt task --no-config --provider "${PROVIDER:?Set PROVIDER}" \
     --model "${MODEL:?Set MODEL}" --max-actions 1 \
     --goal "Give a brief reply, then complete without using workspace tools." \
     --json --task-outcome-events --stream-text-jsonl > "$capture"
-  ./target/debug/krypper-tui --take-terminal --view-events-fd 3 3<"$capture"
+  ./target/debug/rejentt-tui --take-terminal --view-events-fd 3 3<"$capture"
 )
 ```
 
@@ -167,7 +167,7 @@ that might already be readable by others.
 By default, a recorded capture must end with a complete JSONL record. If an
 interrupted writer left a partial last line, add `--recover-incomplete-tail`
 after the descriptor, for example
-`krypper-tui --take-terminal --view-events-fd 3 --recover-incomplete-tail 3<capture.jsonl`.
+`rejentt-tui --take-terminal --view-events-fd 3 --recover-incomplete-tail 3<capture.jsonl`.
 This read-only option validates every complete line using the usual size,
 sequence and task-identity checks, and discards only the final unterminated
 bytes. It marks the view as an incomplete capture (an `!` on very narrow
@@ -229,7 +229,7 @@ between two valid turn IDs, without displaying the IDs or inferring an
 invocation outcome. Recorded view behavior is unchanged.
 
 On Linux or macOS, a local host may pass the existing CLI JSONL invocation
-over an inherited pipe to `krypper-tui --take-terminal --follow-events-fd FD`.
+over an inherited pipe to `rejentt-tui --take-terminal --follow-events-fd FD`.
 The host must retain control of the producer and its input, set its pipe's
 read end nonblocking before handing it to the viewer, and leave the viewer
 as the only reader without changing the flags. The FD must be at least 3.
@@ -310,7 +310,7 @@ disposable workspace for the first try:
 
 ```sh
 python3 scripts/follow-cli-task.py \
-  --cli "$PWD/target/debug/krypper" --tui "$PWD/target/debug/krypper-tui" \
+  --cli "$PWD/target/debug/rejentt" --tui "$PWD/target/debug/rejentt-tui" \
   --workspace "$WORKSPACE" --provider "$PROVIDER" --model "$MODEL" \
   --goal "Finish with a short reply without editing any files."
 ```
@@ -356,8 +356,8 @@ It exits without launching the CLI if it cannot bind the port, and does not use
 a running Ollama service, credentials, or model downloads.
 
 ```sh
-python3 -B scripts/smoke-tui-pty.py target/debug/krypper-tui \
-  --cli-binary target/debug/krypper --builtin-ollama-usage-only
+python3 -B scripts/smoke-tui-pty.py target/debug/rejentt-tui \
+  --cli-binary target/debug/rejentt --builtin-ollama-usage-only
 ```
 
 The fixture holds the reply until the viewer shows the task running without
@@ -370,7 +370,7 @@ This does not test streamed provider text or connecting a model from the TUI. It
 modifying the checkpoint:
 
 ```sh
-python3 scripts/smoke-tui-pty.py target/debug/krypper-tui --cli-binary target/debug/krypper
+python3 scripts/smoke-tui-pty.py target/debug/rejentt-tui --cli-binary target/debug/rejentt
 ```
 
 ## Saved-task boundary
@@ -381,7 +381,7 @@ the separate read-only mode from the checkpoint's original workspace on Linux
 or macOS:
 
 ```sh
-cargo run --locked --features tui --bin krypper-tui -- --inspect-checkpoint /path/to/checkpoint.json
+cargo run --locked --features tui --bin rejentt-tui -- --inspect-checkpoint /path/to/checkpoint.json
 ```
 
 Do not combine this with `--take-terminal`. The command prints only the saved
@@ -391,20 +391,20 @@ A recorded running state does not mean a worker is running. No checkpoint is
 created on Escape. Keep the checkpoint file: a displayed ID is for reference,
 not an argument to resume. To continue a saved, resumable task explicitly,
 follow the [CLI checkpoint and resume guide](CLI_REFERENCE.md#pause-and-resume-a-task)
-using `krypper task --resume <checkpoint-file> --max-actions N`. The CLI starts
+using `rejentt task --resume <checkpoint-file> --max-actions N`. The CLI starts
 a new turn without replaying earlier workspace actions. This checkpoint mode
 is unavailable on Windows; the interactive scripted preview is separate.
 
 ## Return to the CLI without the TUI
 
-The TUI is a separate opt-in binary, not a replacement for `krypper`. To
+The TUI is a separate opt-in binary, not a replacement for `rejentt`. To
 return to the regular CLI, exit the TUI with Escape and use the existing
-`krypper` binary. For a source checkout, verify the renderer-free path without
+`rejentt` binary. For a source checkout, verify the renderer-free path without
 building the TUI:
 
 ```sh
-cargo build --locked --no-default-features --bin krypper
-cargo run --locked --no-default-features --bin krypper -- --help
+cargo build --locked --no-default-features --bin rejentt
+cargo run --locked --no-default-features --bin rejentt -- --help
 ```
 
 No adapter removal, checkout rollback, or configuration reset is needed.
@@ -451,14 +451,14 @@ python scripts/check-tui-dependency-boundary.py
 Run the adapter, in-memory rendering, and checkpoint command tests:
 
 ```sh
-cargo test --locked --features tui --bin krypper-tui --test tui_checkpoint
+cargo test --locked --features tui --bin rejentt-tui --test tui_checkpoint
 ```
 
 To exercise a real pseudo-terminal on Linux or macOS with Python 3.11 or newer:
 
 ```sh
-cargo build --locked --features tui --bin krypper-tui
-python3 scripts/smoke-tui-pty.py target/debug/krypper-tui
+cargo build --locked --features tui --bin rejentt-tui
+python3 scripts/smoke-tui-pty.py target/debug/rejentt-tui
 ```
 
 This checks streamed text, cancellation, completion and terminal-mode
@@ -469,8 +469,8 @@ pseudoconsole with Python 3.11 or newer and a Windows version that supports
 ConPTY:
 
 ```powershell
-cargo build --locked --features tui --bin krypper-tui
-python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe
+cargo build --locked --features tui --bin rejentt-tui
+python scripts/smoke-tui-conpty.py target/debug/rejentt-tui.exe
 ```
 
 The Windows fixture checks startup, streaming, Ctrl+C cancellation, resize,
@@ -504,8 +504,8 @@ shell remains in a broken terminal mode, run `reset` from that terminal.
 For a local Linux performance spot check, explicitly use the release binary:
 
 ```sh
-cargo build --release --locked --features tui --bin krypper-tui
-python3 scripts/smoke-tui-pty.py target/release/krypper-tui --measure-linux
+cargo build --release --locked --features tui --bin rejentt-tui
+python3 scripts/smoke-tui-pty.py target/release/rejentt-tui --measure-linux
 ```
 
 The opt-in run reports three separate 80×24 samples: the scripted preview,
@@ -527,7 +527,7 @@ guarantees or results on macOS or Windows.
 ## Local read pilot
 
 With the `tui` feature, the internal frontend integration can call
-`krypper::cli::run_tui_local_read` on Linux and macOS with an absolute workspace
+`rejentt::cli::run_tui_local_read` on Linux and macOS with an absolute workspace
 selected before entering the terminal, and a bounded, relative UTF-8 path. The
 captured directory identity is reused instead of reopening a replacement path.
 The adapter runs one workspace
@@ -537,7 +537,7 @@ format, not file contents, CLI logs, or provider calls. Validation failures
 before a task starts may produce no events. On Windows the host seam reports
 unsupported rather than attempting an unconfined read.
 
-Open the pilot with `krypper-tui --take-terminal --read-local WORKSPACE`,
+Open the pilot with `rejentt-tui --take-terminal --read-local WORKSPACE`,
 where `WORKSPACE` is an absolute path to a directory you choose. Type one
 workspace-relative file path and press Enter. The local UI displays only
 metadata and the actual task outcome, not file contents. A read or action
@@ -546,7 +546,7 @@ implying a successful or failed invocation. A multiline or invalid path is
 not submitted and the draft remains available for editing.
 Only one local read can run at a time. A small dot pulses beside `running`
 after the task host reports that it started. Set
-`KRYPPER_TUI_REDUCED_MOTION=1` to keep the status static. The dot is not
+`REJENTT_TUI_REDUCED_MOTION=1` to keep the status static. The dot is not
 shown while starting, after a cancellation request, or after completion.
 Ctrl+C requests cancellation at the next safe task boundary; it does not interrupt a filesystem call that is
 already blocked. The status row shows `cancelling` while the request is
@@ -564,13 +564,13 @@ feature. Run this block from the repository root with Cargo's default target dir
 If any setup step fails, stop and fix the error before continuing:
 
 ```sh
-cargo build --locked --features tui --bin krypper --bin krypper-tui &&
+cargo build --locked --features tui --bin rejentt --bin rejentt-tui &&
 bin_dir="$(pwd -P)/target/debug" &&
 pilot="$(mktemp -d)" &&
 test -n "$pilot" &&
 pilot="$(cd "$pilot" && pwd -P)" &&
 printf '%s\n' 'Synthetic pilot text' > "$pilot/sample.txt" &&
-"$bin_dir/krypper-tui" --take-terminal --read-local "$pilot"
+"$bin_dir/rejentt-tui" --take-terminal --read-local "$pilot"
 ```
 
 1. Submit `sample.txt`. Check for `[File read]` and `succeeded`, not the
@@ -594,11 +594,11 @@ workspace without loading user configuration or selecting a model:
   test -n "$pilot"
   cd "$pilot"
   printf '%s\n' 'read sample.txt' 'continue' |
-    "$bin_dir/krypper" task --no-config --permission-mode ask \
+    "$bin_dir/rejentt" task --no-config --permission-mode ask \
       --goal 'Verify a saved local turn' --max-actions 3 --checkpoint-out saved.json
-  "$bin_dir/krypper-tui" --inspect-checkpoint saved.json
+  "$bin_dir/rejentt-tui" --inspect-checkpoint saved.json
   printf '%s\n' 'complete' |
-    "$bin_dir/krypper" task --no-config --permission-mode ask \
+    "$bin_dir/rejentt" task --no-config --permission-mode ask \
       --resume saved.json --max-actions 2
 )
 ```
