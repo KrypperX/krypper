@@ -313,6 +313,36 @@ fn missing_command_prints_usage_and_fails() {
 }
 
 #[test]
+fn workspace_commands_and_subcommand_help_do_not_require_settings_migration() {
+    let workspace = TempDir::new();
+    for args in [
+        vec!["list"],
+        vec!["show", "--help"],
+        vec!["list", "--help"],
+        vec!["task", "--help"],
+        vec!["models", "--help"],
+        vec!["setup", "--help"],
+    ] {
+        let mut command = command(Some(workspace.path()), &args);
+        let xdg = command._config_root.path().join("xdg-config");
+        fs::create_dir_all(xdg.join("krypper")).unwrap();
+        fs::create_dir_all(xdg.join("rejentt")).unwrap();
+
+        let output = command
+            .output()
+            .expect("run command without settings access");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}: {}",
+            args.join(" "),
+            stderr(&output)
+        );
+        assert!(!stderr(&output).contains("cannot migrate user settings"));
+    }
+}
+
+#[test]
 fn providers_browse_offline_without_using_account_settings() {
     use std::collections::BTreeSet;
 

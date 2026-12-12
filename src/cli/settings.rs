@@ -41,6 +41,7 @@ const CREDENTIALS_FILE: &str = "credentials.json";
 const CREDENTIAL_LOCK_FILE: &str = "credentials.json.lock";
 const LEGACY_CONFIG_DIRECTORY: &str = "krypper";
 const LEGACY_CONFIG_ENVIRONMENT: &str = "KRYPPER_CONFIG";
+const SETTINGS_MIGRATION_LOCK_FILE: &str = ".rejentt-settings-migration.lock";
 const PROVIDER_PROFILES_FILE: &str = "provider-profiles.json";
 const MODEL_EVIDENCE_FILE: &str = "model-evidence.json";
 const MODEL_EVIDENCE_KEY_FILE: &str = "model-evidence.key";
@@ -443,15 +444,20 @@ pub(super) struct UserSettingsPaths {
 
 /// Moves existing per-user settings into the canonical identity location.
 ///
-/// The previous directory and explicit config override are read only as
-/// migration sources. A conflict is reported without replacing either copy.
+/// The previous per-user directory is renamed only when its canonical location
+/// is absent. Explicit overrides keep their provenance and file; only an
+/// override inside the renamed directory has its in-process path remapped.
 pub(super) fn migrate_previous_user_settings() -> io::Result<()> {
-    migrate_previous_user_settings_from(
+    let effective_config = migrate_previous_user_settings_from(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
         std::env::var_os(LEGACY_CONFIG_ENVIRONMENT),
         std::env::var_os("REJENTT_CONFIG"),
-    )
+    )?;
+    if let Some(path) = effective_config {
+        std::env::set_var("REJENTT_CONFIG", path);
+    }
+    Ok(())
 }
 
 fn migrate_previous_user_settings_from(
@@ -459,9 +465,10 @@ fn migrate_previous_user_settings_from(
     home: Option<std::ffi::OsString>,
     previous_config_override: Option<std::ffi::OsString>,
     current_config_override: Option<std::ffi::OsString>,
-) -> io::Result<()> {
+) -> io::Result<Option<PathBuf>> {
     let canonical = ordinary_config_path(xdg_config_home.clone(), home.clone());
-    if let Some(config_path) = canonical.as_deref() {
+    let (previous_directory, canonical_directory) = if let Some(config_path) = canonical.as_deref()
+    {
         let canonical_directory = config_path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent")
         })?;
@@ -472,59 +479,128 @@ fn migrate_previous_user_settings_from(
             )
         })?;
         let previous_directory = parent.join(LEGACY_CONFIG_DIRECTORY);
-        migrate_directory(&previous_directory, canonical_directory)?;
-    }
-
-    if current_config_override
-        .as_ref()
-        .is_some_and(|value| !value.is_empty())
-    {
-        return Ok(());
-    }
-    let Some(previous_config_override) = previous_config_override.filter(|value| !value.is_empty())
-    else {
-        return Ok(());
+        (
+            Some(previous_directory),
+            Some(canonical_directory.to_owned()),
+        )
+    } else {
+        (None, None)
     };
-    let previous_config = PathBuf::from(previous_config_override);
-    if !previous_config.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the previous explicit config path is relative; set REJENTT_CONFIG to its new location",
-        ));
-    }
-    let Some(canonical) = canonical else {
-        if path_metadata(&previous_config)?.is_some() {
+
+    let current_override = current_config_override.filter(|value| !value.is_empty());
+    let legacy_override = if current_override.is_none() {
+        previous_config_override.filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    if let Some(value) = legacy_override.as_ref() {
+        if !Path::new(value).is_absolute() {
             return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "set HOME or XDG_CONFIG_HOME to migrate the previous explicit config file",
+                io::ErrorKind::InvalidInput,
+                "the previous explicit config path is relative; set REJENTT_CONFIG to an absolute path; no settings were moved",
             ));
         }
-        return Ok(());
-    };
-    if previous_config == canonical || path_metadata(&previous_config)?.is_none() {
-        return Ok(());
     }
-    let metadata = fs::symlink_metadata(&previous_config)?;
-    if !metadata.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the previous explicit config path is not a regular file; no settings were moved",
-        ));
+    let selected_override = current_override.or(legacy_override);
+    let effective_override = selected_override.map(PathBuf::from).map(|path| {
+        match (
+            previous_directory.as_deref(),
+            canonical_directory.as_deref(),
+        ) {
+            (Some(previous), Some(canonical)) => {
+                remap_path_under_directory(&path, previous, canonical)
+            }
+            _ => path,
+        }
+    });
+
+    if let (Some(previous), Some(canonical)) = (
+        previous_directory.as_deref(),
+        canonical_directory.as_deref(),
+    ) {
+        if path_metadata(previous)?.is_some() {
+            let parent = previous.parent().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "previous settings directory has no parent",
+                )
+            })?;
+            let _lock = SettingsMigrationLock::acquire(parent)?;
+            migrate_directory(previous, canonical)?;
+        }
     }
-    if path_metadata(&canonical)?.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "both previous and canonical config files exist; neither file was replaced",
-        ));
+
+    Ok(effective_override)
+}
+
+fn remap_path_under_directory(path: &Path, previous: &Path, canonical: &Path) -> PathBuf {
+    let normalized_path = normalize_absolute_path(path);
+    let normalized_previous = normalize_absolute_path(previous);
+    let normalized_canonical = normalize_absolute_path(canonical);
+    normalized_path
+        .strip_prefix(&normalized_previous)
+        .map(|relative| normalized_canonical.join(relative))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn normalize_absolute_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
     }
-    let parent = canonical
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent"))?;
-    create_private_directory(parent)
-        .map_err(|cause| io::Error::other(format!("cannot prepare config directory: {cause}")))?;
-    set_private_directory_permissions(parent)
-        .map_err(|cause| io::Error::other(format!("cannot secure config directory: {cause}")))?;
-    fs::rename(previous_config, canonical)
+    normalized
+}
+
+struct SettingsMigrationLock(File);
+
+impl SettingsMigrationLock {
+    fn acquire(parent: &Path) -> io::Result<Self> {
+        let path = parent.join(SETTINGS_MIGRATION_LOCK_FILE);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "settings migration lock is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1
+                || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.mode() & 0o077 != 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "settings migration lock has unsafe ownership or permissions",
+                ));
+            }
+        }
+        FileExt::lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for SettingsMigrationLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
 }
 
 fn migrate_directory(previous: &Path, canonical: &Path) -> io::Result<()> {

@@ -743,14 +743,14 @@ fn settings_directory_collision_preserves_both_copies_and_stops_migration() {
 }
 
 #[test]
-fn previous_explicit_config_override_moves_into_the_canonical_settings_directory() {
+fn previous_explicit_config_override_keeps_its_file_and_location() {
     let directory = TempDir::new();
     let xdg = directory.path().join("xdg");
     fs::create_dir_all(&xdg).unwrap();
     let previous = directory.path().join("project-config.toml");
     fs::write(&previous, b"provider = \"anthropic\"\nmodel = \"claude\"\n").unwrap();
 
-    migrate_previous_user_settings_from(
+    let effective = migrate_previous_user_settings_from(
         Some(xdg.clone().into_os_string()),
         None,
         Some(previous.clone().into_os_string()),
@@ -758,11 +758,91 @@ fn previous_explicit_config_override_moves_into_the_canonical_settings_directory
     )
     .unwrap();
 
-    assert!(!previous.exists());
+    assert_eq!(effective.as_deref(), Some(previous.as_path()));
     assert_eq!(
-        fs::read(xdg.join("rejentt/config.toml")).unwrap(),
+        fs::read(&previous).unwrap(),
         b"provider = \"anthropic\"\nmodel = \"claude\"\n"
     );
+}
+
+#[test]
+fn config_override_inside_moved_settings_directory_is_remapped_without_changing_data() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous_directory = xdg.join("krypper");
+    fs::create_dir_all(&previous_directory).unwrap();
+    let previous_config = previous_directory.join("project-config.toml");
+    let contents = b"provider = \"anthropic\"\nmodel = \"claude\"\n";
+    fs::write(&previous_config, contents).unwrap();
+
+    let effective = migrate_previous_user_settings_from(
+        Some(xdg.clone().into_os_string()),
+        None,
+        None,
+        Some(previous_config.into_os_string()),
+    )
+    .unwrap();
+
+    let canonical_config = xdg.join("rejentt/project-config.toml");
+    assert_eq!(effective.as_deref(), Some(canonical_config.as_path()));
+    assert_eq!(fs::read(canonical_config).unwrap(), contents);
+    assert!(!previous_directory.exists());
+}
+
+#[test]
+fn current_config_override_wins_without_moving_either_override_file() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous_config = directory.path().join("legacy-project-config.toml");
+    let current_config = directory.path().join("project-config.toml");
+    fs::write(&previous_config, b"legacy override").unwrap();
+    fs::write(&current_config, b"current override").unwrap();
+
+    let effective = migrate_previous_user_settings_from(
+        Some(xdg.into_os_string()),
+        None,
+        Some(previous_config.clone().into_os_string()),
+        Some(current_config.clone().into_os_string()),
+    )
+    .unwrap();
+
+    assert_eq!(effective.as_deref(), Some(current_config.as_path()));
+    assert_eq!(fs::read(previous_config).unwrap(), b"legacy override");
+    assert_eq!(fs::read(current_config).unwrap(), b"current override");
+}
+
+#[test]
+fn concurrent_settings_migrations_preserve_the_complete_directory() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous = xdg.join("krypper");
+    fs::create_dir_all(&previous).unwrap();
+    fs::write(previous.join("config.toml"), b"provider = \"openai\"\n").unwrap();
+    fs::write(previous.join("credentials.json"), b"encrypted credentials").unwrap();
+
+    std::thread::scope(|scope| {
+        let xdg_a = xdg.clone();
+        let first = scope.spawn(move || {
+            migrate_previous_user_settings_from(Some(xdg_a.into_os_string()), None, None, None)
+        });
+        let xdg_b = xdg.clone();
+        let second = scope.spawn(move || {
+            migrate_previous_user_settings_from(Some(xdg_b.into_os_string()), None, None, None)
+        });
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+    });
+
+    let canonical = xdg.join("rejentt");
+    assert_eq!(
+        fs::read(canonical.join("config.toml")).unwrap(),
+        b"provider = \"openai\"\n"
+    );
+    assert_eq!(
+        fs::read(canonical.join("credentials.json")).unwrap(),
+        b"encrypted credentials"
+    );
+    assert!(!previous.exists());
 }
 
 #[test]

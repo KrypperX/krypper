@@ -85,8 +85,7 @@ pub fn inspect_local_saved_task(
 /// Runs Rejentt using the process arguments and standard streams.
 pub fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let command = args.first().and_then(|argument| argument.to_str());
-    if !matches!(command, Some("-h" | "--help" | "--version")) {
+    if command_needs_user_settings(&args) {
         if let Err(error) = settings::migrate_previous_user_settings() {
             let _ = writeln!(
                 io::stderr().lock(),
@@ -110,6 +109,13 @@ pub fn run() -> i32 {
             1
         }
     }
+}
+
+fn command_needs_user_settings(args: &[OsString]) -> bool {
+    let Some(command) = args.first().and_then(|argument| argument.to_str()) else {
+        return false;
+    };
+    matches!(command, "task" | "models" | "setup") && !contains_help_before_terminator(&args[1..])
 }
 
 fn run_with(
