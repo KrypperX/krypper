@@ -17,7 +17,7 @@ from portable_zip_verifier import verified_snapshot
 
 
 CPU_TYPE = {"x86_64": 0x01000007, "arm64": 0x0100000C}
-EXECUTABLES = {"bin/krypper", "bin/krypper-tui"}
+EXECUTABLES = {"bin/rejentt", "bin/rejentt-tui"}
 
 
 def check_native_executable(path, architecture):
@@ -72,7 +72,7 @@ def install(snapshot, prefix, architecture):
             raise ValueError("install parent must be owned by you and not writable by others")
         # Unix mode bits alone do not constrain an inheritable Darwin ACL.
         require_no_extended_acl(libc, parent_fd)
-        staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent))
+        staging = Path(tempfile.mkdtemp(prefix="rejentt-stage-", dir=parent))
         identity = staging.lstat()
         try:
             staging.chmod(0o700)

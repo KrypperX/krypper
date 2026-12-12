@@ -45,10 +45,10 @@ def version(binary, name, cwd):
 
 
 def verify_extracted_versions(cli, tui, version_file, work):
-    cli_version = version(cli, "krypper", work)
+    cli_version = version(cli, "rejentt", work)
     if (
-        f"krypper {cli_version}\n".encode("utf-8") != version_file.read_bytes()
-        or version(tui, "krypper-tui", work) != cli_version
+        f"rejentt {cli_version}\n".encode("utf-8") != version_file.read_bytes()
+        or version(tui, "rejentt-tui", work) != cli_version
     ):
         raise RuntimeError("ZIP VERSION does not match extracted CLI and TUI package versions")
     return cli_version
@@ -64,8 +64,8 @@ def check_help(cli, tui, work):
     env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(runtime_path),
                TEMP=str(work), TMP=str(work), TMPDIR=str(work))
     for binary, expected in (
-        (cli, "krypper-tui --help"),
-        (tui, "krypper-tui --take-terminal"),
+        (cli, "rejentt-tui --help"),
+        (tui, "rejentt-tui --take-terminal"),
     ):
         result = subprocess.run(
             [str(binary), "--help"], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
@@ -181,7 +181,7 @@ def rehearse_local_install(archive, expected_digest, work, platform_name, script
         raise RuntimeError(f"the {platform_name} installer did not refuse an existing prefix")
     if sentinel.read_bytes() != b"keep existing user files":
         raise RuntimeError(f"the {platform_name} installer modified an existing prefix")
-    if list(work.glob("krypper-stage-*")):
+    if list(work.glob("rejentt-stage-*")):
         raise RuntimeError(f"local {platform_name} installer left staging behind")
     print(f"Native {platform_name} local ZIP installed and existing prefix was not replaced", flush=True)
     return prefix
@@ -200,8 +200,8 @@ def main():
     if args.native_pty and sys.platform not in ("linux", "darwin"):
         parser.error("--native-pty requires Linux or macOS")
     suffix = ".exe" if os.name == "nt" else ""
-    cli_name = f"bin/krypper{suffix}"
-    tui_name = f"bin/krypper-tui{suffix}"
+    cli_name = f"bin/rejentt{suffix}"
+    tui_name = f"bin/rejentt-tui{suffix}"
     inputs = {
         cli_name: args.cli,
         tui_name: args.tui,
@@ -213,17 +213,17 @@ def main():
 
     revision = checkout_revision()
 
-    with tempfile.TemporaryDirectory(prefix="krypper-bundle-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="rejentt-bundle-") as temporary:
         work = Path(temporary)
         # Match the Linux tarball's standalone CLI version line. Query the
         # trusted input only after checking which checkout is being packaged.
-        expected_version = version(args.cli.resolve(strict=True), "krypper", work)
+        expected_version = version(args.cli.resolve(strict=True), "rejentt", work)
         metadata = {
             "SOURCE_COMMIT": (revision + "\n").encode("ascii"),
-            "VERSION": f"krypper {expected_version}\n".encode("utf-8"),
+            "VERSION": f"rejentt {expected_version}\n".encode("utf-8"),
         }
         expected_members = sorted([*inputs, *metadata])
-        artifact = work / "krypper-cli-tui-smoke.zip"
+        artifact = work / "rejentt-cli-tui-smoke.zip"
         with ZipFile(artifact, "w") as bundle:
             for name in expected_members:
                 data = metadata[name] if name in metadata else inputs[name].read_bytes()
@@ -285,7 +285,8 @@ def main():
         check_help(cli, tui, work)
         subprocess.run(
             [sys.executable, str(ROOT / "scripts/smoke-installed-prefix.py"),
-             str(cli), str(tui), str(extracted / "VERSION")],
+             str(cli), str(tui), str(extracted / "VERSION"),
+             ],
             check=True, timeout=60,
         )
         if args.check_workspace_unavailable:

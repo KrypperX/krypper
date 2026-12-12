@@ -70,7 +70,7 @@ PROVIDER_REQUIRED_CREDENTIALS = {
     "mistral": ("MISTRAL_API_KEY",),
 }
 ROUTE_LINE = re.compile(
-    r"^krypper: selected route ([^/\s]+)/(.+?) \(([^()]*)\)$"
+    r"^rejentt: selected route ([^/\s]+)/(.+?) \(([^()]*)\)$"
 )
 
 
@@ -80,7 +80,7 @@ def environment_without_provider_credentials(
     environment = (os.environ if base_environment is None else base_environment).copy()
     for name in PROVIDER_CREDENTIALS:
         environment.pop(name, None)
-    environment.pop("KRYPPER_CONFIG", None)
+    environment.pop("REJENTT_CONFIG", None)
     return environment
 
 
@@ -94,7 +94,7 @@ def environment_for_provider(
     for name in PROVIDER_CREDENTIALS:
         if name not in required:
             environment.pop(name, None)
-    environment.pop("KRYPPER_CONFIG", None)
+    environment.pop("REJENTT_CONFIG", None)
     return environment
 
 
@@ -207,10 +207,10 @@ def copy_public_settings(source: Path, destination: Path) -> list[str]:
 def source_settings_directory(environment: dict[str, str]) -> Path:
     xdg = environment.get("XDG_CONFIG_HOME")
     if xdg and Path(xdg).is_absolute():
-        return Path(xdg) / "krypper"
+        return Path(xdg) / "rejentt"
     home = environment.get("HOME") or environment.get("USERPROFILE")
     if home and Path(home).is_absolute():
-        return Path(home) / ".config" / "krypper"
+        return Path(home) / ".config" / "rejentt"
     raise RuntimeError("set an absolute XDG_CONFIG_HOME or HOME to locate provider evidence")
 
 
@@ -222,7 +222,7 @@ def arm_environment(
     model: str,
     routing_mode: str,
 ) -> tuple[dict[str, str], list[str]]:
-    settings_directory = xdg_config_home / "krypper"
+    settings_directory = xdg_config_home / "rejentt"
     copied = copy_public_settings(source_settings, settings_directory)
     config_path = settings_directory / "config.toml"
     config_path.write_text(config_contents(provider, model, routing_mode), encoding="utf-8")
@@ -231,7 +231,7 @@ def arm_environment(
     except OSError:
         pass
     environment = base_environment.copy()
-    environment.pop("KRYPPER_CONFIG", None)
+    environment.pop("REJENTT_CONFIG", None)
     environment["XDG_CONFIG_HOME"] = str(xdg_config_home)
     return environment, copied
 
@@ -713,7 +713,7 @@ def sample_readiness(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/krypper")
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/rejentt")
     parser.add_argument("--live", action="store_true", help="send fixture tasks to the configured provider")
     parser.add_argument("--provider", default="cloudflare", help="manual route anchor provider")
     parser.add_argument("--model", help="manual route anchor model ID; required with --live")
@@ -793,7 +793,7 @@ def main() -> int:
             file=sys.stderr,
         )
         source_settings = source_settings_directory(provider_environment)
-        with tempfile.TemporaryDirectory(prefix="krypper-routing-evaluation-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="rejentt-routing-evaluation-") as temporary:
             temporary_root = Path(temporary)
             routes, arm_environments, route_metadata, copied_files = preflight_arm_routes(
                 args.binary.resolve(),

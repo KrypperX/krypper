@@ -7,7 +7,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   exit 2
 fi
 
-_krypper_set_cloudflare_env() {
+_rejentt_set_cloudflare_env() {
   local LC_ALL=C
   local account_id="${CLOUDFLARE_ACCOUNT_ID:-}"
   local api_token="${CLOUDFLARE_API_TOKEN:-}"
@@ -61,29 +61,29 @@ _krypper_set_cloudflare_env() {
   unset account_id api_token gateway_id entered_account_id entered_api_token entered_gateway_id
 }
 
-_krypper_cloudflare_xtrace_enabled=0
+_rejentt_cloudflare_xtrace_enabled=0
 case $- in
   *x*)
-    _krypper_cloudflare_xtrace_enabled=1
+    _rejentt_cloudflare_xtrace_enabled=1
     set +x
     ;;
 esac
 
-_krypper_cloudflare_status=0
-if _krypper_set_cloudflare_env; then
+_rejentt_cloudflare_status=0
+if _rejentt_set_cloudflare_env; then
   printf 'Cloudflare credentials and AI Gateway selection are exported in this shell.\n'
   printf 'Use --provider cloudflare for Workers AI or --provider cloudflare-ai-gateway for Gateway routing.\n'
   printf 'Unset CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and CLOUDFLARE_AI_GATEWAY_ID when finished.\n'
 else
-  _krypper_cloudflare_status=$?
+  _rejentt_cloudflare_status=$?
 fi
-unset -f _krypper_set_cloudflare_env
-if (( _krypper_cloudflare_xtrace_enabled )); then
+unset -f _rejentt_set_cloudflare_env
+if (( _rejentt_cloudflare_xtrace_enabled )); then
   set -x
 fi
-unset _krypper_cloudflare_xtrace_enabled
-if (( _krypper_cloudflare_status != 0 )); then
-  unset _krypper_cloudflare_status
+unset _rejentt_cloudflare_xtrace_enabled
+if (( _rejentt_cloudflare_status != 0 )); then
+  unset _rejentt_cloudflare_status
   return 1
 fi
-unset _krypper_cloudflare_status
+unset _rejentt_cloudflare_status

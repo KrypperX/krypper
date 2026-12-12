@@ -38,16 +38,19 @@ def run(command, args, cwd, env, input_text=None):
 
 def verify(cli, tui, version_file, sandbox_runner=None):
     suffix = ".exe" if os.name == "nt" else ""
-    names = {"krypper": cli, "krypper-tui": tui}
+    names = {"rejentt": cli, "rejentt-tui": tui}
     if sandbox_runner is not None:
         if os.name != "posix":
             raise RuntimeError("unexpected sandbox companion for this host")
-        names["krypper-sandbox-runner"] = sandbox_runner
+        names["rejentt-sandbox-runner"] = sandbox_runner
     version = version_file.read_text(encoding="ascii").rstrip("\r\n")
-    if not version.startswith("krypper ") or not version[8:] or "\n" in version:
+    if not version.startswith("rejentt ") or not version[8:] or "\n" in version:
         raise RuntimeError("unexpected bundle VERSION")
-    expected_versions = {"krypper": version, "krypper-tui": "krypper-tui " + version[8:]}
-    with tempfile.TemporaryDirectory(prefix="krypper install smoke ") as temporary:
+    expected_versions = {
+        "rejentt": version,
+        "rejentt-tui": "rejentt-tui " + version[8:],
+    }
+    with tempfile.TemporaryDirectory(prefix="rejentt install smoke ") as temporary:
         base = Path(temporary).resolve()
         prefix = base / "user prefix" / "bin"
         home = base / "user home"
@@ -95,11 +98,11 @@ def verify(cli, tui, version_file, sandbox_runner=None):
                 raise RuntimeError(f"unexpected version from the installed {name}")
         # Exercise the copyable Quickstart command through the Linux user PATH.
         # Keep the existing direct executable launch on other hosts.
-        command = installed["krypper"]
+        command = installed["rejentt"]
         if sys.platform == "linux":
             if shutil.which("cargo", path=env["PATH"]) is not None:
                 raise RuntimeError("Cargo unexpectedly present on the runtime PATH")
-            command = "krypper"
+            command = "rejentt"
         task = run(
             command,
             ["task", "--no-config", "--goal", "Try Rejentt", "--max-actions", "1"],

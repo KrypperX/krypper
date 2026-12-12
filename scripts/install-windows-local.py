@@ -50,7 +50,7 @@ def validate_destination(prefix):
 def install(snapshot, prefix):
     parent = prefix.parent
     parent_info = parent.lstat()
-    staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent))
+    staging = Path(tempfile.mkdtemp(prefix="rejentt-stage-", dir=parent))
     identity = staging.lstat()
     try:
         # verified_snapshot already accepted only the fixed Windows names and
@@ -61,7 +61,7 @@ def install(snapshot, prefix):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.open(member) as source, path.open("xb") as output:
                     shutil.copyfileobj(source, output, 1024 * 1024)
-        for executable in ("krypper.exe", "krypper-tui.exe"):
+        for executable in ("rejentt.exe", "rejentt-tui.exe"):
             check_x64_executable(staging / "bin" / executable)
         current_parent = parent.lstat()
         if not stat.S_ISDIR(current_parent.st_mode) or not os.path.samestat(parent_info, current_parent):

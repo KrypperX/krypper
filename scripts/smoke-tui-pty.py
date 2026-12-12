@@ -1245,7 +1245,7 @@ def smoke_live_events(binary, cli):
                 workspace.mkdir()
                 sample = workspace / "SYNTHETIC_ONLY-local.txt"
                 sample.write_text("SYNTHETIC_ONLY-content", encoding="utf-8")
-                config = root / "krypper"
+                config = root / "rejentt"
                 config.mkdir(mode=0o700)
                 profile = config / "provider-profiles.json"
                 with os.fdopen(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
@@ -2049,7 +2049,7 @@ def smoke_follow_launcher(binary, cli, *, hangup=False, provider_error=False):
         root = Path(directory)
         work = root / "work"
         work.mkdir()
-        config = root / "krypper"
+        config = root / "rejentt"
         config.mkdir(mode=0o700)
         profile = config / "provider-profiles.json"
         with os.fdopen(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
@@ -2235,9 +2235,9 @@ def smoke_local_model_pilot(binary):
                     pass_fds=(model.fileno(),),
                     env={"HOME": directory, "XDG_CONFIG_HOME": directory,
                          "PATH": os.defpath, "TERM": "xterm-256color",
-                         "KRYPPER_TUI_REDUCED_MOTION": "1",
-                         "KRYPPER_TUI_FIXTURE_WORKSPACE": str(work),
-                         "KRYPPER_TUI_FIXTURE_LISTENER_FD": str(model.fileno())},
+                         "REJENTT_TUI_REDUCED_MOTION": "1",
+                         "REJENTT_TUI_FIXTURE_WORKSPACE": str(work),
+                         "REJENTT_TUI_FIXTURE_LISTENER_FD": str(model.fileno())},
                 )
                 screen = StatusRow(80, rows=range(2, 22))
                 screen.feed(wait_for(master, b"Ollama."))

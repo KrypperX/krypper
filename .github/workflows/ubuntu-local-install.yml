@@ -35,15 +35,15 @@ jobs:
           grep -E '^(ID|VERSION_ID)=' /etc/os-release
           uname -m
           getconf GNU_LIBC_VERSION
-      - name: Build the three locked release-profile binaries
+      - name: Build canonical and compatibility release-profile binaries
         env:
           REHEARSAL_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse --verify HEAD)" = "$REHEARSAL_SOURCE"
           cargo build --release --locked --features tui \
-            --bin krypper --bin krypper-tui --bin krypper-sandbox-runner
+            --bin rejentt --bin rejentt-tui --bin rejentt-sandbox-runner
       - name: Rehearse verified local installation, prefix use, and uninstall
         env:
           REHEARSAL_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
-          KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX: '1'
+          REJENTT_SMOKE_INSTALL_LOCAL_PREFIX: '1'
         run: GITHUB_SHA="$REHEARSAL_SOURCE" bash scripts/smoke-linux-binary-bundle.sh target/release
