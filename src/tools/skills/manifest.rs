@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::fmt;
 
 /// The only skill manifest schema understood by this loader.
-pub(crate) const SKILL_MANIFEST_SCHEMA: &str = "krypper-skill/v1";
+pub(crate) const SKILL_MANIFEST_SCHEMA: &str = "rejentt-skill/v1";
 
 /// Maximum UTF-8 bytes in one manifest file.
 pub(crate) const MAX_SKILL_MANIFEST_BYTES: usize = 16 * 1024;

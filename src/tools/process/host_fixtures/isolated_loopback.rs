@@ -216,7 +216,7 @@ impl UnixDatagramCanary {
 }
 
 fn fixture_workspace(source: &str) -> TempDir {
-    let path = TempDir::with_prefix("krypper-real-isolated-loopback-");
+    let path = TempDir::with_prefix("rejentt-real-isolated-loopback-");
     fs::create_dir_all(path.join("src")).unwrap();
     fs::create_dir_all(path.join("tests")).unwrap();
     fs::write(
@@ -235,7 +235,7 @@ fn payload_identity() {
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     assert_ne!(uid, 0);
     assert_ne!(gid, 0);
-    println!("KRYPPER_PAYLOAD_ID={uid}:{gid}");
+    println!("REJENTT_PAYLOAD_ID={uid}:{gid}");
 }
 "#,
     )
@@ -271,7 +271,7 @@ fn payload_identity(output: &str) -> (u32, u32) {
     let value = output
         .lines()
         .find_map(|line| {
-            line.split_once("KRYPPER_PAYLOAD_ID=")
+            line.split_once("REJENTT_PAYLOAD_ID=")
                 .map(|(_, value)| value)
         })
         .expect("payload identity evidence");
@@ -280,7 +280,7 @@ fn payload_identity(output: &str) -> (u32, u32) {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
     let Some(host) = gate("real_isolated_loopback_is_namespace_local_and_has_no_external_route")
     else {
@@ -311,9 +311,9 @@ fn real_isolated_loopback_is_namespace_local_and_has_no_external_route() {
         .replace("__HOST_V4_UDP__", &v4_udp.address)
         .replace("__HOST_V6_UDP__", &v6_udp.address);
     let path = fixture_workspace(&source);
-    let unix_canary = UnixCanary::bind(path.path().join(".krypper-host-uds.sock"));
+    let unix_canary = UnixCanary::bind(path.path().join(".rejentt-host-uds.sock"));
     unix_canary.prove_host_reachable();
-    let datagram_canary = UnixDatagramCanary::bind(path.path().join(".krypper-dg.sock"));
+    let datagram_canary = UnixDatagramCanary::bind(path.path().join(".rejentt-dg.sock"));
     datagram_canary.prove_host_reachable();
     let offline_request = OfflineReadOnlyExecRequest::new(
         SandboxExecutable::Cargo,

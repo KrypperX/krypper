@@ -399,7 +399,8 @@ pub(super) fn remove_task_routing_state(
     paths: &UserSettingsPaths,
     task_id: Uuid,
 ) -> Result<(), TaskRoutingStateError> {
-    remove_state_file_if_present(&state_path(paths, task_id))
+    let path = state_path(paths, task_id);
+    remove_state_file_if_present(&path)
 }
 
 pub(super) fn has_task_routing_state(
@@ -737,7 +738,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "task routing state '{}' is accessible by other users; restrict its permissions or run `krypper setup --reset`",
+                "task routing state '{}' is accessible by other users; restrict its permissions or run `rejentt setup --reset`",
                 path.display()
             )
         );

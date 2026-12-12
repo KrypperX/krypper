@@ -19,7 +19,7 @@ struct Fixture {
 impl Fixture {
     fn new(label: &str) -> Self {
         let directory = crate::test_support::TempDir::with_prefix(&format!(
-            "krypper-skill-activation-{label}-"
+            "rejentt-skill-activation-{label}-"
         ));
         let path = directory.path().to_path_buf();
         let root = capture_workspace_root_at(&path).unwrap();
@@ -38,7 +38,7 @@ impl Fixture {
             "instructions": instructions,
         })
         .to_string();
-        let target = self.path.join(format!(".krypper/skills/{name}.json"));
+        let target = self.path.join(format!(".rejentt/skills/{name}.json"));
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(target, contents).unwrap();
     }
@@ -49,7 +49,7 @@ fn loaded(name: &str, instructions: &str) -> LoadedSkill {
         name: name.to_owned(),
         description: format!("description for {name}"),
         instructions: SkillInstructions::from_text(instructions.to_owned()),
-        manifest_path: PathBuf::from(format!(".krypper/skills/{name}.json")),
+        manifest_path: PathBuf::from(format!(".rejentt/skills/{name}.json")),
     }
 }
 
@@ -71,7 +71,7 @@ fn activates_host_named_skills_in_host_order() {
     assert_eq!(context.skills[0].instructions, "zeta instructions");
     assert_eq!(
         context.skills[0].manifest_path,
-        PathBuf::from(".krypper/skills/zeta.json")
+        PathBuf::from(".rejentt/skills/zeta.json")
     );
     assert!(!context.truncated);
 }
@@ -80,7 +80,7 @@ fn activates_host_named_skills_in_host_order() {
 fn activation_reports_malformed_json_without_serializing_diagnostics() {
     let fixture = Fixture::new("malformed");
     fixture.manifest("alpha", "alpha instructions");
-    let broken = fixture.path.join(".krypper/skills/broken.json");
+    let broken = fixture.path.join(".rejentt/skills/broken.json");
     fs::write(&broken, "{").unwrap();
 
     let context = activate_skills(&fixture.root, &["alpha"]).unwrap();
@@ -89,7 +89,7 @@ fn activation_reports_malformed_json_without_serializing_diagnostics() {
     assert_eq!(
         context.skipped_manifests,
         [SkippedSkillManifest {
-            path: PathBuf::from(".krypper/skills/broken.json"),
+            path: PathBuf::from(".rejentt/skills/broken.json"),
             kind: SkippedSkillManifestKind::MalformedJson,
         }]
     );
@@ -304,6 +304,6 @@ fn activation_registers_no_tool_and_grants_no_authority() {
     // The result is prompt text only; there is no executable surface to invoke.
     assert_eq!(
         context.skills[0].manifest_path,
-        PathBuf::from(".krypper/skills/alpha.json")
+        PathBuf::from(".rejentt/skills/alpha.json")
     );
 }

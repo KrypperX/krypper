@@ -140,11 +140,11 @@ pub enum WorkspaceAction {
     OfflineCargoTest { test_filter: Option<String> },
     /// Request bounded direct argv for one pinned Cargo or Rustc executable.
     OfflineReadOnlyExec {
-        request: krypper_sandbox::OfflineReadOnlyExecRequest,
+        request: rejentt_sandbox::OfflineReadOnlyExecRequest,
     },
     /// Host-selected offline direct argv in a bounded, disposable copy of the workspace.
     OfflineBoundedWorkspaceExec {
-        request: krypper_sandbox::OfflineBoundedWorkspaceExecRequest,
+        request: rejentt_sandbox::OfflineBoundedWorkspaceExecRequest,
     },
     /// Run one exact direct-argv host process for a task confirmed for Full Access.
     FullAccessHostProcess {
@@ -205,12 +205,12 @@ pub(crate) fn workspace_action_name(action: &WorkspaceAction) -> &'static str {
     match action {
         WorkspaceAction::OfflineCargoTest { .. } => "offline_cargo_test",
         WorkspaceAction::OfflineReadOnlyExec { request }
-            if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback =>
+            if request.network() == rejentt_sandbox::NetworkRequirement::IsolatedLoopback =>
         {
             "isolated_loopback_read_only_exec"
         }
         WorkspaceAction::OfflineReadOnlyExec { request }
-            if request.network() == krypper_sandbox::NetworkRequirement::RestrictedEgress =>
+            if request.network() == rejentt_sandbox::NetworkRequirement::RestrictedEgress =>
         {
             "managed_connect_read_only_exec"
         }

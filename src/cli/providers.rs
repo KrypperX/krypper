@@ -4,7 +4,7 @@ use crate::frontend::provider_directory::{self, ProviderConnectionMethod};
 use std::ffi::OsString;
 use std::io::{self, Write};
 
-pub(super) const USAGE: &str = "usage: krypper providers [--provider ID] [--json]";
+pub(super) const USAGE: &str = "usage: rejentt providers [--provider ID] [--json]";
 
 pub(super) fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> io::Result<i32> {
     if super::help::contains_help_before_terminator(args) {

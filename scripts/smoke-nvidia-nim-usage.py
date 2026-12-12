@@ -68,7 +68,7 @@ def main(argv=None):
         parser.error("NVIDIA_API_KEY must be available in the approved test environment")
     try:
         binary = args.binary.resolve(strict=True)
-        with tempfile.TemporaryDirectory(prefix="krypper-nim-smoke-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="rejentt-nim-smoke-") as tmp:
             workspace = Path(tmp, "workspace")
             home = Path(tmp, "home")
             workspace.mkdir()

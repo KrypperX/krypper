@@ -1,13 +1,13 @@
-use krypper::harness::execution::{
+use rejentt::harness::execution::{
     run_goal_turn_with_budget, run_goal_turn_with_completion_correction, CompletionCorrectionError,
     CompletionCorrectionResult, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::harness::verification::{
+use rejentt::harness::verification::{
     CompletionCheckEvidence, CompletionCheckEvidenceStatus, CompletionEvidenceSource,
     CompletionVerificationStatus, RequiredCompletionCheck, MAX_COMPLETION_CHECKS,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
-use krypper::{WorkspacePlan, WorkspacePlanError};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
+use rejentt::{WorkspacePlan, WorkspacePlanError};
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn new() -> Self {
-        let root = test_support::TempDir::with_prefix("krypper-completion-correction-");
+        let root = test_support::TempDir::with_prefix("rejentt-completion-correction-");
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).expect("create fixture workspace");
         Self {
@@ -419,7 +419,7 @@ fn denied_correction_uses_task_session_safety_and_stops() {
     assert_eq!(correction.actions_taken(), 1);
     assert!(matches!(
         correction.stop_reason(),
-        krypper::harness::execution::GoalTurnStopReason::ActionFailed
+        rejentt::harness::execution::GoalTurnStopReason::ActionFailed
     ));
     assert!(!outside.exists());
     assert_eq!(
@@ -464,7 +464,7 @@ fn invalid_correction_plan_stops_after_one_attempt() {
     assert_eq!(correction.actions_taken(), 1);
     assert!(matches!(
         correction.stop_reason(),
-        krypper::harness::execution::GoalTurnStopReason::ActionFailed
+        rejentt::harness::execution::GoalTurnStopReason::ActionFailed
     ));
     assert_eq!(
         session.get_task(task_id).expect("task").state(),
@@ -585,7 +585,7 @@ fn incomplete_initial_turn_does_not_request_correction() {
     assert!(result.correction_result().is_none());
     assert_eq!(
         result.initial_result().stop_reason(),
-        krypper::harness::execution::GoalTurnStopReason::ActionBudgetExhausted
+        rejentt::harness::execution::GoalTurnStopReason::ActionBudgetExhausted
     );
     assert_eq!(
         result.final_verification().status,

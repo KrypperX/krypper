@@ -219,7 +219,7 @@ fn resolve_private_settings_directory(path: &Path) -> Result<PathBuf, OfflinePro
 }
 
 /// Load the host-owned configuration from its private per-user location. This path is never
-/// derived from `KRYPPER_CONFIG`, the current workspace, or a task argument.
+/// derived from `REJENTT_CONFIG`, the current workspace, or a task argument.
 pub(in crate::cli) fn load_offline_process_configuration(
     path: &Path,
 ) -> Result<Option<OfflineProcessConfiguration>, OfflineProcessSettingsError> {

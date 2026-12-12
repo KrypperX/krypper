@@ -30,7 +30,7 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn new() -> Self {
-        let root = crate::test_support::TempDir::with_prefix("krypper-process-correction-");
+        let root = crate::test_support::TempDir::with_prefix("rejentt-process-correction-");
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).expect("create fixture workspace");
         Self {

@@ -1,7 +1,7 @@
 //! Explicitly gated real-sandbox host fixtures (#219 PR 11).
 //!
 //! Ordinary CI must never claim host-level confinement: every fixture here is `#[ignore]`d and
-//! additionally refuses to run unless the operator sets `KRYPPER_REAL_SANDBOX=1`. Opting in is a
+//! additionally refuses to run unless the operator sets `REJENTT_REAL_SANDBOX=1`. Opting in is a
 //! claim about the host, so a missing prerequisite is a failure, never a silent skip. When the
 //! gate is unset the fixture prints one `SKIP` line and returns without asserting anything.
 //!
@@ -34,9 +34,9 @@ mod recovery;
 mod syscalls;
 
 /// The explicit opt-in. Presence is not enough; only the exact value `1` opens the gate.
-pub(super) const REAL_SANDBOX_GATE: &str = "KRYPPER_REAL_SANDBOX";
-pub(super) const TOOLCHAIN_ENV: &str = "KRYPPER_TEST_TOOLCHAIN";
-pub(super) const REGISTRY_ENV: &str = "KRYPPER_TEST_REGISTRY";
+pub(super) const REAL_SANDBOX_GATE: &str = "REJENTT_REAL_SANDBOX";
+pub(super) const TOOLCHAIN_ENV: &str = "REJENTT_TEST_TOOLCHAIN";
+pub(super) const REGISTRY_ENV: &str = "REJENTT_TEST_REGISTRY";
 
 /// A host that passed the prerequisite probe for the fixed offline Cargo profile.
 pub(super) struct RealHost {
@@ -109,7 +109,7 @@ pub(super) fn policy(host: &RealHost) -> OfflineCargoPolicy {
 
 /// Smallest offline Cargo workspace that can compile one test binary without a network.
 pub(super) fn workspace() -> TempDir {
-    let path = TempDir::with_prefix("krypper-real-sandbox-");
+    let path = TempDir::with_prefix("rejentt-real-sandbox-");
     fs::create_dir_all(path.join("src")).unwrap();
     fs::write(
         path.join("Cargo.toml"),
@@ -146,7 +146,7 @@ pub(super) fn grant_policy(path: &Path, policy: OfflineCargoPolicy) -> (TaskSess
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_host_reports_supported_prerequisites() {
     let Some(_host) = gate("real_sandbox_host_reports_supported_prerequisites") else {
         return;
@@ -162,15 +162,15 @@ fn real_sandbox_host_reports_supported_prerequisites() {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_isolation_blocks_host_paths_and_namespaces() {
     let Some(host) = gate("real_sandbox_isolation_blocks_host_paths_and_namespaces") else {
         return;
     };
     let path = workspace();
-    let outside_directory = TempDir::with_prefix("krypper-real-canary-");
+    let outside_directory = TempDir::with_prefix("rejentt-real-canary-");
     let outside = outside_directory.path().join(Uuid::new_v4().to_string());
-    let probe_name = format!("krypper-fd-write-{}", Uuid::new_v4());
+    let probe_name = format!("rejentt-fd-write-{}", Uuid::new_v4());
     let probe_paths = [
         path.join(&probe_name),
         host.toolchain.join(&probe_name),

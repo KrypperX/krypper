@@ -2,7 +2,7 @@ use super::permission_mode::{PermissionModeSettingsError, MAX_PERMISSION_MODE_BY
 use super::*;
 use crate::test_support::TempDir;
 use crate::tools::permission_policy::PermissionMode;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -240,7 +240,7 @@ fn remove_settings_preserves_bulk_state_error_text_and_partial_progress() {
 #[test]
 fn permission_mode_is_per_user_and_defaults_to_ask() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
 
     assert_eq!(load_permission_mode(&path).unwrap(), PermissionMode::Ask);
     save_permission_mode(&path, PermissionMode::RiskBased).unwrap();
@@ -259,7 +259,7 @@ fn permission_mode_is_per_user_and_defaults_to_ask() {
 #[test]
 fn permission_mode_settings_accept_a_valid_file_at_the_size_limit() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     let mut contents = b"risk-based".to_vec();
     contents.resize(MAX_PERMISSION_MODE_BYTES as usize, b' ');
     write_private_file(&path, &contents, "permission settings").unwrap();
@@ -273,7 +273,7 @@ fn permission_mode_settings_accept_a_valid_file_at_the_size_limit() {
 #[test]
 fn permission_mode_settings_reject_oversized_files() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     save_permission_mode(&path, PermissionMode::Ask).unwrap();
 
     let oversized = vec![b'a'; MAX_PERMISSION_MODE_BYTES as usize + 1];
@@ -295,7 +295,7 @@ fn permission_mode_settings_reject_oversized_files() {
 #[test]
 fn permission_mode_settings_reject_invalid_utf8() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     write_private_file(&path, &[0xff], "permission settings").unwrap();
 
     let error = load_permission_mode(&path).unwrap_err();
@@ -315,7 +315,7 @@ fn permission_mode_settings_reject_invalid_utf8() {
 #[test]
 fn permission_mode_settings_reject_unknown_values() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     write_private_file(&path, b"unknown-mode\n", "permission settings").unwrap();
     let expected_reason = PermissionMode::parse("unknown-mode").unwrap_err();
 
@@ -343,7 +343,7 @@ fn permission_mode_settings_reject_insecure_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     save_permission_mode(&path, PermissionMode::Ask).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -385,7 +385,7 @@ fn permission_mode_settings_reject_symlinks() {
     use std::os::unix::fs::symlink;
 
     let directory = TempDir::new();
-    let settings_directory = directory.path().join("krypper");
+    let settings_directory = directory.path().join("rejentt");
     fs::create_dir_all(&settings_directory).unwrap();
     let path = settings_directory.join(PERMISSION_MODE_FILE);
     let target = directory.path().join("target");
@@ -538,7 +538,7 @@ fn offline_process_settings_reject_overlapping_roots_before_capture() {
 fn offline_process_settings_reject_roots_containing_home_settings_on_save_and_load() {
     let directory = TempDir::new();
     let home = directory.path().join("home");
-    let settings_directory = home.join(".config/krypper");
+    let settings_directory = home.join(".config/rejentt");
     let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
     let registry = directory.path().join("registry");
     fs::create_dir_all(&settings_directory).unwrap();
@@ -568,7 +568,7 @@ fn offline_process_settings_reject_roots_containing_home_settings_on_save_and_lo
 fn offline_process_settings_reject_roots_inside_private_config_on_save_and_load() {
     let directory = TempDir::new();
     let home = directory.path().join("home");
-    let settings_directory = home.join(".config/krypper");
+    let settings_directory = home.join(".config/rejentt");
     let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
     let toolchain = settings_directory.join("toolchain");
     let registry = home.join("registry");
@@ -606,7 +606,7 @@ fn offline_process_settings_resolve_symlinked_roots_and_allow_home_siblings() {
     let home = directory.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let (toolchain, registry) = offline_process_roots(&home);
-    let settings_directory = home.join(".config/krypper");
+    let settings_directory = home.join(".config/rejentt");
     fs::create_dir_all(&settings_directory).unwrap();
     let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
     let toolchain_alias = home.join("toolchain-alias");
@@ -621,7 +621,7 @@ fn offline_process_settings_resolve_symlinked_roots_and_allow_home_siblings() {
 
     let config_alias = directory.path().join("config-alias");
     symlink(home.join(".config"), &config_alias).unwrap();
-    let aliased_settings_path = config_alias.join("krypper").join(OFFLINE_PROCESS_FILE);
+    let aliased_settings_path = config_alias.join("rejentt").join(OFFLINE_PROCESS_FILE);
     assert!(save_offline_process_configuration(
         &aliased_settings_path,
         &home,
@@ -689,9 +689,166 @@ fn permission_mode_parent_inspection_errors_preserve_the_source() {
 }
 
 #[test]
+fn previous_user_settings_are_moved_to_the_canonical_directory_intact() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous = xdg.join("krypper");
+    fs::create_dir_all(previous.join("nvidia-nim")).unwrap();
+    let files = [
+        ("config.toml", b"provider = \"openai\"\n".as_slice()),
+        ("credentials.json", b"encrypted credentials".as_slice()),
+        ("permission-mode", b"risk-based".as_slice()),
+        ("provider-profiles.json", b"provider profiles".as_slice()),
+        (
+            "nvidia-nim/credentials.json",
+            b"separate credentials".as_slice(),
+        ),
+    ];
+    for (name, bytes) in files {
+        fs::write(previous.join(name), bytes).unwrap();
+    }
+
+    migrate_previous_user_settings_from(Some(xdg.clone().into_os_string()), None, None, None)
+        .unwrap();
+
+    let canonical = xdg.join("rejentt");
+    for (name, bytes) in files {
+        assert_eq!(fs::read(canonical.join(name)).unwrap(), bytes);
+    }
+    assert!(!previous.exists());
+}
+
+#[test]
+fn settings_directory_collision_preserves_both_copies_and_stops_migration() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous = xdg.join("krypper");
+    let canonical = xdg.join("rejentt");
+    fs::create_dir_all(&previous).unwrap();
+    fs::create_dir_all(&canonical).unwrap();
+    fs::write(previous.join("config.toml"), b"previous settings").unwrap();
+    fs::write(canonical.join("config.toml"), b"canonical settings").unwrap();
+
+    let error = migrate_previous_user_settings_from(Some(xdg.into_os_string()), None, None, None)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        fs::read(previous.join("config.toml")).unwrap(),
+        b"previous settings"
+    );
+    assert_eq!(
+        fs::read(canonical.join("config.toml")).unwrap(),
+        b"canonical settings"
+    );
+}
+
+#[test]
+fn previous_explicit_config_override_keeps_its_file_and_location() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    fs::create_dir_all(&xdg).unwrap();
+    let previous = directory.path().join("project-config.toml");
+    fs::write(&previous, b"provider = \"anthropic\"\nmodel = \"claude\"\n").unwrap();
+
+    let effective = migrate_previous_user_settings_from(
+        Some(xdg.clone().into_os_string()),
+        None,
+        Some(previous.clone().into_os_string()),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(effective.as_deref(), Some(previous.as_path()));
+    assert_eq!(
+        fs::read(&previous).unwrap(),
+        b"provider = \"anthropic\"\nmodel = \"claude\"\n"
+    );
+}
+
+#[test]
+fn config_override_inside_moved_settings_directory_is_remapped_without_changing_data() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous_directory = xdg.join("krypper");
+    fs::create_dir_all(&previous_directory).unwrap();
+    let previous_config = previous_directory.join("project-config.toml");
+    let contents = b"provider = \"anthropic\"\nmodel = \"claude\"\n";
+    fs::write(&previous_config, contents).unwrap();
+
+    let effective = migrate_previous_user_settings_from(
+        Some(xdg.clone().into_os_string()),
+        None,
+        None,
+        Some(previous_config.into_os_string()),
+    )
+    .unwrap();
+
+    let canonical_config = xdg.join("rejentt/project-config.toml");
+    assert_eq!(effective.as_deref(), Some(canonical_config.as_path()));
+    assert_eq!(fs::read(canonical_config).unwrap(), contents);
+    assert!(!previous_directory.exists());
+}
+
+#[test]
+fn current_config_override_wins_without_moving_either_override_file() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous_config = directory.path().join("legacy-project-config.toml");
+    let current_config = directory.path().join("project-config.toml");
+    fs::write(&previous_config, b"legacy override").unwrap();
+    fs::write(&current_config, b"current override").unwrap();
+
+    let effective = migrate_previous_user_settings_from(
+        Some(xdg.into_os_string()),
+        None,
+        Some(previous_config.clone().into_os_string()),
+        Some(current_config.clone().into_os_string()),
+    )
+    .unwrap();
+
+    assert_eq!(effective.as_deref(), Some(current_config.as_path()));
+    assert_eq!(fs::read(previous_config).unwrap(), b"legacy override");
+    assert_eq!(fs::read(current_config).unwrap(), b"current override");
+}
+
+#[test]
+fn concurrent_settings_migrations_preserve_the_complete_directory() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous = xdg.join("krypper");
+    fs::create_dir_all(&previous).unwrap();
+    fs::write(previous.join("config.toml"), b"provider = \"openai\"\n").unwrap();
+    fs::write(previous.join("credentials.json"), b"encrypted credentials").unwrap();
+
+    std::thread::scope(|scope| {
+        let xdg_a = xdg.clone();
+        let first = scope.spawn(move || {
+            migrate_previous_user_settings_from(Some(xdg_a.into_os_string()), None, None, None)
+        });
+        let xdg_b = xdg.clone();
+        let second = scope.spawn(move || {
+            migrate_previous_user_settings_from(Some(xdg_b.into_os_string()), None, None, None)
+        });
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+    });
+
+    let canonical = xdg.join("rejentt");
+    assert_eq!(
+        fs::read(canonical.join("config.toml")).unwrap(),
+        b"provider = \"openai\"\n"
+    );
+    assert_eq!(
+        fs::read(canonical.join("credentials.json")).unwrap(),
+        b"encrypted credentials"
+    );
+    assert!(!previous.exists());
+}
+
+#[test]
 fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let secret = "test-token-never-print";
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", secret.to_owned());
@@ -712,16 +869,156 @@ fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
     assert_eq!(
         error.to_string(),
         format!(
-            "credential store '{}' is invalid JSON; run `krypper setup` to replace it",
+            "credential store '{}' is invalid JSON; run `rejentt setup` to replace it",
             path.display()
         )
     );
 }
 
 #[test]
+fn encrypted_credentials_from_the_previous_identity_migrate_without_data_loss() {
+    let directory = TempDir::new();
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let writer = PrivateCredentialFileWriter;
+    let key_reference = uuid::Uuid::new_v4().to_string();
+    let key = [47_u8; 32];
+    key_store.store(&key_reference, &key).unwrap();
+    let mut old_values = BTreeMap::new();
+    old_values.insert("OPENAI_API_KEY".to_owned(), "existing-secret".to_owned());
+    old_values.insert(
+        "KRYPPER_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+        "profile-secret".to_owned(),
+    );
+    let plaintext = SecretBytes::new(serde_json::to_vec(&old_values).unwrap());
+    let old_envelope = credential_vault::encrypt_with_format(
+        "krypper-credential-vault",
+        &key,
+        &key_reference,
+        credential_vault::create_nonce().unwrap().as_slice(),
+        plaintext,
+    )
+    .unwrap();
+    let old_bytes = credential_vault::serialize_envelope(&old_envelope).unwrap();
+    write_private_file(&path, &old_bytes, "credential store").unwrap();
+
+    let interrupted = match load_credentials_using(
+        &path,
+        &key_store,
+        open_private_file,
+        &FailBeforeCredentialReplace,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("a failed migration write must stop credential loading"),
+    };
+    assert!(matches!(
+        interrupted,
+        CredentialStoreError::TransactionInterrupted(_)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), old_bytes);
+    assert_eq!(key_store.retrieve(&key_reference).unwrap().as_slice(), key);
+
+    let loaded = load_credentials_using(&path, &key_store, open_private_file, &writer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.get("OPENAI_API_KEY"), Some("existing-secret"));
+    assert_eq!(
+        loaded.get("REJENTT_PROVIDER_MY_WORKER_API_KEY"),
+        Some("profile-secret")
+    );
+    let migrated = CredentialsEnvelope::parse(&fs::read(&path).unwrap()).unwrap();
+    assert!(!migrated.needs_identity_migration());
+    let migrated_key = key_store.retrieve(&key_reference).unwrap();
+    let decrypted = credential_vault::decrypt(&migrated, migrated_key.as_slice()).unwrap();
+    let migrated_values: BTreeMap<String, String> =
+        serde_json::from_slice(decrypted.as_slice()).unwrap();
+    assert_eq!(
+        migrated_values,
+        BTreeMap::from([
+            ("OPENAI_API_KEY".to_owned(), "existing-secret".to_owned()),
+            (
+                "REJENTT_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+                "profile-secret".to_owned()
+            ),
+        ])
+    );
+}
+
+#[test]
+fn plaintext_provider_credentials_are_renamed_only_in_the_explicit_migration_view() {
+    let directory = TempDir::new();
+    let path = directory.path().join("credentials.json");
+    let original = br#"{"KRYPPER_PROVIDER_MY_WORKER_API_KEY":"profile-secret","OPENAI_API_KEY":"existing-secret"}"#;
+    write_private_file(&path, original, "credential store").unwrap();
+
+    let credentials = load_legacy_credentials(&path).unwrap();
+
+    assert_eq!(credentials.get("OPENAI_API_KEY"), Some("existing-secret"));
+    assert_eq!(
+        credentials.get("REJENTT_PROVIDER_MY_WORKER_API_KEY"),
+        Some("profile-secret")
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn colliding_legacy_and_current_provider_names_fail_without_replacing_the_document() {
+    let directory = TempDir::new();
+    let path = directory.path().join("credentials.json");
+    let original = br#"{"KRYPPER_PROVIDER_MY_WORKER_API_KEY":"old-secret","REJENTT_PROVIDER_MY_WORKER_API_KEY":"new-secret"}"#;
+    write_private_file(&path, original, "credential store").unwrap();
+
+    let error = credential_error(load_legacy_credentials(&path));
+
+    assert!(matches!(error, CredentialStoreError::InvalidValue(_)));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn encrypted_provider_name_collision_preserves_the_previous_envelope_and_key() {
+    let directory = TempDir::new();
+    let path = directory.path().join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let key_reference = uuid::Uuid::new_v4().to_string();
+    let key = [62_u8; 32];
+    key_store.store(&key_reference, &key).unwrap();
+    let values = BTreeMap::from([
+        (
+            "KRYPPER_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+            "old-secret".to_owned(),
+        ),
+        (
+            "REJENTT_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+            "new-secret".to_owned(),
+        ),
+    ]);
+    let envelope = credential_vault::encrypt_with_format(
+        "krypper-credential-vault",
+        &key,
+        &key_reference,
+        credential_vault::create_nonce().unwrap().as_slice(),
+        SecretBytes::new(serde_json::to_vec(&values).unwrap()),
+    )
+    .unwrap();
+    let original = credential_vault::serialize_envelope(&envelope).unwrap();
+    write_private_file(&path, &original, "credential store").unwrap();
+
+    let error = credential_error(load_credentials_using(
+        &path,
+        &key_store,
+        open_private_file,
+        &PrivateCredentialFileWriter,
+    ));
+
+    assert!(matches!(error, CredentialStoreError::InvalidValue(_)));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(key_store.retrieve(&key_reference).unwrap().as_slice(), key);
+}
+
+#[test]
 fn updates_rotate_the_key_and_removal_revokes_it() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("first-key");
@@ -751,7 +1048,7 @@ fn updates_rotate_the_key_and_removal_revokes_it() {
 #[test]
 fn unavailable_or_missing_vault_key_never_falls_back_to_plaintext() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("saved-secret");
@@ -824,7 +1121,7 @@ fn encrypted_references_are_scoped_to_the_key_that_created_them() {
 #[test]
 fn tampered_ciphertext_is_rejected_without_secret_disclosure() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("tamper-test-secret");
@@ -865,7 +1162,7 @@ fn tampered_ciphertext_is_rejected_without_secret_disclosure() {
 #[test]
 fn interrupted_migration_before_replacement_preserves_plaintext_and_cleans_new_key() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut legacy = BTreeMap::new();
     legacy.insert("OPENAI_API_KEY".to_owned(), "legacy-secret".to_owned());
     let original = serde_json::to_vec(&legacy).unwrap();
@@ -897,7 +1194,7 @@ fn interrupted_migration_before_replacement_preserves_plaintext_and_cleans_new_k
 #[test]
 fn next_load_recovers_a_committed_file_after_sync_uncertainty() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let private_writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("interrupted-rotation");
@@ -929,7 +1226,7 @@ fn next_load_recovers_a_committed_file_after_sync_uncertainty() {
 fn saved_credentials_and_parent_directory_have_private_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
     save_credentials(&path, &mut credentials).unwrap();
@@ -951,7 +1248,7 @@ fn saved_credentials_and_parent_directory_have_private_permissions() {
 #[test]
 fn model_defaults_are_written_without_secrets() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
     save_model_defaults(&path, "openai", "gpt-4.1").unwrap();
     let contents = fs::read_to_string(path).unwrap();
     assert_eq!(contents, "provider = \"openai\"\nmodel = \"gpt-4.1\"\n");
@@ -961,7 +1258,7 @@ fn model_defaults_are_written_without_secrets() {
 #[test]
 fn routing_model_configuration_round_trips_optional_settings() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
 
     save_model_configuration(
         &path,
@@ -986,7 +1283,7 @@ fn routing_model_configuration_round_trips_optional_settings() {
 #[test]
 fn model_defaults_round_trip_quotes_and_backslashes() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
     let model = r#"model "quoted" \\ path"#;
 
     save_model_defaults(&path, "openai", model).unwrap();
@@ -1003,7 +1300,7 @@ fn rejects_private_file_metadata_owned_by_another_user() {
     use std::os::unix::fs::MetadataExt;
 
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
     save_credentials(&path, &mut credentials).unwrap();
@@ -1041,7 +1338,7 @@ fn credential_permissions_are_checked_on_the_opened_file() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
     save_credentials(&path, &mut credentials).unwrap();
@@ -1088,7 +1385,7 @@ fn journal_write_failure_retains_the_private_write_outcome() {
 #[test]
 fn reports_a_directory_sync_failure_after_the_file_was_saved() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
     let mut sync_calls = 0;
 
     let error = write_private_file_with_outcome(
@@ -1115,7 +1412,7 @@ fn reports_a_directory_sync_failure_after_the_file_was_saved() {
 fn nvidia_interrupted_save_never_replays_against_shared_credentials() {
     for shared_exists in [false, true] {
         let directory = TempDir::new();
-        let root = directory.path().join("krypper");
+        let root = directory.path().join("rejentt");
         let paths = UserSettingsPaths {
             model: root.join("config.toml"),
             credentials: root.join(CREDENTIALS_FILE),
@@ -1178,7 +1475,7 @@ fn nvidia_interrupted_save_never_replays_against_shared_credentials() {
 #[test]
 fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1234,7 +1531,7 @@ fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
 #[test]
 fn nvidia_reset_clears_both_vaults_before_removing_permission_settings() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1266,7 +1563,7 @@ fn nvidia_reset_clears_both_vaults_before_removing_permission_settings() {
 #[test]
 fn nvidia_reset_reports_vault_and_settings_cleanup_errors_together() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1298,7 +1595,7 @@ fn nvidia_reset_reports_vault_and_settings_cleanup_errors_together() {
 #[test]
 fn nvidia_reset_reports_unusable_serialization_lock_without_changes() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1360,7 +1657,7 @@ fn nvidia_reset_waits_for_the_first_credential_writer() {
     }
 
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1449,7 +1746,7 @@ fn nvidia_reset_serializes_with_the_complete_provider_settings_commit() {
     use std::time::Duration;
 
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),

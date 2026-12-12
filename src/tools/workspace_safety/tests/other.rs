@@ -9,7 +9,7 @@ use crate::test_support::CurrentDirGuard;
 
 #[test]
 fn failed_write_removes_the_partial_file_it_created() {
-    let directory = temp_dir("krypper-write-failure-");
+    let directory = temp_dir("rejentt-write-failure-");
     let path = directory.path();
     let root = super::super::types::DirHandle::from_file(fs::File::open(path).unwrap());
     let mut writes = 0;
@@ -32,7 +32,7 @@ fn failed_write_removes_the_partial_file_it_created() {
 
 #[test]
 fn write_enforces_the_encoded_one_mib_limit_before_creation() {
-    let directory = temp_dir("krypper-write-limit-");
+    let directory = temp_dir("rejentt-write-limit-");
     let path = directory.path();
     let _current_dir = CurrentDirGuard::enter(path);
     let exact = "é".repeat(MAX_FILE_SIZE / 2);

@@ -51,7 +51,7 @@ impl StderrCapture {
         let reader_state = Arc::clone(&state);
         let reader_stop = Arc::clone(&stop);
         let reader = thread::Builder::new()
-            .name("krypper-mcp-stderr-drain".into())
+            .name("rejentt-mcp-stderr-drain".into())
             .spawn(move || {
                 let mut buffer = [0; 8192];
                 while !reader_stop.load(Ordering::Acquire) {
@@ -352,7 +352,7 @@ fn spawn_inner(
     if config
         .args
         .iter()
-        .any(|arg| arg.contains("krypper-spawn-delay"))
+        .any(|arg| arg.contains("rejentt-spawn-delay"))
     {
         thread::sleep(Duration::from_millis(50));
     }

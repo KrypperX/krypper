@@ -54,7 +54,7 @@ pub struct TempRoot {
 impl TempRoot {
     pub fn new(label: &str) -> Result<Self, SupportError> {
         let directory = Builder::new()
-            .prefix(&format!("krypper-aqb-{label}-"))
+            .prefix(&format!("rejentt-aqb-{label}-"))
             .tempdir()
             .map_err(SupportError::CreateRoot)?;
         let path = directory.path().to_path_buf();

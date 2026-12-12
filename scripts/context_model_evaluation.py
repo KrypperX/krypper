@@ -23,7 +23,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "tests/fixtures/context_model_eval/suite.json"
 FIXTURES = SUITE.parent
-USAGE_PREFIX = "KRYPPER_MODEL_USAGE "
+USAGE_PREFIX = "REJENTT_MODEL_USAGE "
 
 
 def sha256(data: bytes) -> str:
@@ -154,7 +154,7 @@ def verify_failing_baselines(
     suite: dict[str, Any], timeout_seconds: int, base_environment: dict[str, str] | None = None
 ) -> list[dict[str, Any]]:
     results = []
-    with tempfile.TemporaryDirectory(prefix="krypper-context-baselines-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="rejentt-context-baselines-") as temporary:
         root = Path(temporary)
         environment = (os.environ if base_environment is None else base_environment).copy()
         environment.pop("CLOUDFLARE_ACCOUNT_ID", None)
@@ -293,7 +293,7 @@ def summarize(results: list[dict[str, Any]], arm: str) -> dict[str, Any]:
 
 def preflight(binary: Path, suite: dict[str, Any], digest: str) -> list[dict[str, Any]]:
     results = []
-    with tempfile.TemporaryDirectory(prefix="krypper-context-preflight-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="rejentt-context-preflight-") as temporary:
         root = Path(temporary)
         for task in suite["tasks"]:
             for arm in ("bounded_search", "module_map"):
@@ -328,7 +328,7 @@ def run_live_arm(
     order: int,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix=f"krypper-{task['id']}-{arm}-") as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"rejentt-{task['id']}-{arm}-") as temporary:
         run_root = Path(temporary)
         workspace = run_root / "workspace"
         shutil.copytree(FIXTURES / task["workspace"], workspace)
@@ -459,7 +459,7 @@ def write_report(report: dict[str, Any], output: Path | None) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/krypper")
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/rejentt")
     parser.add_argument("--live", action="store_true", help="send fixture prompts to Cloudflare")
     parser.add_argument(
         "--provider",

@@ -145,7 +145,7 @@ mod tests {
     impl TempWorkspace {
         fn new() -> Self {
             Self(crate::test_support::TempDir::with_prefix(
-                "krypper-recovery-",
+                "rejentt-recovery-",
             ))
         }
 

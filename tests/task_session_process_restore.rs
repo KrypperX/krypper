@@ -8,11 +8,11 @@ use std::process::{Command, Output};
 #[path = "../examples/task_session_process_restore.rs"]
 mod process_example;
 
-const CHILD_MODE: &str = "KRYPPER_PROCESS_EXAMPLE_CHILD_MODE";
-const CHILD_STATE_DIR: &str = "KRYPPER_PROCESS_EXAMPLE_STATE_DIR";
-const CHILD_FILE: &str = "KRYPPER_PROCESS_EXAMPLE_FILE";
-const CHILD_CONTENT: &str = "KRYPPER_PROCESS_EXAMPLE_CONTENT";
-const CHILD_EXPECT_ERROR: &str = "KRYPPER_PROCESS_EXAMPLE_EXPECT_ERROR";
+const CHILD_MODE: &str = "REJENTT_PROCESS_EXAMPLE_CHILD_MODE";
+const CHILD_STATE_DIR: &str = "REJENTT_PROCESS_EXAMPLE_STATE_DIR";
+const CHILD_FILE: &str = "REJENTT_PROCESS_EXAMPLE_FILE";
+const CHILD_CONTENT: &str = "REJENTT_PROCESS_EXAMPLE_CONTENT";
+const CHILD_EXPECT_ERROR: &str = "REJENTT_PROCESS_EXAMPLE_EXPECT_ERROR";
 const FIRST_FILE: &str = "first-turn.txt";
 const FIRST_CONTENT: &str = "checkpoint-fixture-payload-must-not-be-serialized";
 const CHECKPOINT_FILE: &str = "task-session.checkpoint.json";

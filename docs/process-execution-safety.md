@@ -26,7 +26,7 @@ The authoritative runtime checks are:
 - `execute_action` in `src/harness/execution/action.rs` dispatches the action and records its typed process observation.
 - `validate_test_filter` and `cargo_command_args` in `src/tools/process/policy.rs` validate the optional filter and construct the fixed argument list.
 - `src/tools/process/supervisor.rs` adapts the Tools-owned policy and captured workspace handles to the private sandbox crate, then maps its typed result back to the existing Product outcome.
-- `run_with_containment` and `settle_before_launch` in `crates/krypper-sandbox/src/linux.rs` implement fail-closed readiness, cleanup, cancellation, leases and resource-readback gates. `crates/krypper-sandbox/src/sandbox.rs` constructs the fixed Bubblewrap command, mounts, namespaces, payload environment and descriptor hygiene.
+- `run_with_containment` and `settle_before_launch` in `crates/rejentt-sandbox/src/linux.rs` implement fail-closed readiness, cleanup, cancellation, leases and resource-readback gates. `crates/rejentt-sandbox/src/sandbox.rs` constructs the fixed Bubblewrap command, mounts, namespaces, payload environment and descriptor hygiene.
 
 Registry effect descriptions, tool metadata and model output are descriptive inputs only; they do not authorize a process. The versioned descriptor in `src/tools/process_profile.rs` is also descriptive: its own module contract says it registers no tool, grants no authority, selects no sandbox and launches no process. The fixed policy validates the `offline_cargo_test` descriptor and uses its executable, argument prefix and limits; cwd, environment values, sandbox flags and enforcement remain owned by the policy and supervisor.
 
@@ -316,8 +316,8 @@ part of this operation.
 Generic CI checks the typed action, exact grant binding and replay denial,
 command construction, and fail-closed setup. The feature-gated ignored
 `real_bounded_workspace_writes_are_disposable_and_setup_fails_closed` fixture
-requires both `KRYPPER_REAL_SANDBOX=1` and
-`KRYPPER_REAL_BOUNDED_WORKSPACE=1`. It checks copied-workspace writes,
+requires both `REJENTT_REAL_SANDBOX=1` and
+`REJENTT_REAL_BOUNDED_WORKSPACE=1`. It checks copied-workspace writes,
 lower-source and out-of-scope denial, host-tree immutability, quota failure and
 cleanup on a compatible Linux host. Until that fixture passes on provisioned
 infrastructure, generic CI and source review do not establish host confinement.

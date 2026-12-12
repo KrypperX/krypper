@@ -119,7 +119,7 @@ mod tests {
             skills: vec![ActiveSkill {
                 name: "alpha".to_owned(),
                 description: "short description".to_owned(),
-                manifest_path: PathBuf::from(".krypper/skills/alpha.json"),
+                manifest_path: PathBuf::from(".rejentt/skills/alpha.json"),
                 instructions: "use the existing tools".to_owned(),
             }],
             bytes: 39,

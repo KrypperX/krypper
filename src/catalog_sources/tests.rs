@@ -46,7 +46,7 @@ struct TestDirectory(crate::test_support::TempDir);
 impl TestDirectory {
     fn new() -> Self {
         Self(crate::test_support::TempDir::with_prefix(
-            "krypper-catalog-source-test-",
+            "rejentt-catalog-source-test-",
         ))
     }
 }

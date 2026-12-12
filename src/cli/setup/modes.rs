@@ -236,7 +236,7 @@ pub(super) fn set_routing_mode(
             return usage_error(
                 error,
                 Some("setup"),
-                "run `krypper setup` first to save a provider and model",
+                "run `rejentt setup` first to save a provider and model",
             )
         }
         Err(message) => return usage_error(error, Some("setup"), &message),
@@ -280,7 +280,7 @@ pub(super) fn set_routing_mode(
     if has_config_override() {
         writeln!(
             output,
-            "KRYPPER_CONFIG is set and may override this mode for task runs."
+            "REJENTT_CONFIG is set and may override this mode for task runs."
         )?;
     }
     Ok(0)

@@ -27,7 +27,6 @@ pub use events::{
     ItemKind, ProcessOutputStream, StreamEnvelope, StreamEvent, TaskInvocationOutcome,
     TaskLifecycleTransition,
 };
-pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub(crate) use projection::project_task_outcome;
 pub use projection::{
     emit_activity_positions, emit_changed_activity_positions, emit_task_history_page,
@@ -36,6 +35,7 @@ pub use projection::{
 pub(crate) use projection::{project_task_activity_event, project_task_lifecycle_event};
 pub use provider::emit_provider_text_delta;
 pub use reader::{JsonlEventReadError, JsonlEventReader};
+pub use rejentt_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub(crate) use replay::{history_cursor_at_validated_positions, read_checkpoint_history_page};
 pub use replay::{
     prepare_live_task_history_page, read_task_history_page, LiveTaskHistoryDeliveryError,

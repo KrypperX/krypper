@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 #[test]
 fn cli_help_points_to_optional_tui_without_launching_it() {
     let workspace = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_krypper"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rejentt"))
         .current_dir(workspace.path())
         .arg("--help")
         .stdin(std::process::Stdio::null())
@@ -15,8 +15,8 @@ fn cli_help_points_to_optional_tui_without_launching_it() {
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stderr.is_empty());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("If you installed the separate, optional krypper-tui binary"));
-    assert!(text.lines().any(|line| line == "  krypper-tui --help"));
+    assert!(text.contains("If you installed the separate, optional rejentt-tui binary"));
+    assert!(text.lines().any(|line| line == "  rejentt-tui --help"));
     assert!(!text.contains('\x1b'));
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
 }
@@ -24,7 +24,7 @@ fn cli_help_points_to_optional_tui_without_launching_it() {
 #[test]
 fn opt_in_build_exposes_the_same_offline_provider_directory_to_frontends() {
     let workspace = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_krypper"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rejentt"))
         .current_dir(workspace.path())
         .args(["providers", "--provider", "nvidia", "--json"])
         .stdin(std::process::Stdio::null())
@@ -33,14 +33,14 @@ fn opt_in_build_exposes_the_same_offline_provider_directory_to_frontends() {
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stderr.is_empty());
     let from_cli: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let shared = krypper::frontend::provider_directory::browse().unwrap();
+    let shared = rejentt::frontend::provider_directory::browse().unwrap();
     let from_contract: Vec<_> = shared.iter().filter(|row| row.matches("nvidia")).collect();
     assert_eq!(from_contract.len(), 1);
     assert_eq!(from_cli, serde_json::to_value(&from_contract).unwrap());
     assert_eq!(from_contract[0].id, "nvidia_nim");
     assert_eq!(
         from_contract[0].connection_methods,
-        [krypper::frontend::provider_directory::ProviderConnectionMethod::ApiKey]
+        [rejentt::frontend::provider_directory::ProviderConnectionMethod::ApiKey]
     );
     assert!(from_contract[0].live_verified.is_none());
     assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
@@ -50,7 +50,7 @@ fn opt_in_build_exposes_the_same_offline_provider_directory_to_frontends() {
 fn tui_help_is_available_without_taking_over_a_terminal() {
     let workspace = tempfile::tempdir().unwrap();
     let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+        Command::new(env!("CARGO_BIN_EXE_rejentt-tui"))
             .current_dir(workspace.path())
             .args(args)
             .output()
@@ -60,8 +60,8 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
     assert!(help.status.success(), "{:?}", help.stderr);
     assert!(help.stderr.is_empty());
     let text = String::from_utf8(help.stdout).unwrap();
-    assert!(text.contains("krypper-tui --take-terminal"));
-    assert!(text.contains("krypper-tui --version"));
+    assert!(text.contains("rejentt-tui --take-terminal"));
+    assert!(text.contains("rejentt-tui --version"));
     assert!(text.contains("does not connect a model"));
     assert!(!text.contains('\x1b'));
 
@@ -78,7 +78,7 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
         offers_read_only_modes
     );
     assert_eq!(
-        text.contains("KRYPPER_TUI_REDUCED_MOTION=1"),
+        text.contains("REJENTT_TUI_REDUCED_MOTION=1"),
         offers_read_only_modes
     );
     if offers_read_only_modes {
@@ -95,7 +95,7 @@ fn tui_help_is_available_without_taking_over_a_terminal() {
         assert!(!refused.status.success(), "{args:?}");
         assert!(refused.stdout.is_empty(), "{args:?}");
         let diagnostic = String::from_utf8(refused.stderr).unwrap();
-        assert!(diagnostic.contains("krypper-tui --help"));
+        assert!(diagnostic.contains("rejentt-tui --help"));
         assert!(diagnostic.contains("--take-terminal in a standalone terminal"));
         for platform_option in [
             "--view-events-fd",
@@ -122,7 +122,7 @@ fn windows_local_read_rejects_before_takeover_and_names_the_scripted_preview() {
     // Neither an existing nor a missing path should reach workspace
     // capture or the interactive terminal check on an unsupported host.
     for root in [&present, &absent] {
-        let result = Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+        let result = Command::new(env!("CARGO_BIN_EXE_rejentt-tui"))
             .current_dir(workspace.path())
             .args(["--take-terminal", "--read-local"])
             .arg(root)
@@ -132,7 +132,7 @@ fn windows_local_read_rejects_before_takeover_and_names_the_scripted_preview() {
         assert!(result.stdout.is_empty());
         let diagnostic = String::from_utf8(result.stderr).unwrap();
         assert!(diagnostic.contains("local read is available only on Linux and macOS"));
-        assert!(diagnostic.contains("krypper-tui --take-terminal in a standalone terminal"));
+        assert!(diagnostic.contains("rejentt-tui --take-terminal in a standalone terminal"));
         assert!(diagnostic.contains("scripted preview (no model or workspace access)"));
         assert!(!diagnostic.contains('\x1b'));
     }
@@ -155,7 +155,7 @@ fn windows_event_views_explain_unsupported_platform_before_terminal_checks() {
             "live event view is available only on Linux and macOS",
         ),
     ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+        let result = Command::new(env!("CARGO_BIN_EXE_rejentt-tui"))
             .current_dir(workspace.path())
             .args(["--take-terminal", mode, "3"])
             .output()
@@ -176,13 +176,13 @@ fn windows_event_views_explain_unsupported_platform_before_terminal_checks() {
 #[test]
 fn tui_version_matches_the_cli_package_without_taking_over_a_terminal() {
     let workspace = tempfile::tempdir().unwrap();
-    let cli = Command::new(env!("CARGO_BIN_EXE_krypper"))
+    let cli = Command::new(env!("CARGO_BIN_EXE_rejentt"))
         .current_dir(workspace.path())
         .arg("--version")
         .output()
         .unwrap();
     let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+        Command::new(env!("CARGO_BIN_EXE_rejentt-tui"))
             .current_dir(workspace.path())
             .args(args)
             .output()
@@ -193,8 +193,8 @@ fn tui_version_matches_the_cli_package_without_taking_over_a_terminal() {
     assert!(cli.status.success(), "{:?}", cli.stderr);
     assert!(tui.status.success(), "{:?}", tui.stderr);
     assert!(cli.stderr.is_empty() && tui.stderr.is_empty());
-    assert_eq!(cli.stdout, format!("krypper {package}\n").as_bytes());
-    assert_eq!(tui.stdout, format!("krypper-tui {package}\n").as_bytes());
+    assert_eq!(cli.stdout, format!("rejentt {package}\n").as_bytes());
+    assert_eq!(tui.stdout, format!("rejentt-tui {package}\n").as_bytes());
 
     for args in [
         ["--version", "--take-terminal"],
@@ -209,7 +209,7 @@ fn tui_version_matches_the_cli_package_without_taking_over_a_terminal() {
 }
 
 fn inspect(workspace: &Path, checkpoint: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+    Command::new(env!("CARGO_BIN_EXE_rejentt-tui"))
         .current_dir(workspace)
         .arg("--inspect-checkpoint")
         .arg(checkpoint)
@@ -220,7 +220,7 @@ fn inspect(workspace: &Path, checkpoint: &Path) -> Output {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod supported {
     use super::*;
-    use krypper::task_lifecycle::{TaskSession, TaskState, MAX_TASK_SESSION_CHECKPOINT_BYTES};
+    use rejentt::task_lifecycle::{TaskSession, TaskState, MAX_TASK_SESSION_CHECKPOINT_BYTES};
     use std::fs;
 
     #[test]
@@ -307,7 +307,7 @@ mod supported {
         );
         assert!(!path.join("second.txt").exists());
 
-        let cli = Path::new(env!("CARGO_BIN_EXE_krypper"));
+        let cli = Path::new(env!("CARGO_BIN_EXE_rejentt"));
         let fallback = renderer_free_cli(cli);
         let resumed = task_cli_with(
             fallback.as_deref().unwrap_or(cli),
@@ -352,11 +352,11 @@ mod supported {
                 .unwrap()
         };
 
-        let cli = Path::new(env!("CARGO_BIN_EXE_krypper"));
+        let cli = Path::new(env!("CARGO_BIN_EXE_rejentt"));
         let fallback = renderer_free_cli(cli);
         let saved = run(cli, &["setup", "--permission-mode", "risk-based"]);
         assert!(saved.status.success(), "{:?}", saved.stderr);
-        let preference = config.join("krypper/permission-mode");
+        let preference = config.join("rejentt/permission-mode");
         let preference_bytes = fs::read(&preference).unwrap();
 
         let mut session = TaskSession::new_in_workspace(workspace.path()).unwrap();
@@ -365,7 +365,7 @@ mod supported {
         let checkpoint_path = workspace.path().join("saved.json");
         fs::write(&checkpoint_path, &checkpoint).unwrap();
         let inspected = run(
-            Path::new(env!("CARGO_BIN_EXE_krypper-tui")),
+            Path::new(env!("CARGO_BIN_EXE_rejentt-tui")),
             &["--inspect-checkpoint", "saved.json"],
         );
         assert!(inspected.status.success(), "{:?}", inspected.stderr);
@@ -391,7 +391,7 @@ mod supported {
     }
 
     fn renderer_free_cli(cli: &Path) -> Option<std::path::PathBuf> {
-        let fallback = std::env::var_os("KRYPPER_TEST_HEADLESS_CLI")
+        let fallback = std::env::var_os("REJENTT_TEST_HEADLESS_CLI")
             .filter(|path| !path.is_empty())
             .map(std::path::PathBuf::from);
         if let Some(headless) = &fallback {
@@ -407,7 +407,7 @@ mod supported {
 
     fn task_cli(workspace: &Path, args: &[&str], input: &[u8]) -> Output {
         task_cli_with(
-            Path::new(env!("CARGO_BIN_EXE_krypper")),
+            Path::new(env!("CARGO_BIN_EXE_rejentt")),
             workspace,
             args,
             input,
@@ -479,7 +479,7 @@ fn unsupported_host_refuses_before_opening_input() {
 
 #[test]
 fn inspection_cannot_be_combined_with_terminal_takeover() {
-    let result = Command::new(env!("CARGO_BIN_EXE_krypper-tui"))
+    let result = Command::new(env!("CARGO_BIN_EXE_rejentt-tui"))
         .args(["--take-terminal", "--inspect-checkpoint", "saved.json"])
         .output()
         .unwrap();
@@ -492,12 +492,12 @@ fn inspection_cannot_be_combined_with_terminal_takeover() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local_read_host {
-    use krypper::cli::{
+    use rejentt::cli::{
         run_tui_local_read, run_tui_local_read_cancellable, LocalReadCancellation,
         LocalReadWorkspace,
     };
-    use krypper::streaming::{StreamEnvelope, StreamEvent, TaskInvocationOutcome};
-    use krypper::task_lifecycle::TaskActivityKind;
+    use rejentt::streaming::{StreamEnvelope, StreamEvent, TaskInvocationOutcome};
+    use rejentt::task_lifecycle::TaskActivityKind;
     use std::io;
     use std::path::Path;
 

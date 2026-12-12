@@ -818,7 +818,7 @@ mod task_routing_state_error_tests {
         assert_eq!(usage_error(&mut output, Some("task"), &message).unwrap(), 2);
         let output = String::from_utf8(output).unwrap();
         assert!(
-            output.ends_with("krypper task: error: task routing state is invalid or unsupported\n")
+            output.ends_with("rejentt task: error: task routing state is invalid or unsupported\n")
         );
         assert!(!output.contains("EOF while parsing"));
     }

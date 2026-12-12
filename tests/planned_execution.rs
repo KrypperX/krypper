@@ -1,12 +1,12 @@
-use krypper::agent_loop::{
+use rejentt::agent_loop::{
     run_goal_turn_with_budget, GoalTurnResult, GoalTurnStopReason, WorkspaceAction,
     WorkspaceObservation,
 };
-use krypper::harness::execution::run_goal_turn_with_plan;
-use krypper::task_lifecycle::{
+use rejentt::harness::execution::run_goal_turn_with_plan;
+use rejentt::task_lifecycle::{
     TaskHistoryTransition, TaskSession, TaskState, TurnActivitySummary, TurnOutcome, TurnState,
 };
-use krypper::{WorkspacePlan, WorkspacePlanError};
+use rejentt::{WorkspacePlan, WorkspacePlanError};
 #[path = "../src/test_support.rs"]
 mod test_support;
 use std::fs;
@@ -379,7 +379,7 @@ fn an_invalid_plan_records_failure_without_executing_any_step() {
     assert_eq!(
         turn.activity_history(),
         [TurnActivitySummary::ActionFailed {
-            action: krypper::task_lifecycle::TurnActivityAction::Unsupported,
+            action: rejentt::task_lifecycle::TurnActivityAction::Unsupported,
         }]
     );
 }

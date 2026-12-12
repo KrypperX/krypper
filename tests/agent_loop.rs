@@ -1,8 +1,8 @@
-use krypper::agent_loop::{
+use rejentt::agent_loop::{
     run_goal_turn, run_goal_turn_with_budget, BoundedDecisionSource, DecisionFailureCode,
     GoalTurnError, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::task_lifecycle::{
+use rejentt::task_lifecycle::{
     TaskHistoryTransition, TaskSession, TaskState, TurnActivityAction, TurnActivitySummary,
     TurnOutcome, TurnState, WorkspaceReadError, WorkspaceSearchLocation, WorkspaceWriteError,
 };
@@ -53,7 +53,7 @@ fn run_single_action(
     workspace: &Path,
     action: WorkspaceAction,
 ) -> (
-    Result<krypper::agent_loop::GoalTurnResult, GoalTurnError>,
+    Result<rejentt::agent_loop::GoalTurnResult, GoalTurnError>,
     TaskSession,
     Uuid,
     Uuid,
@@ -585,7 +585,7 @@ fn foreign_turn_errors_leave_both_tasks_and_histories_unchanged() {
 
     assert!(matches!(
         error,
-        krypper::agent_loop::GoalTurnError::WorkspaceRead(WorkspaceReadError::ForeignTurn { .. })
+        rejentt::agent_loop::GoalTurnError::WorkspaceRead(WorkspaceReadError::ForeignTurn { .. })
     ));
     assert_eq!(decision_calls.get(), 0);
     assert_eq!(session.get_task(task_id).unwrap().history(), first_history);
@@ -639,7 +639,7 @@ fn nonrunning_turn_errors_leave_its_state_and_history_unchanged() {
 
     assert!(matches!(
         error,
-        krypper::agent_loop::GoalTurnError::WorkspaceRead(
+        rejentt::agent_loop::GoalTurnError::WorkspaceRead(
             WorkspaceReadError::TurnNotRunning {
                 turn_id: actual_turn_id,
                 state: TurnState::Pending,
@@ -679,7 +679,7 @@ fn unsupported_action_fails_the_turn_without_running_a_workspace_operation() {
     assert_eq!(received_goal.as_deref(), Some("Create a file"));
     assert!(matches!(
         error,
-        krypper::agent_loop::GoalTurnError::UnsupportedAction { ref action }
+        rejentt::agent_loop::GoalTurnError::UnsupportedAction { ref action }
             if action == "write_file"
     ));
     let turn = session
@@ -1242,7 +1242,7 @@ fn failed_replacement_consumes_one_action_records_metadata_and_stops_decisions()
         [WorkspaceObservation::TextReplacementFailed {
             path,
             error: GoalTurnError::WorkspaceReplace(
-                krypper::task_lifecycle::WorkspaceReplaceError::File { message }
+                rejentt::task_lifecycle::WorkspaceReplaceError::File { message }
             ),
         }] if path == &PathBuf::from("note.txt")
             && message.contains("match text is ambiguous")
@@ -1628,7 +1628,7 @@ fn bounded_goal_turn_rejects_unsafe_file_creation_and_records_failure() {
         result.observations(),
         [WorkspaceObservation::FileCreationFailed {
             path,
-            error: krypper::agent_loop::GoalTurnError::WorkspaceWrite(
+            error: rejentt::agent_loop::GoalTurnError::WorkspaceWrite(
                 WorkspaceWriteError::File { message }
             ),
         }] if path == &PathBuf::from("../outside.txt")
@@ -1697,7 +1697,7 @@ fn bounded_goal_turn_does_not_overwrite_an_existing_file() {
         result.observations(),
         [WorkspaceObservation::FileCreationFailed {
             path,
-            error: krypper::agent_loop::GoalTurnError::WorkspaceWrite(
+            error: rejentt::agent_loop::GoalTurnError::WorkspaceWrite(
                 WorkspaceWriteError::File { message }
             ),
         }] if path == &PathBuf::from("existing.txt") && message.contains("already exists")
@@ -1887,7 +1887,7 @@ fn bounded_goal_turn_returns_safe_action_failures_as_observations() {
     assert!(matches!(
         result.observations(),
         [WorkspaceObservation::ActionFailed {
-            error: krypper::agent_loop::GoalTurnError::WorkspaceRead(
+            error: rejentt::agent_loop::GoalTurnError::WorkspaceRead(
                 WorkspaceReadError::File { message }
             ),
             ..
@@ -1999,7 +1999,7 @@ fn bounded_goal_turn_validates_ownership_and_state_before_deciding() {
 
     assert!(matches!(
         error,
-        krypper::agent_loop::GoalTurnError::WorkspaceRead(
+        rejentt::agent_loop::GoalTurnError::WorkspaceRead(
             WorkspaceReadError::TurnNotRunning {
                 turn_id: actual_turn_id,
                 state: TurnState::Pending,
@@ -2030,7 +2030,7 @@ fn bounded_goal_turn_validates_ownership_and_state_before_deciding() {
 
     assert!(matches!(
         error,
-        krypper::agent_loop::GoalTurnError::WorkspaceRead(
+        rejentt::agent_loop::GoalTurnError::WorkspaceRead(
             WorkspaceReadError::ForeignTurn {
                 task_id: requested_task_id,
                 turn_id: actual_turn_id,

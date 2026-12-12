@@ -4,9 +4,9 @@ Checked 2026-12-04 against the Product provider catalog and current official
 provider documentation. This evaluates protocol claims for the built-in routes;
 it does not make live requests or establish account/model interoperability.
 
-## Krypper status at the time of evaluation
+## Rejentt status at the time of evaluation
 
-Krypper currently declares native decision streaming for OpenAI Responses, xAI
+Rejentt currently declares native decision streaming for OpenAI Responses, xAI
 Responses, Anthropic Messages, Ollama, Gemini, and the built-in Groq route for
 `openai/gpt-oss-120b`, plus the built-in DeepSeek route for `deepseek-flash`
 with explicit `thinking.type: disabled`.
@@ -22,7 +22,7 @@ the delivered local NDJSON baseline; this note does not re-evaluate it.
 
 The provider docs below establish that a route or model family advertises a
 streaming API. They do not prove that every model, account, gateway policy, or
-Krypper response parser supports it. Keep declared, verified, and observed
+Rejentt response parser supports it. Keep declared, verified, and observed
 capabilities distinct as required by the
 [provider architecture contract](provider-architecture-contract.md#p6-implementation-capability-resolution-and-runtime-evidence).
 
@@ -39,8 +39,8 @@ streaming. Google’s current streaming guide is for the newer Interactions API,
 which has a different step/event and function-result protocol; the API overview
 labels GenerateContent legacy.
 
-**Krypper status.** For built-in Gemini action decisions, set
-`KRYPPER_GEMINI_STREAM=1` (or `true`) to use
+**Rejentt status.** For built-in Gemini action decisions, set
+`REJENTT_GEMINI_STREAM=1` (or `true`) to use
 `:streamGenerateContent?alt=sse`. Without the flag, the adapter uses
 `:generateContent`; configured Gemini profiles stay non-streaming. This is
 not an Interactions adapter and does not enable CLI text previews or streamed
@@ -74,7 +74,7 @@ universal model/tool compatibility.
 **Assessment.** Supportable per model, gated by declared tool capability and
 verified fixtures. Keep the direct Workers AI descriptor URL. Assemble
 indexed `delta.tool_calls`, retain the original call ID, and accept only a
-terminal tool-call finish record. Unverified in Krypper.
+terminal tool-call finish record. Unverified in Rejentt.
 
 **Sources:** [OpenAI-compatible endpoint](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/),
 [tool calling](https://developers.cloudflare.com/workers-ai/features/function-calling/),
@@ -92,7 +92,7 @@ affect the effective upstream route.
 Keep the Gateway selector, gateway ID header, model ID, and descriptor
 endpoint intact. Test tool-call chunks and configured Gateway behavior on
 that exact route; do not infer them from direct Workers AI. Unverified in
-Krypper.
+Rejentt.
 
 **Sources:** [AI Gateway REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/),
 [Gateway changelog](https://developers.cloudflare.com/ai-gateway/changelog/).
@@ -104,8 +104,8 @@ local tool-use guide includes a streamed tool-use loop. The API supports only
 `n = 1`; models and tool features remain model-specific. Chunks may carry
 content and tool-call deltas.
 
-**Assessment.** Krypper implements an opt-in stream path for the built-in
-fixed Groq Chat Completions endpoint using `KRYPPER_GROQ_STREAM=1` or `true`
+**Assessment.** Rejentt implements an opt-in stream path for the built-in
+fixed Groq Chat Completions endpoint using `REJENTT_GROQ_STREAM=1` or `true`
 when the selected model is `openai/gpt-oss-120b`.
 It assembles one call at index zero, preserves an optional validated ID and
 name/argument fragments, treats null optional call metadata and standard usage
@@ -129,7 +129,7 @@ prove live compatibility for any particular Groq model or account.
 **Evidence.** OpenRouter documents `stream: true` as SSE and standardizes
 client tool calling, while tool support is a model-level property. It
 documents comments/keepalives, `[DONE]`, and errors that may arrive after
-HTTP 200. Krypper sets `provider.allow_fallbacks: false`, which disables
+HTTP 200. Rejentt sets `provider.allow_fallbacks: false`, which disables
 backup-provider fallback; OpenRouter can still choose an upstream provider for
 the model.
 
@@ -137,7 +137,7 @@ the model.
 OpenRouter route. Handle SSE comments, data-only chunks, late error chunks,
 and terminal markers; aggregate by tool-call index and reject incomplete
 calls. Keep the existing fallback restriction without claiming a pinned
-upstream. Unverified in Krypper.
+upstream. Unverified in Rejentt.
 
 **Sources:** [streaming](https://openrouter.ai/docs/api_reference/streaming),
 [client tool calling](https://openrouter.ai/docs/guides/features/tool-calling),
@@ -156,7 +156,7 @@ include `tool_calls`, `length`, `aborted`, and resource interruption.
 `reasoning_content` may be present in thinking mode.
 
 **Assessment.** The built-in Chat Completions route now has an experimental
-opt-in for `deepseek-flash` with `KRYPPER_DEEPSEEK_STREAM=1` (or `true`).
+opt-in for `deepseek-flash` with `REJENTT_DEEPSEEK_STREAM=1` (or `true`).
 The request explicitly sets `thinking.type: "disabled"`. The default, other
 models (including legacy aliases), and configured profiles remain non-streaming.
 The provider-specific framing preserves terminal usage and indexed call identity.
@@ -182,7 +182,7 @@ indexed `tool_calls`; the streaming example appends argument fragments.
 Send both flags only for an explicitly eligible model; assemble by index and
 preserve final JSON/action validation. Keep the built-in `/api/paas/v4` route.
 The model-list discrepancy requires fixtures and catalog evidence before a
-declared capability. Unverified in Krypper.
+declared capability. Unverified in Rejentt.
 
 **Sources:** [Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion),
 [Stream Tool Call](https://docs.z.ai/guides/tools/stream-tool).
@@ -200,7 +200,7 @@ incremental tool-call chunks for the current built-in native endpoint.
 Keep the current fixed `/v1/chat/completions` endpoint and verify its exact
 streamed tool-call shape against the existing parser. Do not switch to the
 preview `/openai/v1` endpoint as an implicit compatibility fix. Gate by model
-tool support. Unverified in Krypper.
+tool support. Unverified in Rejentt.
 
 **Sources:** [Chat Completions](https://docs.mistral.ai/inference/conversations/chat-completion),
 [function calling](https://docs.mistral.ai/inference/conversations/function-calling).

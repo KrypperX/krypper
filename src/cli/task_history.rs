@@ -18,7 +18,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub(super) const USAGE: &str =
-    "usage: krypper task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR] [--cursor-errors json]";
+    "usage: rejentt task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR] [--cursor-errors json]";
 
 // V1 binds a checkpoint digest and positions; v2 binds session/task IDs,
 // independent positions, and an acknowledged projected-history digest.
@@ -155,10 +155,7 @@ pub(super) fn run(
                 return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
             }
             let positions = (lifecycle_position, activity_position);
-            let Some(actual_digest) = history_prefix_digest(&session, task.id(), positions) else {
-                return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
-            };
-            if actual_digest != prefix_digest {
+            if !history_prefix_digest_matches(&session, task.id(), positions, prefix_digest) {
                 return cursor_error(error, cursor_errors_json, CursorErrorCode::ExpiredCursor);
             }
             positions
@@ -356,8 +353,12 @@ pub(super) fn live_cursor_from_saved_prefix(
         || expected_task != task_id
         || lifecycle_position > saved_cursor.lifecycle_position()
         || activity_position > saved_cursor.activity_position()
-        || history_prefix_digest(session, task_id, (lifecycle_position, activity_position))
-            != Some(prefix_digest)
+        || !history_prefix_digest_matches(
+            session,
+            task_id,
+            (lifecycle_position, activity_position),
+            prefix_digest,
+        )
     {
         return Err(CursorErrorCode::ExpiredCursor);
     }
@@ -373,6 +374,34 @@ fn history_prefix_digest(
     task_id: Uuid,
     positions: (u64, u64),
 ) -> Option<[u8; 32]> {
+    history_prefix_digest_with_identity(session, task_id, positions, "rejentt")
+}
+
+fn legacy_history_prefix_digest(
+    session: &TaskSession,
+    task_id: Uuid,
+    positions: (u64, u64),
+) -> Option<[u8; 32]> {
+    // Read v2 cursors emitted before the executable identity migration.
+    history_prefix_digest_with_identity(session, task_id, positions, "krypper")
+}
+
+fn history_prefix_digest_matches(
+    session: &TaskSession,
+    task_id: Uuid,
+    positions: (u64, u64),
+    expected: [u8; 32],
+) -> bool {
+    history_prefix_digest(session, task_id, positions) == Some(expected)
+        || legacy_history_prefix_digest(session, task_id, positions) == Some(expected)
+}
+
+fn history_prefix_digest_with_identity(
+    session: &TaskSession,
+    task_id: Uuid,
+    positions: (u64, u64),
+    identity: &str,
+) -> Option<[u8; 32]> {
     // The checkpoint reader caps the restored source at 1 MiB. Hash only the
     // metadata projection, so private outcome and workspace data stay outside
     // cursor identity as well as outside the event payload.
@@ -383,7 +412,8 @@ fn history_prefix_digest(
     let activity = task.activity_history().get(..activity_count)?;
 
     let mut lifecycle_context = Context::new(&SHA256);
-    lifecycle_context.update(b"krypper:task-history-cursor:v2:lifecycle\0");
+    lifecycle_context.update(identity.as_bytes());
+    lifecycle_context.update(b":task-history-cursor:v2:lifecycle\0");
     lifecycle_context.update(&[PAGE_VERSION]);
     lifecycle_context.update(session.id().as_bytes());
     lifecycle_context.update(task_id.as_bytes());
@@ -395,7 +425,8 @@ fn history_prefix_digest(
     )?;
 
     let mut activity_context = Context::new(&SHA256);
-    activity_context.update(b"krypper:task-history-cursor:v2:activity\0");
+    activity_context.update(identity.as_bytes());
+    activity_context.update(b":task-history-cursor:v2:activity\0");
     activity_context.update(&[PAGE_VERSION]);
     activity_context.update(session.id().as_bytes());
     activity_context.update(task_id.as_bytes());
@@ -409,7 +440,8 @@ fn history_prefix_digest(
     let lifecycle_digest = lifecycle_context.finish();
     let activity_digest = activity_context.finish();
     let mut combined = Context::new(&SHA256);
-    combined.update(b"krypper:task-history-cursor:v2\0");
+    combined.update(identity.as_bytes());
+    combined.update(b":task-history-cursor:v2\0");
     combined.update(session.id().as_bytes());
     combined.update(task_id.as_bytes());
     combined.update(&positions.0.to_be_bytes());
@@ -418,6 +450,40 @@ fn history_prefix_digest(
     combined.update(activity_digest.as_ref());
     let digest = combined.finish();
     digest.as_ref().try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        history_prefix_digest, history_prefix_digest_matches, legacy_history_prefix_digest,
+    };
+    use crate::task_lifecycle::TaskSession;
+
+    #[test]
+    fn saved_v2_cursor_digests_from_both_identities_validate() {
+        let mut session = TaskSession::new();
+        let task_id = session.create_task("cursor compatibility fixture").id();
+        session
+            .get_task_mut(task_id)
+            .unwrap()
+            .create_turn()
+            .unwrap();
+        let positions = (1, 0);
+
+        let current = history_prefix_digest(&session, task_id, positions).unwrap();
+        let previous = legacy_history_prefix_digest(&session, task_id, positions).unwrap();
+
+        assert_ne!(current, previous);
+        assert!(history_prefix_digest_matches(
+            &session, task_id, positions, current
+        ));
+        assert!(history_prefix_digest_matches(
+            &session, task_id, positions, previous
+        ));
+        assert!(!history_prefix_digest_matches(
+            &session, task_id, positions, [0; 32]
+        ));
+    }
 }
 
 fn update_history_digest<T>(

@@ -1,8 +1,9 @@
 [package]
-name = "krypper"
+name = "rejentt"
 version = "0.1.0"
 edition = "2021"
-default-run = "krypper"
+default-run = "rejentt"
+autobins = false
 rust-version = "1.89"
 description = "Local-first CLI and agent task runtime with bounded workspace operations"
 repository = "https://github.com/rejenttai/rejentt"
@@ -12,18 +13,26 @@ license = "Apache-2.0"
 publish = false
 
 [workspace]
-members = ["crates/krypper-sandbox"]
+members = ["crates/rejentt-sandbox"]
 resolver = "2"
 
 [[bin]]
-name = "krypper-tui"
-path = "src/bin/krypper-tui/main.rs"
+name = "rejentt"
+path = "src/main.rs"
+
+[[bin]]
+name = "rejentt-tui"
+path = "src/bin/rejentt-tui/main.rs"
 required-features = ["tui"]
 
 [[bin]]
-name = "krypper-app-server"
-path = "src/bin/krypper-app-server/main.rs"
+name = "rejentt-app-server"
+path = "src/bin/rejentt-app-server/main.rs"
 required-features = ["app-server"]
+
+[[bin]]
+name = "rejentt-sandbox-runner"
+path = "src/bin/rejentt-sandbox-runner.rs"
 
 [[test]]
 name = "app_server"
@@ -45,13 +54,13 @@ required-features = ["app-server"]
 [features]
 app-server = []
 tui = ["dep:crossterm", "dep:ratatui"]
-bounded-workspace-host-fixture = ["krypper-sandbox/bounded-workspace-host-fixture"]
+bounded-workspace-host-fixture = ["rejentt-sandbox/bounded-workspace-host-fixture"]
 
 [dependencies]
 crossterm = { version = "0.29", optional = true }
 # Let the opt-in TUI measure prompt height with the same wrapping it renders.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"], optional = true }
-krypper-sandbox = { version = "0.1.0", path = "crates/krypper-sandbox" }
+rejentt-sandbox = { version = "0.1.0", path = "crates/rejentt-sandbox" }
 ignore = "0.4.34"
 libc = "0.2"
 ring = "0.17"

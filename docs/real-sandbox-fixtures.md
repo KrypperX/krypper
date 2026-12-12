@@ -18,7 +18,7 @@ boundary, behind a second gate on top of `#[ignore]`.
 ## The two gates
 
 1. `#[ignore]` — ordinary `cargo test` never runs them.
-2. `KRYPPER_REAL_SANDBOX=1` — the fixture returns early and prints one `SKIP` line unless the
+2. `REJENTT_REAL_SANDBOX=1` — the fixture returns early and prints one `SKIP` line unless the
    operator sets exactly `1`. Presence of the variable is not enough.
 
 Setting the gate is a claim about the host, so the gate then probes every prerequisite and
@@ -37,7 +37,7 @@ requires Bubblewrap 0.10.0 or a compatible build that accepts all options it use
 `--ro-bind-fd`. The product readiness probe runs the exact command before starting Cargo and fails
 setup if the installed build rejects an option; ordinary CI does not establish host compatibility.
 
-`KRYPPER_TEST_TOOLCHAIN` and `KRYPPER_TEST_REGISTRY` must also point at preprovisioned
+`REJENTT_TEST_TOOLCHAIN` and `REJENTT_TEST_REGISTRY` must also point at preprovisioned
 directories; `OfflineCargoPolicy::new` validates that `bin/cargo` and `bin/rustc` are real ELF
 executables. The toolchain must also supply any native compiler/linker needed by a fixture
 workspace (for example, `cc`) under its `bin/` directory, or that executable must be available
@@ -71,17 +71,17 @@ cargo build --bins --locked
 Runner discovery first opens the immediate sibling using `O_NOFOLLOW` and validates an
 executable ELF file. Only a missing sibling permits fallback: Cargo's `deps/` layout uses
 its parent profile directory; Cargo 1.100's exact
-`<profile>/build/krypper/<16 lowercase hex>/out/krypper-<same hash>` layout uses
-`<profile>/krypper-sandbox-runner`. A present invalid sibling is terminal. No environment,
+`<profile>/build/rejentt/<16 lowercase hex>/out/rejentt-<same hash>` layout uses
+`<profile>/rejentt-sandbox-runner`. A present invalid sibling is terminal. No environment,
 `PATH`, directory enumeration or general ancestor search supplies the runner. A separately
 configured Cargo build directory is unsupported and fails closed; use the default build
 directory for these fixtures. Building the binaries first is still required.
 
 
 ```bash
-KRYPPER_REAL_SANDBOX=1 \
-KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
-KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+REJENTT_REAL_SANDBOX=1 \
+REJENTT_TEST_TOOLCHAIN=/opt/rust-toolchain \
+REJENTT_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --offline --lib real_ -- --ignored --nocapture --test-threads=1
 ```
 
@@ -115,9 +115,9 @@ a reachable host loopback canary and a host ptrace baseline that does not alread
 otherwise it cannot attribute the denial to the sandbox policy. Run only these fixtures with:
 
 ```bash
-KRYPPER_REAL_SANDBOX=1 \
-KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
-KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+REJENTT_REAL_SANDBOX=1 \
+REJENTT_TEST_TOOLCHAIN=/opt/rust-toolchain \
+REJENTT_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --lib real_offline_read_only_exec -- --ignored --nocapture --test-threads=1
 ```
 
@@ -127,9 +127,9 @@ fails after opt-in if any required setup or behavior is unavailable; ordinary CI
 Run it alone with:
 
 ```bash
-KRYPPER_REAL_SANDBOX=1 \
-KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
-KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+REJENTT_REAL_SANDBOX=1 \
+REJENTT_TEST_TOOLCHAIN=/opt/rust-toolchain \
+REJENTT_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --offline --lib real_isolated_loopback -- --ignored --nocapture --test-threads=1
 ```
 
@@ -140,9 +140,9 @@ request bytes. Host firewall or DNS policy that prevents this baseline makes the
 inconclusive rather than evidence that the sandbox blocked the route. Run it alone with:
 
 ```bash
-KRYPPER_REAL_SANDBOX=1 \
-KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
-KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+REJENTT_REAL_SANDBOX=1 \
+REJENTT_TEST_TOOLCHAIN=/opt/rust-toolchain \
+REJENTT_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --lib real_managed_connect -- --ignored --nocapture --test-threads=1
 ```
 
@@ -201,10 +201,10 @@ git rev-parse HEAD
 cargo build --bins --locked
 # Populate the local registry and compile the gated harness before offline execution.
 cargo test --locked --no-run --lib --features bounded-workspace-host-fixture
-KRYPPER_REAL_SANDBOX=1 \
-KRYPPER_REAL_BOUNDED_WORKSPACE=1 \
-KRYPPER_TEST_TOOLCHAIN=/opt/rust-toolchain \
-KRYPPER_TEST_REGISTRY=/opt/cargo-registry \
+REJENTT_REAL_SANDBOX=1 \
+REJENTT_REAL_BOUNDED_WORKSPACE=1 \
+REJENTT_TEST_TOOLCHAIN=/opt/rust-toolchain \
+REJENTT_TEST_REGISTRY=/opt/cargo-registry \
 cargo test --locked --offline --lib --features bounded-workspace-host-fixture \
   real_bounded_workspace -- --ignored --nocapture --test-threads=1
 ```

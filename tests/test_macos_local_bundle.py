@@ -20,7 +20,7 @@ with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
 class LocalMacOSInstallTest(unittest.TestCase):
     def test_native_thin_header_requires_matching_executable_type(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "krypper"
+            path = Path(temporary) / "rejentt"
             for architecture, cpu, other in (
                 ("arm64", 0x0100000C, 0x01000007), ("x86_64", 0x01000007, 0x0100000C),
             ):

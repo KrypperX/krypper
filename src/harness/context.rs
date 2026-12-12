@@ -680,8 +680,8 @@ mod tests {
                 resource_events: Vec::new(),
                 memory_event_evidence: None,
                 recovery_hold: false,
-                sandbox_evidence: Some(krypper_sandbox::SandboxIsolationEvidence::new(Some(
-                    krypper_sandbox::SandboxBackend::Bubblewrap,
+                sandbox_evidence: Some(rejentt_sandbox::SandboxIsolationEvidence::new(Some(
+                    rejentt_sandbox::SandboxBackend::Bubblewrap,
                 ))),
             },
         };
@@ -698,8 +698,8 @@ mod tests {
     #[test]
     fn process_sandbox_evidence_counts_toward_the_observation_budget() {
         const OBSERVATION_LIMIT: usize = 2 * 1024 * 1024;
-        let evidence = krypper_sandbox::SandboxIsolationEvidence::new(Some(
-            krypper_sandbox::SandboxBackend::Bubblewrap,
+        let evidence = rejentt_sandbox::SandboxIsolationEvidence::new(Some(
+            rejentt_sandbox::SandboxBackend::Bubblewrap,
         ));
         let evidence_size = serde_json::to_vec(&evidence).unwrap().len();
         let fixed_size = 512 + evidence_size;

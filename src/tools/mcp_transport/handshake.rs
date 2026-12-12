@@ -22,7 +22,7 @@ pub(super) fn initialize(
             "protocolVersion": SUPPORTED_PROTOCOL_VERSIONS[0],
             "capabilities": {},
             "clientInfo": {
-                "name": "krypper",
+                "name": "rejentt",
                 "version": env!("CARGO_PKG_VERSION")
             }
         }

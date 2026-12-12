@@ -926,48 +926,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "krypper"
-version = "0.1.0"
-dependencies = [
- "apple-native-keyring-store",
- "base64",
- "crossterm",
- "fs2",
- "ignore",
- "keyring-core",
- "krypper-sandbox",
- "libc",
- "proc-macro2",
- "proptest",
- "ratatui",
- "ring",
- "rpassword",
- "serde",
- "serde_json",
- "signal-hook 0.4.6",
- "syn 3.0.10",
- "tempfile",
- "toml",
- "ureq",
- "uuid",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
- "zeroize",
-]
-
-[[package]]
-name = "krypper-sandbox"
-version = "0.1.0"
-dependencies = [
- "httparse",
- "libc",
- "rustix",
- "seccompiler",
- "serde",
- "uuid",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1442,6 +1400,48 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "rejentt"
+version = "0.1.0"
+dependencies = [
+ "apple-native-keyring-store",
+ "base64",
+ "crossterm",
+ "fs2",
+ "ignore",
+ "keyring-core",
+ "libc",
+ "proc-macro2",
+ "proptest",
+ "ratatui",
+ "rejentt-sandbox",
+ "ring",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "signal-hook 0.4.6",
+ "syn 3.0.10",
+ "tempfile",
+ "toml",
+ "ureq",
+ "uuid",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
+ "zeroize",
+]
+
+[[package]]
+name = "rejentt-sandbox"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "libc",
+ "rustix",
+ "seccompiler",
+ "serde",
+ "uuid",
+]
 
 [[package]]
 name = "ring"

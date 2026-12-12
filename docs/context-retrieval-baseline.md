@@ -19,8 +19,8 @@ contracts change.
 - **Brain / model context contract** owns prompt formatting and provider request encoding. The
   shared formatter inserts goal, observations and optional project guidance; optional repository
   excerpts are appended as untrusted data.
-- **CLI `krypper context`** emits bounded-search JSON by default or a module-map JSON with
-  `--repository-map`. **CLI `krypper task --repository-context-json PATH`** accepts either a
+- **CLI `rejentt context`** emits bounded-search JSON by default or a module-map JSON with
+  `--repository-map`. **CLI `rejentt task --repository-context-json PATH`** accepts either a
   `snippets` or `modules` array, validates its declared and measured byte counts, and passes it to
   an OpenAI-compatible provider. Task does not collect repository context automatically in this
   CLI path.

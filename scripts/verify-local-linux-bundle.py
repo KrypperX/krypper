@@ -22,16 +22,15 @@ import zlib
 BLOCK = 512
 MIB = 1024 * 1024
 MAX_COMPRESSED = 128 * MIB
-# The Linux dry run packages the existing default Cargo debug binaries too.
 # Keep fixed limits without copying the complete decoded archive into memory.
 MAX_EXECUTABLE = 192 * MIB
 MAX_CONTENT = 384 * MIB
 MAX_TRAILING_PADDING = 20 * BLOCK
 DIRECTORIES = {"bin", "notices", "notices/crossterm", "notices/models-dev"}
 FILES = {
-    "bin/krypper": MAX_EXECUTABLE,
-    "bin/krypper-tui": MAX_EXECUTABLE,
-    "bin/krypper-sandbox-runner": MAX_EXECUTABLE,
+    "bin/rejentt": MAX_EXECUTABLE,
+    "bin/rejentt-tui": MAX_EXECUTABLE,
+    "bin/rejentt-sandbox-runner": MAX_EXECUTABLE,
     "LICENSE": MIB,
     "SOURCE_COMMIT": 41,
     "VERSION": 128,
@@ -41,7 +40,7 @@ FILES = {
 }
 HEX_DIGEST = re.compile(r"[a-f0-9]{64}")
 SOURCE_ID = re.compile(rb"[a-f0-9]{40}\n")
-VERSION = re.compile(rb"krypper [0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?\n")
+VERSION = re.compile(rb"rejentt [0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?\n")
 
 
 def snapshot_archive(path, destination, expected_digest):
@@ -154,7 +153,7 @@ def remove_original_stage(staging, identity):
 def stage_bundle(snapshot, parent):
     # The caller chooses an existing directory they control. Create only a
     # fresh, private child there, and never adopt archive permissions.
-    staging = Path(tempfile.mkdtemp(prefix="krypper-stage-", dir=parent)).absolute()
+    staging = Path(tempfile.mkdtemp(prefix="rejentt-stage-", dir=parent)).absolute()
     identity = staging.lstat()
     with ExitStack() as handles, ExitStack() as cleanup:
         cleanup.callback(remove_original_stage, staging, identity)

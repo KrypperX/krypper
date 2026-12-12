@@ -42,8 +42,8 @@ fn task_cli_uses_per_user_profiles_env_precedence_and_no_config_selection() {
     let config_home_value = config_home.path().to_string_lossy().into_owned();
     let _restore_config_home =
         RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", &config_home_value);
-    let _restore_api_key = RestoreEnvironmentVariable::remove("KRYPPER_PROVIDER_MOCK_API_KEY");
-    let _restore_config = RestoreEnvironmentVariable::remove("KRYPPER_CONFIG");
+    let _restore_api_key = RestoreEnvironmentVariable::remove("REJENTT_PROVIDER_MOCK_API_KEY");
+    let _restore_config = RestoreEnvironmentVariable::remove("REJENTT_CONFIG");
 
     let (endpoint, server) = mock_server(vec![
         MockResponse {
@@ -55,7 +55,7 @@ fn task_cli_uses_per_user_profiles_env_precedence_and_no_config_selection() {
             body: profile_tool_response("complete_task", json!({"result":"profile complete"})),
         },
     ]);
-    let profile_path = config_home.path().join("krypper/provider-profiles.json");
+    let profile_path = config_home.path().join("rejentt/provider-profiles.json");
     add_profile(
         &profile_path,
         ProviderProfile {
@@ -70,11 +70,11 @@ fn task_cli_uses_per_user_profiles_env_precedence_and_no_config_selection() {
     .expect("write trusted per-user profile");
     let mut credentials = CredentialStore::empty();
     credentials.insert(
-        "KRYPPER_PROVIDER_MOCK_API_KEY",
+        "REJENTT_PROVIDER_MOCK_API_KEY",
         "saved-profile-key".to_owned(),
     );
     save_credentials(
-        &config_home.path().join("krypper/credentials.json"),
+        &config_home.path().join("rejentt/credentials.json"),
         &mut credentials,
     )
     .expect("save profile credential fixture");
@@ -83,7 +83,7 @@ fn task_cli_uses_per_user_profiles_env_precedence_and_no_config_selection() {
     let mut args = task_args("1");
     args.extend([OsString::from("--provider"), OsString::from("mock")]);
     let _restore_environment_api_key =
-        RestoreEnvironmentVariable::set("KRYPPER_PROVIDER_MOCK_API_KEY", "environment-profile-key");
+        RestoreEnvironmentVariable::set("REJENTT_PROVIDER_MOCK_API_KEY", "environment-profile-key");
     let (code, output, error) =
         crate::test_support::with_current_dir_under_lock(workspace.path(), || {
             let mut input = Cursor::new(Vec::<u8>::new());
@@ -143,7 +143,7 @@ fn task_cli_uses_per_user_profiles_env_precedence_and_no_config_selection() {
     }
 
     let _remove_environment_api_key =
-        RestoreEnvironmentVariable::remove("KRYPPER_PROVIDER_MOCK_API_KEY");
+        RestoreEnvironmentVariable::remove("REJENTT_PROVIDER_MOCK_API_KEY");
     assert!(prepare_model_source_for_selection(
         Some("mock-model".to_owned()),
         Some(ProviderSelection::Profile("mock".to_owned())),
@@ -165,14 +165,14 @@ fn task_cli_uses_per_user_profiles_env_precedence_and_no_config_selection() {
 }
 
 #[test]
-fn custom_profile_defaults_are_rejected_from_krypper_config_overrides() {
+fn custom_profile_defaults_are_rejected_from_rejentt_config_overrides() {
     let _lock = lock_environment();
     let config_home = TempDir::new();
     let _restore_config_home =
         RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", config_home.path().to_str().unwrap());
-    let _restore_config = RestoreEnvironmentVariable::remove("KRYPPER_CONFIG");
+    let _restore_config = RestoreEnvironmentVariable::remove("REJENTT_CONFIG");
 
-    let user_config_path = config_home.path().join("krypper/config.toml");
+    let user_config_path = config_home.path().join("rejentt/config.toml");
     fs::create_dir_all(user_config_path.parent().unwrap()).expect("create user config directory");
     fs::write(
         &user_config_path,
@@ -195,7 +195,7 @@ fn custom_profile_defaults_are_rejected_from_krypper_config_overrides() {
     .expect("write workspace override");
     let workspace_config_path = workspace_config_path.to_str().unwrap();
     let _restore_override =
-        RestoreEnvironmentVariable::set("KRYPPER_CONFIG", workspace_config_path);
+        RestoreEnvironmentVariable::set("REJENTT_CONFIG", workspace_config_path);
     let mut error = Vec::new();
     let failure =
         configured_model_selection(&mut error).expect_err("reject workspace profile default");
@@ -203,7 +203,7 @@ fn custom_profile_defaults_are_rejected_from_krypper_config_overrides() {
         failure,
         crate::cli::model_selection::ConfiguredModelSelectionError::ProfileFromOverride
     ));
-    assert!(failure.to_string().contains("not from KRYPPER_CONFIG"));
+    assert!(failure.to_string().contains("not from REJENTT_CONFIG"));
     assert!(error.is_empty());
 
     fs::write(
@@ -236,14 +236,14 @@ fn replacing_a_profile_does_not_change_an_in_flight_source_snapshot() {
     let _restore_config_home =
         RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", &config_home_value);
     let _restore_api_key = RestoreEnvironmentVariable::set(
-        "KRYPPER_PROVIDER_SNAPSHOT_API_KEY",
+        "REJENTT_PROVIDER_SNAPSHOT_API_KEY",
         "snapshot-key-before-reload",
     );
     let (endpoint, server) = mock_server(vec![MockResponse {
         status: 200,
         body: profile_tool_response("complete_task", json!({"result":"snapshot complete"})),
     }]);
-    let profile_path = config_home.path().join("krypper/provider-profiles.json");
+    let profile_path = config_home.path().join("rejentt/provider-profiles.json");
     let profile = ProviderProfile {
         id: "snapshot".to_owned(),
         label: "Snapshot test".to_owned(),
@@ -269,7 +269,7 @@ fn replacing_a_profile_does_not_change_an_in_flight_source_snapshot() {
     };
     replace_profile(&profile_path, replacement).expect("replace stored profile");
     let _restore_reloaded_api_key = RestoreEnvironmentVariable::set(
-        "KRYPPER_PROVIDER_SNAPSHOT_API_KEY",
+        "REJENTT_PROVIDER_SNAPSHOT_API_KEY",
         "snapshot-key-after-reload",
     );
     assert_eq!(
@@ -301,9 +301,9 @@ fn profile_credentials_are_not_forwarded_across_a_redirect() {
     let _restore_config_home =
         RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", &config_home_value);
     let _restore_api_key =
-        RestoreEnvironmentVariable::set("KRYPPER_PROVIDER_REDIRECT_API_KEY", "redirect-key");
+        RestoreEnvironmentVariable::set("REJENTT_PROVIDER_REDIRECT_API_KEY", "redirect-key");
     let (endpoint_address, redirect_target, server) = redirecting_mock_server();
-    let profile_path = config_home.path().join("krypper/provider-profiles.json");
+    let profile_path = config_home.path().join("rejentt/provider-profiles.json");
     add_profile(
         &profile_path,
         ProviderProfile {

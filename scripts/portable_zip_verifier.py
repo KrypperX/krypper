@@ -22,7 +22,7 @@ COMMON_MEMBERS = {
     "notices/models-dev/metadata.json": MIB,
 }
 SOURCE_ID = re.compile(rb"[a-f0-9]{40}\n")
-VERSION = re.compile(rb"krypper [0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?\n")
+VERSION = re.compile(rb"rejentt [0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?\n")
 
 
 @contextmanager
@@ -34,7 +34,10 @@ def verified_snapshot(archive, expected_digest, target):
         raise ValueError("expected macos or windows ZIP layout")
     names = dict(COMMON_MEMBERS)
     suffix = ".exe" if target == "windows" else ""
-    names.update({f"bin/{name}{suffix}": 192 * MIB for name in ("krypper", "krypper-tui")})
+    names.update({
+        f"bin/{name}{suffix}": 192 * MIB
+        for name in ("rejentt", "rejentt-tui")
+    })
 
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     with tempfile.TemporaryFile() as snapshot:

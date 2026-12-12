@@ -23,7 +23,7 @@ if [[ ! "$revision" =~ ^[0-9a-f]{40}$ || ( -v GITHUB_SHA && "$GITHUB_SHA" != "$r
 fi
 epoch="$(source_git show -s --format=%ct "$revision")"
 bin="$(cd -- "$1" && pwd -P)"
-for executable in krypper krypper-tui krypper-sandbox-runner; do
+for executable in rejentt rejentt-tui rejentt-sandbox-runner; do
   if [[ ! -f "$bin/$executable" || ! -x "$bin/$executable" ]]; then
     printf 'Missing trusted executable: %s\n' "$executable" >&2
     exit 1
@@ -36,7 +36,7 @@ check_bundle_target() {
   case "$architecture" in
     x86_64|aarch64)
       "$python3_path" "$checkout/scripts/check-linux-bundle-target.py" "$architecture" \
-        "$1/krypper" "$1/krypper-tui" "$1/krypper-sandbox-runner"
+        "$1/rejentt" "$1/rejentt-tui" "$1/rejentt-sandbox-runner"
       ;;
   esac
 }
@@ -46,19 +46,19 @@ printf 'Linux bundle dry-run directory: %s\n' "$work"
 cd -- "$checkout"
 
 bundle="$work/bundle"
-name="krypper-local-linux-$architecture.tar.gz"
+name="rejentt-local-linux-$architecture.tar.gz"
 mkdir -p "$bundle/bin" "$work/home" "$work/workspace" "$work/runtime-path"
-cp "$bin/krypper" "$bin/krypper-tui" \
-  "$bin/krypper-sandbox-runner" "$bundle/bin/"
+cp "$bin/rejentt" "$bin/rejentt-tui" "$bin/rejentt-sandbox-runner" "$bundle/bin/"
 mkdir -p "$bundle/notices/models-dev" "$bundle/notices/crossterm"
 source_git show "$revision:LICENSE" > "$bundle/LICENSE"
 source_git show "$revision:snapshots/models-dev/LICENSE" > "$bundle/notices/models-dev/LICENSE"
 source_git show "$revision:snapshots/models-dev/metadata.json" > "$bundle/notices/models-dev/metadata.json"
 source_git show "$revision:vendor/crossterm-0.29.0/LICENSE" > "$bundle/notices/crossterm/LICENSE"
 env -i HOME="$work/home" PATH="$work/runtime-path" \
-  "$bin/krypper" --version </dev/null > "$bundle/VERSION"
+  "$bin/rejentt" --version </dev/null > "$bundle/VERSION"
 printf '%s\n' "$revision" > "$bundle/SOURCE_COMMIT"
-chmod 0755 "$bundle/bin/krypper" "$bundle/bin/krypper-tui" "$bundle/bin/krypper-sandbox-runner"
+chmod 0755 "$bundle/bin/rejentt" "$bundle/bin/rejentt-tui" \
+  "$bundle/bin/rejentt-sandbox-runner"
 chmod 0644 "$bundle/LICENSE" "$bundle/VERSION" "$bundle/SOURCE_COMMIT" \
   "$bundle/notices/models-dev/LICENSE" "$bundle/notices/models-dev/metadata.json" \
   "$bundle/notices/crossterm/LICENSE"
@@ -70,7 +70,7 @@ mv -- "$work/$name.partial" "$work/$name"
 python3 "$checkout/scripts/release_checksums.py" --write "$work" "$name"
 (cd "$work" && sha256sum --check SHA256SUMS)
 read -r expected_archive_hash _ < "$work/SHA256SUMS"
-if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
+if [[ "${REJENTT_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
   extracted="$work/local install prefix"
   (
     cd -- "$work"
@@ -91,20 +91,20 @@ else
     "$work/$name" --expected-sha256 "$expected_archive_hash" --stage-under "$work")"
   printf '%s\n' 'Local bundle SHA-256, layout and private staging verified'
 fi
-for member in bin/krypper bin/krypper-tui bin/krypper-sandbox-runner LICENSE \
+for member in bin/rejentt bin/rejentt-tui bin/rejentt-sandbox-runner LICENSE \
   notices/models-dev/LICENSE notices/models-dev/metadata.json notices/crossterm/LICENSE; do
   cmp "$bundle/$member" "$extracted/$member"
 done
 cmp "$bundle/SOURCE_COMMIT" "$extracted/SOURCE_COMMIT"
-test -x "$extracted/bin/krypper-sandbox-runner"
+test -x "$extracted/bin/rejentt-sandbox-runner"
 check_bundle_target "$extracted/bin"
-if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
+if [[ "${REJENTT_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
   mkdir "$work/quickstart-home" "$work/quickstart-workspace"
   (
     cd "$work/quickstart-workspace"
     printf '%s\n' 'complete Hello from Rejentt' |
       env -i HOME="$work/quickstart-home" PATH="$extracted/bin" \
-        krypper task --no-config --goal "Try Rejentt" --max-actions 1
+        rejentt task --no-config --goal "Try Rejentt" --max-actions 1
   ) > "$work/local-install-quickstart"
   grep -Fx 'Turn outcome: success: Hello from Rejentt' "$work/local-install-quickstart"
   grep -Fx 'Task outcome: succeeded' "$work/local-install-quickstart"
@@ -119,7 +119,7 @@ if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
   (
     cd "$work/resume-workspace"
     run_installed() {
-      env -i HOME="$work/resume-home" PATH="$extracted/bin" krypper "$@"
+      env -i HOME="$work/resume-home" PATH="$extracted/bin" rejentt "$@"
     }
     printf '%s\n' 'create first.txt before pause' 'continue' |
       run_installed task --no-config --goal "Check installed pause and resume" --max-actions 3 \
@@ -143,27 +143,27 @@ if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
 fi
 cd "$work/workspace"
 env -i PATH="$work/runtime-path" /bin/sh -c '! command -v cargo >/dev/null 2>&1'
-run_krypper() {
-  env -i HOME="$work/home" PATH="$work/runtime-path" "$extracted/bin/krypper" "$@"
+run_rejentt() {
+  env -i HOME="$work/home" PATH="$work/runtime-path" "$extracted/bin/rejentt" "$@"
 }
-run_krypper --version > "$work/extracted-version"
+run_rejentt --version > "$work/extracted-version"
 cmp "$extracted/VERSION" "$work/extracted-version"
 env -i HOME="$work/home" PATH="$work/runtime-path" \
-  "$extracted/bin/krypper-tui" --version </dev/null > "$work/extracted-tui-version"
+  "$extracted/bin/rejentt-tui" --version </dev/null > "$work/extracted-tui-version"
 cli_version_line="$(cat "$extracted/VERSION")"
 case "$cli_version_line" in
-  'krypper '?*) ;;
+  'rejentt '?*) ;;
   *) printf 'Unexpected CLI version output: %s\n' "$cli_version_line" >&2; exit 1 ;;
 esac
-printf 'krypper-tui %s\n' "${cli_version_line#krypper }" > "$work/expected-tui-version"
+printf 'rejentt-tui %s\n' "${cli_version_line#rejentt }" > "$work/expected-tui-version"
 cmp "$work/expected-tui-version" "$work/extracted-tui-version"
 mkdir "$work/help-home"
 env -i HOME="$work/help-home" PATH="$work/runtime-path" \
-  "$extracted/bin/krypper" --help </dev/null > "$work/cli-help" 2> "$work/cli-help.stderr"
+  "$extracted/bin/rejentt" --help </dev/null > "$work/cli-help" 2> "$work/cli-help.stderr"
 env -i HOME="$work/help-home" PATH="$work/runtime-path" \
-  "$extracted/bin/krypper-tui" --help </dev/null > "$work/tui-help" 2> "$work/tui-help.stderr"
-grep -Fxq '  krypper-tui --help' "$work/cli-help"
-grep -Fxq '  krypper-tui --take-terminal' "$work/tui-help"
+  "$extracted/bin/rejentt-tui" --help </dev/null > "$work/tui-help" 2> "$work/tui-help.stderr"
+grep -Fxq '  rejentt-tui --help' "$work/cli-help"
+grep -Fxq '  rejentt-tui --take-terminal' "$work/tui-help"
 test ! -s "$work/cli-help.stderr"
 test ! -s "$work/tui-help.stderr"
 if LC_ALL=C grep -q $'\e' "$work/cli-help" "$work/tui-help"; then
@@ -178,15 +178,15 @@ fi
 )
 printf '%s\n' 'Extracted Linux CLI and TUI help verified without an interactive terminal'
 printf '%s\n' 'create smoke.txt installed bundle' 'complete done' |
-  run_krypper task --no-config --goal "Check the local bundle" --max-actions 2 > "$work/outcome"
+  run_rejentt task --no-config --goal "Check the local bundle" --max-actions 2 > "$work/outcome"
 grep -Fx 'Task outcome: succeeded' "$work/outcome"
 test "$(cat smoke.txt)" = 'installed bundle'
 
 mkdir -p "$work/terminal-home"
 env -i HOME="$work/terminal-home" PATH="$work/runtime-path" \
   "$python3_path" "$checkout/scripts/smoke-tui-pty.py" \
-  "$extracted/bin/krypper-tui" --cli-binary "$extracted/bin/krypper"
+  "$extracted/bin/rejentt-tui" --cli-binary "$extracted/bin/rejentt"
 "$python3_path" "$checkout/scripts/smoke-installed-prefix.py" \
-  "$extracted/bin/krypper" "$extracted/bin/krypper-tui" \
-  "$extracted/VERSION" --sandbox-runner "$extracted/bin/krypper-sandbox-runner"
+  "$extracted/bin/rejentt" "$extracted/bin/rejentt-tui" \
+  "$extracted/VERSION" --sandbox-runner "$extracted/bin/rejentt-sandbox-runner"
 printf 'Linux tar checksum, notices, source checkout and extracted CLI/TUI verified: %s\n' "$revision"

@@ -116,7 +116,7 @@ impl OllamaDecisionSource {
         extension_declarations: &[serde_json::Value],
     ) -> Self {
         let streaming_enabled = super::providers::stream_flag_enabled(
-            std::env::var_os("KRYPPER_OLLAMA_STREAM").as_deref(),
+            std::env::var_os("REJENTT_OLLAMA_STREAM").as_deref(),
         );
         Self::with_endpoint_and_extensions_streaming(
             model,

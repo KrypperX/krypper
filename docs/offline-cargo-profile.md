@@ -73,8 +73,8 @@ Workspace changes are disposable when the sandbox exits; this profile does
 not promote changes to the host workspace.
 
 The host-only fixture is gated behind the `bounded-workspace-host-fixture`
-feature and requires `KRYPPER_REAL_SANDBOX=1` plus
-`KRYPPER_REAL_BOUNDED_WORKSPACE=1`. The bounded runner path remains disabled in
+feature and requires `REJENTT_REAL_SANDBOX=1` plus
+`REJENTT_REAL_BOUNDED_WORKSPACE=1`. The bounded runner path remains disabled in
 default builds. Generic CI checks request, authorization, launch construction
 and fail-closed paths, but does not prove host mount or Landlock behavior. A
 successful fixture is required before a separate change could enable or
@@ -174,10 +174,10 @@ has one active process-grant slot per task: installing the exact direct-argv
 approval replaces and revokes the prior grant, signals cancellation to work
 still using its policy, and leaves no standing Cargo authority behind. The
 CLI access requires `--sandbox-profile offline`, which loads and pins the
-versioned private user setting before the first provider request. `krypper
+versioned private user setting before the first provider request. `rejentt
 setup --offline-process --toolchain-root PATH --registry-root PATH` validates
 and stores existing roots without installing anything. The setting is
-independent of workspace files and `KRYPPER_CONFIG`; the captured toolchain,
+independent of workspace files and `REJENTT_CONFIG`; the captured toolchain,
 registry and task workspace must be disjoint, and neither host root may overlap
 the private per-user settings directory that stores credentials and provider
 profiles. The private settings file must be outside the selected workspace.
@@ -185,7 +185,7 @@ Bind mounts visible beneath the workspace, either trusted root, or private
 settings directory are included in these checks. Setup and task execution fail
 closed if Linux mount metadata cannot establish whether paths overlap. A
 workspace rooted at the user's home
-directory is rejected when it contains that settings file. `krypper setup
+directory is rejected when it contains that settings file. `rejentt setup
 --status` reports profile configuration and describes the settings-directory
 and workspace checks. The CLI asks on the controlling terminal
 for each exact direct-argv intent in Ask and Risk-based modes, then
@@ -357,7 +357,7 @@ fixture.
 The public Tools and `ProcessResult` imports remain in the Product crate. Its
 adapter passes the profile's validated requirements, captured directory
 handles, effective limits, test filter and cancellation state to the private
-`krypper-sandbox` workspace member, which owns Bubblewrap setup, cgroup
+`rejentt-sandbox` workspace member, which owns Bubblewrap setup, cgroup
 supervision and cleanup. The crate rejects any request that differs from the
 fixed profile; it does not accept arbitrary commands, environment values,
 mount paths or authorization grants. This contract does not change the

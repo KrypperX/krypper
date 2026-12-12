@@ -258,7 +258,7 @@ fn configure_with_credentials(
             return usage_error(
                 error,
                 Some("setup"),
-                "saved model settings changed during setup; run `krypper setup` again",
+                "saved model settings changed during setup; run `rejentt setup` again",
             );
         }
         Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
@@ -274,7 +274,7 @@ fn configure_with_credentials(
                 return usage_error(
                     error,
                     Some("setup"),
-                    "shared credentials changed during setup; run `krypper setup` again",
+                    "shared credentials changed during setup; run `rejentt setup` again",
                 );
             }
             Err(message) => return usage_error(error, Some("setup"), &message.to_string()),
@@ -334,7 +334,7 @@ fn configure_with_credentials(
     if has_config_override() {
         writeln!(
             output,
-            "KRYPPER_CONFIG is set and overrides these saved model defaults for task runs."
+            "REJENTT_CONFIG is set and overrides these saved model defaults for task runs."
         )?;
     }
 
@@ -412,7 +412,7 @@ fn write_review(
 }
 
 fn has_config_override() -> bool {
-    std::env::var_os("KRYPPER_CONFIG").is_some_and(|value| !value.as_os_str().is_empty())
+    std::env::var_os("REJENTT_CONFIG").is_some_and(|value| !value.as_os_str().is_empty())
 }
 
 #[cfg(test)]

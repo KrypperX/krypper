@@ -41,28 +41,28 @@ class BundleSourceTest(unittest.TestCase):
             cli, tui = root / "cli", root / "tui"
             # These are already-extracted fixture programs, not native
             # install inputs. Do not route scripts through the Mach-O check.
-            cli.write_text("#!/bin/sh\necho 'krypper 0.2.0'\n", encoding="utf-8")
-            tui.write_text("#!/bin/sh\necho 'krypper-tui 0.2.0'\n", encoding="utf-8")
+            cli.write_text("#!/bin/sh\necho 'rejentt 0.2.0'\n", encoding="utf-8")
+            tui.write_text("#!/bin/sh\necho 'rejentt-tui 0.2.0'\n", encoding="utf-8")
             for binary in (cli, tui):
                 binary.chmod(0o700)
             version_file = root / "VERSION"
-            version_file.write_bytes(b"krypper 0.1.0\n")
+            version_file.write_bytes(b"rejentt 0.1.0\n")
             with self.assertRaisesRegex(
                 RuntimeError, "ZIP VERSION does not match extracted CLI and TUI package versions",
             ):
                 SMOKE.verify_extracted_versions(cli, tui, version_file, root)
-            version_file.write_bytes(b"krypper 0.2.0\n")
+            version_file.write_bytes(b"rejentt 0.2.0\n")
             self.assertEqual(SMOKE.verify_extracted_versions(cli, tui, version_file, root), "0.2.0")
 
     def test_extracted_cli_help_requires_optional_tui_pointer(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            cli, tui = work / "krypper", work / "krypper-tui"
+            cli, tui = work / "rejentt", work / "rejentt-tui"
             result = subprocess.CompletedProcess(
-                [str(cli), "--help"], 0, "usage: krypper [--help]\n", "",
+                [str(cli), "--help"], 0, "usage: rejentt [--help]\n", "",
             )
             with patch.object(SMOKE.subprocess, "run", return_value=result):
-                with self.assertRaisesRegex(RuntimeError, "unexpected help output from extracted krypper"):
+                with self.assertRaisesRegex(RuntimeError, "unexpected help output from extracted rejentt"):
                     SMOKE.check_help(cli, tui, work)
 
     def test_foreign_git_dir_cannot_replace_the_own_checkout_sha(self):

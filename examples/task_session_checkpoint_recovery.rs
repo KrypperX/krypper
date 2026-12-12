@@ -1,4 +1,4 @@
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
 use std::error::Error;
 use std::fs;
 use std::io;
@@ -16,7 +16,7 @@ struct TemporaryWorkspace(PathBuf);
 impl TemporaryWorkspace {
     fn create() -> io::Result<Self> {
         let root = fs::canonicalize(std::env::temp_dir())?;
-        let path = root.join(format!("krypper-checkpoint-{}", Uuid::new_v4()));
+        let path = root.join(format!("rejentt-checkpoint-{}", Uuid::new_v4()));
         fs::create_dir(&path)?;
         Ok(Self(path))
     }

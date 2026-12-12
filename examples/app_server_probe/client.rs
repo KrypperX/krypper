@@ -1,9 +1,9 @@
 //! Client-side verification of one correlated, initialize-only probe reply.
 
-#[path = "../../src/bin/krypper-app-server/wire.rs"]
+#[path = "../../src/bin/rejentt-app-server/wire.rs"]
 mod wire;
 
-use krypper::frontend::FRONTEND_PROTOCOL_VERSION;
+use rejentt::frontend::FRONTEND_PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
 

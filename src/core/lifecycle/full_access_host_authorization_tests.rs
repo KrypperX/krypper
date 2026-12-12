@@ -4,7 +4,7 @@ use super::{
 #[cfg(target_os = "linux")]
 use super::{TaskState, TurnState};
 use crate::tools::permission_policy::PermissionMode;
-use krypper_sandbox::{SpawnAction, SpawnGateError};
+use rejentt_sandbox::{SpawnAction, SpawnGateError};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

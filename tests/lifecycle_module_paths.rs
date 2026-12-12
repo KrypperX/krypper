@@ -1,4 +1,4 @@
-use krypper::{
+use rejentt::{
     core::{lifecycle as core_lifecycle, task as core_task},
     task_lifecycle as compatibility,
 };

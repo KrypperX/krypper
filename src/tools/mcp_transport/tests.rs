@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn temp_dir(tag: &str) -> TempDir {
-    TempDir::with_prefix(&format!("krypper-mcp-transport-{tag}-"))
+    TempDir::with_prefix(&format!("rejentt-mcp-transport-{tag}-"))
 }
 
 fn initialize_response(version: &str) -> String {
@@ -122,7 +122,7 @@ fn invalid_configuration_is_rejected_before_spawn() {
 #[test]
 fn spawn_failure_is_mapped_without_hanging() {
     let config = McpStdioConfig {
-        executable: PathBuf::from("/definitely/not/a/krypper-mcp-server"),
+        executable: PathBuf::from("/definitely/not/a/rejentt-mcp-server"),
         args: Vec::new(),
         timeout: Duration::from_secs(1),
     };
@@ -383,7 +383,7 @@ fn spawn_timeout_waits_for_worker_cleanup() {
     let dir = temp_dir("spawn-timeout-cleanup");
     let marker = dir.path().join("marker");
     let config = config(
-        "sleep 0.5\n# krypper-spawn-delay\nprintf alive > \"$1\"\n",
+        "sleep 0.5\n# rejentt-spawn-delay\nprintf alive > \"$1\"\n",
         &marker,
         Duration::from_nanos(1),
     );
@@ -412,7 +412,7 @@ fn cancellation_during_spawn_stops_the_worker() {
     let dir = temp_dir("spawn-cancel");
     let marker = dir.path().join("marker");
     let config = config(
-        "sleep 0.5\n# krypper-spawn-delay\nprintf alive > \"$1\"\n",
+        "sleep 0.5\n# rejentt-spawn-delay\nprintf alive > \"$1\"\n",
         &marker,
         Duration::from_secs(2),
     );

@@ -33,11 +33,11 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 The runner supports built-in OpenAI-compatible providers that emit the existing
 `--model-usage-jsonl` telemetry. First, provide the provider credentials in the
 current shell and accept a connection test for the exact provider/model through
-`krypper setup`. For Cloudflare:
+`rejentt setup`. For Cloudflare:
 
 ```sh
 source scripts/cloudflare-workers-ai-env.sh
-krypper setup
+rejentt setup
 ```
 
 After setup records a fresh successful probe for the chosen model, run at least
@@ -51,7 +51,7 @@ python3 scripts/model_routing_evaluation.py \
   --model '<cloudflare-model-id>' \
   --repeats 3 \
   --action-budget 10 \
-  --output /tmp/krypper-routing-evaluation.json
+  --output /tmp/rejentt-routing-evaluation.json
 ```
 
 Use `--provider cloudflare-ai-gateway` to evaluate Gateway routing. Other
@@ -66,7 +66,7 @@ Each arm uses a separate temporary XDG configuration directory. The runner
 copies only the local probe evidence, its private validation key, and the
 public model catalog cache when present. It never copies `credentials.json` or
 provider profiles; provider secrets must come from environment variables. The
-runner removes `KRYPPER_CONFIG` from child environments so user config overrides
+runner removes `REJENTT_CONFIG` from child environments so user config overrides
 cannot redirect the evaluation. Temporary settings and workspaces are removed
 when the command exits. The JSON report includes no prompts, model responses,
 credential values, or environment values.

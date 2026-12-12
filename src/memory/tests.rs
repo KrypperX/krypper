@@ -1,7 +1,7 @@
 use super::*;
 
 fn workspace() -> WorkspaceKey {
-    WorkspaceKey::new("/workspace/krypper").unwrap()
+    WorkspaceKey::new("/workspace/rejentt").unwrap()
 }
 
 fn provenance() -> MemoryProvenance {

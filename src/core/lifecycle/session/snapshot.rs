@@ -102,7 +102,7 @@ impl TaskSession {
     /// outcomes, prompts, provider data, workspace information, credentials, or secrets.
     ///
     /// ```
-    /// use krypper::task_lifecycle::{TaskSession, TaskState};
+    /// use rejentt::task_lifecycle::{TaskSession, TaskState};
     ///
     /// let mut session = TaskSession::new();
     /// let task_id = session.create_task("Summarize the selected workspace").id();

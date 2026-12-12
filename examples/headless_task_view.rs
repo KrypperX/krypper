@@ -1,12 +1,12 @@
 //! Observe an authorized in-memory task, recover a current view after a
 //! checkpoint restore, and stream only newer metadata to a caller-owned sink.
 
-use krypper::frontend::{
+use rejentt::frontend::{
     FrontendHistoryError, FrontendProtocol, FRONTEND_PROTOCOL_VERSION, TASK_HISTORY_CAPABILITY,
     TASK_SNAPSHOT_CAPABILITY,
 };
-use krypper::streaming::{JsonlSink, StreamEmitter, TaskHistoryReadError};
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
+use rejentt::streaming::{JsonlSink, StreamEmitter, TaskHistoryReadError};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krypper::streaming::{StreamEnvelope, StreamEvent, TaskLifecycleTransition};
+    use rejentt::streaming::{StreamEnvelope, StreamEvent, TaskLifecycleTransition};
 
     #[test]
     fn prints_new_lifecycle_records_without_goal_or_turn_result() {

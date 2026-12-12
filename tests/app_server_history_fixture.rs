@@ -1,15 +1,15 @@
 //! Non-installed stdio acceptance for host-bound, metadata-only task history.
 
 mod app_server_support;
-#[path = "../src/bin/krypper-app-server/initialization.rs"]
+#[path = "../src/bin/rejentt-app-server/initialization.rs"]
 mod initialization;
-#[path = "../src/bin/krypper-app-server/wire.rs"]
+#[path = "../src/bin/rejentt-app-server/wire.rs"]
 mod wire;
 
 use initialization::{InitializeRequest, Rejection};
-use krypper::frontend::{TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY};
-use krypper::streaming::{EventSink, StreamEmitter, StreamEnvelope, StreamEvent};
-use krypper::task_lifecycle::{TaskSession, TaskState};
+use rejentt::frontend::{TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY};
+use rejentt::streaming::{EventSink, StreamEmitter, StreamEnvelope, StreamEvent};
+use rejentt::task_lifecycle::{TaskSession, TaskState};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
@@ -307,7 +307,7 @@ fn compare_initialize_surfaces() {
         let mut bytes = Vec::new();
         wire::write_reply(&mut bytes, &request).unwrap();
         let output = app_server_support::exchange(
-            env!("CARGO_BIN_EXE_krypper-app-server"),
+            env!("CARGO_BIN_EXE_rejentt-app-server"),
             &[],
             &bytes,
             false,

@@ -732,7 +732,7 @@ fn native_ollama_final_token_reports_use_the_existing_cli_event_sink() {
             let stderr = String::from_utf8(stderr).unwrap();
             assert!(!stdout.contains(PROVIDER_DETAIL));
             assert!(!stderr.contains(PROVIDER_DETAIL));
-            assert!(!stderr.contains("KRYPPER_MODEL_USAGE "));
+            assert!(!stderr.contains("REJENTT_MODEL_USAGE "));
             if opt_in {
                 let event = stdout
                     .lines()

@@ -1,6 +1,6 @@
-use krypper::agent_loop::{run_goal_turn_with_budget, GoalTurnStopReason};
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
-use krypper::OllamaDecisionSource;
+use rejentt::agent_loop::{run_goal_turn_with_budget, GoalTurnStopReason};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
+use rejentt::OllamaDecisionSource;
 use std::error::Error;
 use std::fs;
 use std::io;
@@ -19,7 +19,7 @@ struct TemporaryWorkspace {
 impl TemporaryWorkspace {
     fn create() -> io::Result<Self> {
         let path = fs::canonicalize(std::env::temp_dir())?
-            .join(format!("krypper-local-model-{}", Uuid::new_v4()));
+            .join(format!("rejentt-local-model-{}", Uuid::new_v4()));
         fs::create_dir(&path)?;
         Ok(Self { path, owned: true })
     }

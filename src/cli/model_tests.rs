@@ -1038,7 +1038,7 @@ fn nvidia_nim_builtin_keeps_the_existing_nvidia_profile_namespace() {
     );
     assert_eq!(
         super::provider_profiles::credential_name("nvidia"),
-        "KRYPPER_PROVIDER_NVIDIA_API_KEY"
+        "REJENTT_PROVIDER_NVIDIA_API_KEY"
     );
 }
 
@@ -1071,7 +1071,7 @@ fn saved_credentials_are_used_by_explicit_model_selection_when_enabled() {
 
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "saved-openai-test-key".to_owned());
-    let credentials_path = temporary.path().join("krypper/credentials.json");
+    let credentials_path = temporary.path().join("rejentt/credentials.json");
     save_credentials(&credentials_path, &mut credentials).expect("save test credentials");
 
     let provider = ModelProvider::parse("openai").expect("parse OpenAI provider");

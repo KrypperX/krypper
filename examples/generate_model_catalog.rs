@@ -1,7 +1,7 @@
 //! Deterministic offline normalizer for the pinned models.dev snapshot.
 //! Default mode writes the optional normalized JSON artifact.
 //! Use --check to validate it, or --from-upstream <path> to refresh the slim snapshot.
-use krypper::catalog_sources::{CatalogSource, ModelsDevSource};
+use rejentt::catalog_sources::{CatalogSource, ModelsDevSource};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -281,7 +281,7 @@ fn write_catalog_files_atomically(
 
 /// Keep the generated slim snapshot aligned with the runtime source adapter.
 fn records_from_contribution(
-    contribution: krypper::catalog_sources::CatalogContribution,
+    contribution: rejentt::catalog_sources::CatalogContribution,
 ) -> Vec<ModelRecord> {
     let mut records: Vec<_> = contribution
         .models
@@ -317,7 +317,7 @@ fn normalize(raw: &Value) -> Result<Vec<ModelRecord>, String> {
 #[derive(Debug)]
 enum CatalogValidationError {
     Json(serde_json::Error),
-    Upstream(krypper::catalog_sources::CatalogError),
+    Upstream(rejentt::catalog_sources::CatalogError),
     MetadataNotObject,
     MissingUpstreamHash,
     InvalidUpstreamHash,
@@ -481,7 +481,7 @@ fn validate_slim_snapshot(
 }
 
 fn verify_runtime(records: &[ModelRecord]) -> Result<(), CatalogValidationError> {
-    let runtime = krypper::catalog_data::models().map_err(CatalogValidationError::Json)?;
+    let runtime = rejentt::catalog_data::models().map_err(CatalogValidationError::Json)?;
     if records.len() != runtime.len() {
         return Err(CatalogValidationError::RuntimeCountMismatch);
     }
@@ -748,7 +748,7 @@ mod tests {
     fn catalog_pair_replaces_runtime_files_and_checks_consistency() {
         let id = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
         let directory = env::temp_dir().join(format!(
-            "krypper-catalog-generator-{}-{id}",
+            "rejentt-catalog-generator-{}-{id}",
             std::process::id()
         ));
         fs::create_dir(&directory).unwrap();

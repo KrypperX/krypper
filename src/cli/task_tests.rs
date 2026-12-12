@@ -43,7 +43,7 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn new() -> Self {
-        let root = crate::test_support::TempDir::with_prefix("krypper-verified-cli-");
+        let root = crate::test_support::TempDir::with_prefix("rejentt-verified-cli-");
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).expect("create fixture workspace");
         Self {
@@ -335,7 +335,7 @@ fn task_observation_context_compaction_is_opt_in_and_emits_safe_accounting() {
     assert!(second_request.contains("large.txt"));
     assert!(second_request.contains("Rejentt context note: text compacted"));
     assert!(second_request.contains("sha256="));
-    assert!(error.contains("KRYPPER_CONTEXT_COMPACTION"));
+    assert!(error.contains("REJENTT_CONTEXT_COMPACTION"));
     assert!(error.contains("\"original_bytes\":"));
     assert!(error.contains("\"sent_bytes\":"));
     assert!(output.contains("beginning evidence"));
@@ -1222,7 +1222,7 @@ fn offline_profile_ignores_project_config_and_fails_before_model_selection() {
     )
     .expect("write workspace process settings");
     let _restore_project_config =
-        RestoreEnvironmentVariable::set("KRYPPER_CONFIG", project_config.as_os_str());
+        RestoreEnvironmentVariable::set("REJENTT_CONFIG", project_config.as_os_str());
 
     let mut arguments = vec![
         "--goal",
@@ -1273,9 +1273,9 @@ fn offline_profile_rejects_a_workspace_that_contains_its_private_settings_file()
     let fixture = TempWorkspace::new();
     let _restore_home = RestoreEnvironmentVariable::set("HOME", fixture.path());
     let _restore_config_home = RestoreEnvironmentVariable::remove("XDG_CONFIG_HOME");
-    let _restore_project_config = RestoreEnvironmentVariable::remove("KRYPPER_CONFIG");
+    let _restore_project_config = RestoreEnvironmentVariable::remove("REJENTT_CONFIG");
     let (toolchain, registry) = create_offline_profile_roots(&fixture.root);
-    let settings_path = fixture.path().join(".config/krypper/offline-process.json");
+    let settings_path = fixture.path().join(".config/rejentt/offline-process.json");
     super::super::settings::save_offline_process_configuration(
         &settings_path,
         &toolchain,
@@ -1332,9 +1332,9 @@ fn offline_profile_allows_a_project_under_home_when_user_settings_are_outside_it
     let fixture = TempWorkspace::new();
     let _restore_home = RestoreEnvironmentVariable::set("HOME", &fixture.root);
     let _restore_config_home = RestoreEnvironmentVariable::remove("XDG_CONFIG_HOME");
-    let _restore_project_config = RestoreEnvironmentVariable::remove("KRYPPER_CONFIG");
+    let _restore_project_config = RestoreEnvironmentVariable::remove("REJENTT_CONFIG");
     let (toolchain, registry) = create_offline_profile_roots(&fixture.root);
-    let settings_path = fixture.root.join(".config/krypper/offline-process.json");
+    let settings_path = fixture.root.join(".config/rejentt/offline-process.json");
     super::super::settings::save_offline_process_configuration(
         &settings_path,
         &toolchain,
@@ -1487,7 +1487,7 @@ fn task_rejects_unsupported_text_stream_provider_before_local_request() {
 #[cfg(target_os = "linux")]
 #[test]
 fn task_rejects_text_stream_with_automatic_fallback_before_provider_request() {
-    const CHILD_MARKER: &str = "KRYPPER_TEST_AUTOMATIC_FALLBACK_STREAM_CHILD";
+    const CHILD_MARKER: &str = "REJENTT_TEST_AUTOMATIC_FALLBACK_STREAM_CHILD";
     if std::env::var_os(CHILD_MARKER).is_some() {
         run_automatic_fallback_stream_fixture();
         return;
@@ -1522,10 +1522,10 @@ fn run_automatic_fallback_stream_fixture() {
     use std::time::{Duration, Instant};
 
     let _environment = lock_environment();
-    let settings = crate::test_support::TempDir::with_prefix("krypper-auto-fallback-stream-");
+    let settings = crate::test_support::TempDir::with_prefix("rejentt-auto-fallback-stream-");
     let xdg_config_home = settings.path().join("config");
     let _restore_xdg_config = RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", &xdg_config_home);
-    let _restore_project_config = RestoreEnvironmentVariable::remove("KRYPPER_CONFIG");
+    let _restore_project_config = RestoreEnvironmentVariable::remove("REJENTT_CONFIG");
     let _restore_api_key =
         RestoreEnvironmentVariable::set("OPENAI_API_KEY", "fixture-token-not-sent");
 
@@ -1798,8 +1798,8 @@ fn task_parser_keeps_help_precedence_and_usage_diagnostics() {
         let (code, output, error) = run(&[OsString::from(argument)], "", endpoint);
         assert_eq!(code, 2);
         assert!(output.is_empty());
-        assert!(error.starts_with("usage: krypper task "));
-        assert!(error.ends_with(&format!("krypper task: error: {message}\n")));
+        assert!(error.starts_with("usage: rejentt task "));
+        assert!(error.ends_with(&format!("rejentt task: error: {message}\n")));
     }
 }
 
@@ -1973,7 +1973,7 @@ fn task_session_setup_reports_a_missing_checkpoint_as_usage_error() {
     assert_eq!(code, 2, "{error}");
     assert!(output.is_empty());
     assert!(error.contains(&format!(
-        "krypper task: error: cannot read checkpoint '{}': ",
+        "rejentt task: error: cannot read checkpoint '{}': ",
         path.display()
     )));
 }

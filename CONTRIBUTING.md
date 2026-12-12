@@ -66,7 +66,7 @@ and uses the full commit ID when recording evidence.
 ```sh
 commit="$(git rev-parse --verify HEAD)" &&
   stage="$(mktemp -d)" &&
-  archive_name="krypper-$commit.tar.gz" &&
+  archive_name="rejentt-$commit.tar.gz" &&
   bash scripts/build-source-archive.sh "$commit" > "$stage/$archive_name.partial" &&
   mv -- "$stage/$archive_name.partial" "$stage/$archive_name" &&
   python3 scripts/release_checksums.py --write "$stage" "$archive_name" &&
@@ -109,19 +109,19 @@ are cached.
   printf 'Pilot directory: %s\n' "$pilot"
   mkdir "$pilot/home" "$pilot/workspace"
   tar -xzf "$archive" -C "$pilot"
-  cd "$pilot/krypper-$commit"
+  cd "$pilot/rejentt-$commit"
   cargo install --path . --root "$pilot/install" --locked --debug
   cd "$pilot/workspace"
-  run_krypper() {
-    env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/krypper" "$@"
+  run_rejentt() {
+    env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/rejentt" "$@"
   }
-  run_krypper --version
+  run_rejentt --version
   printf '%s\n' 'complete smoke check' |
-    run_krypper task --no-config --goal "Check the local install" --max-actions 1 > "$pilot/complete.log"
+    run_rejentt task --no-config --goal "Check the local install" --max-actions 1 > "$pilot/complete.log"
   grep -Fx 'Task outcome: succeeded' "$pilot/complete.log"
 
   printf '%s\n' 'create first.txt before pause' 'continue' |
-    run_krypper task --no-config --goal "Check pause and resume" --max-actions 3 \
+    run_rejentt task --no-config --goal "Check pause and resume" --max-actions 3 \
       --checkpoint-out "$pilot/checkpoint.json" > "$pilot/pause.log"
   grep -Fx 'Task outcome: paused (still running)' "$pilot/pause.log"
   test -s "$pilot/checkpoint.json"
@@ -129,7 +129,7 @@ are cached.
   printf '%s' 'edited between runs' > first.txt
 
   printf '%s\n' 'create second.txt after resume' 'complete resume check' |
-    run_krypper task --no-config --resume "$pilot/checkpoint.json" --max-actions 2 > "$pilot/resume.log"
+    run_rejentt task --no-config --resume "$pilot/checkpoint.json" --max-actions 2 > "$pilot/resume.log"
   grep -Fx 'Task outcome: succeeded' "$pilot/resume.log"
   test "$(cat first.txt)" = 'edited between runs'
   test "$(cat second.txt)" = 'after resume'
@@ -160,9 +160,9 @@ cached, add `--offline` to the install command.
   printf 'CLI/TUI install check: %s\n' "$pilot"
   mkdir "$pilot/home" "$pilot/workspace"
   tar -xzf "$archive" -C "$pilot"
-  cd "$pilot/krypper-$commit"
+  cd "$pilot/rejentt-$commit"
   cargo install --path . --root "$pilot/install" --locked --debug \
-    --features tui --bin krypper --bin krypper-tui
+    --features tui --bin rejentt --bin rejentt-tui
   cd "$pilot/workspace"
   run_installed() {
     program="$1"
@@ -170,20 +170,20 @@ cached, add `--offline` to the install command.
     env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/$program" "$@"
   }
 
-  cli_output="$(run_installed krypper --version)"
-  package_version="${cli_output#krypper }"
+  cli_output="$(run_installed rejentt --version)"
+  package_version="${cli_output#rejentt }"
   test "$cli_output" != "$package_version"
   test -n "$package_version"
-  test "$(run_installed krypper-tui --version)" = "krypper-tui $package_version"
-  run_installed krypper-tui --help > "$pilot/tui-help.log"
-  grep -F 'krypper-tui --take-terminal' "$pilot/tui-help.log"
+  test "$(run_installed rejentt-tui --version)" = "rejentt-tui $package_version"
+  run_installed rejentt-tui --help > "$pilot/tui-help.log"
+  grep -F 'rejentt-tui --take-terminal' "$pilot/tui-help.log"
   printf '%s\n' 'complete smoke check' |
-    run_installed krypper task --no-config --goal "Check the local install" --max-actions 1 > "$pilot/complete.log"
+    run_installed rejentt task --no-config --goal "Check the local install" --max-actions 1 > "$pilot/complete.log"
   grep -Fx 'Task outcome: succeeded' "$pilot/complete.log"
 
-  cargo uninstall --root "$pilot/install" krypper
-  test ! -e "$pilot/install/bin/krypper"
-  test ! -e "$pilot/install/bin/krypper-tui"
+  cargo uninstall --root "$pilot/install" rejentt
+  test ! -e "$pilot/install/bin/rejentt"
+  test ! -e "$pilot/install/bin/rejentt-tui"
 )
 ```
 
@@ -192,19 +192,22 @@ CLI invocation, and removal of both binaries from the temporary root. The
 normal Cargo install directory, PATH, and user configuration are not changed
 by the installed binaries. The temporary directory is left for inspection.
 
-### Rehearse replacing both installed binaries without losing a saved task
+### Rehearse the renamed binaries without losing a saved task
 
-This Linux dry run replaces an older trusted source build with a newer one
-in a disposable install root. Set `OLD_REV` and `NEW_REV` to two different
+This Linux dry run installs two trusted source revisions in a disposable
+install root. Set `OLD_REV` and `NEW_REV` to two different
 commits already present in the trusted checkout. Use revisions with the
 opt-in TUI and checkpoint support: the older CLI must save a task using
 `--checkpoint-out`, and the newer TUI and CLI must support
 `--inspect-checkpoint` and `--resume`, respectively. A tested pair is
 `407c268d71ba906bb04933c2243b1246751b1685` (old) and
-`790cff0c3e146102b287f9b5976194d903846ac7` (new). Both report version
-`0.1.0`. Run from the repository root. This does not test a published
-upgrade, an automatic update, signature verification or compatibility across
-releases.
+`ae7411efc627c5d90dee9d4e1adf21e850caca27` (new). Both report version
+`0.1.0`. The commands read each revision's CLI and TUI target names from its
+own manifest. Since the package identities differ, Cargo leaves both sets of
+binary names in this disposable install root; the rehearsal checks that the
+saved task remains usable through the identity change. Run from the repository
+root. This does not test a published upgrade, an automatic update, signature
+verification or compatibility across releases.
 
 ```sh
 (
@@ -212,50 +215,62 @@ releases.
   old="$(git --no-replace-objects rev-parse --verify --end-of-options "${OLD_REV:?Set OLD_REV}^{commit}")"
   new="$(git --no-replace-objects rev-parse --verify --end-of-options "${NEW_REV:?Set NEW_REV}^{commit}")"
   test "$old" != "$new"
-  pilot="$(mktemp -d /tmp/krypper-replacement.XXXXXXXX)"
+  pilot="$(mktemp -d /tmp/rejentt-replacement.XXXXXXXX)"
   printf 'Replacement dry run: %s\n' "$pilot"
   mkdir "$pilot/home" "$pilot/workspace"
   for rev in "$old" "$new"; do
-    name="krypper-$rev.tar.gz"
+    name="rejentt-$rev.tar.gz"
     bash scripts/build-source-archive.sh "$rev" > "$pilot/$name.partial"
     mv "$pilot/$name.partial" "$pilot/$name"
   done
   python3 scripts/release_checksums.py --write "$pilot" \
-    "krypper-$old.tar.gz" "krypper-$new.tar.gz"
+    "rejentt-$old.tar.gz" "rejentt-$new.tar.gz"
   (cd "$pilot" && sha256sum --check SHA256SUMS)
   for rev in "$old" "$new"; do
-    tar -xzf "$pilot/krypper-$rev.tar.gz" -C "$pilot"
+    tar -xzf "$pilot/rejentt-$rev.tar.gz" -C "$pilot"
   done
 
+  binary_targets() {
+    (cd "$1" && cargo metadata --no-deps --format-version 1) |
+      python3 -c 'import json,sys; m=json.load(sys.stdin); p=next(p for p in m["packages"] if p["manifest_path"] == m["workspace_root"] + "/Cargo.toml"); cli=p.get("default_run") or p["name"]; tui=next(t["name"] for t in p["targets"] if "bin" in t["kind"] and "tui" in t.get("required-features", [])); print(cli, tui)'
+  }
+  old_targets="$(binary_targets "$pilot/rejentt-$old")"
+  old_cli="${old_targets%% *}"
+  old_tui="${old_targets#* }"
+  new_targets="$(binary_targets "$pilot/rejentt-$new")"
+  new_cli="${new_targets%% *}"
+  new_tui="${new_targets#* }"
   install_pair() {
     source_dir="$1"
-    shift
+    cli="$2"
+    tui="$3"
+    shift 3
     cargo install --path "$source_dir" --root "$pilot/install" --locked \
-      --debug --features tui --bin krypper --bin krypper-tui "$@"
+      --debug --features tui --bin "$cli" --bin "$tui" "$@"
   }
   run_installed() {
     binary="$1"
     shift
     env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/$binary" "$@"
   }
-  install_pair "$pilot/krypper-$old"
+  install_pair "$pilot/rejentt-$old" "$old_cli" "$old_tui"
   cd "$pilot/workspace"
   printf '%s\n' 'create first.txt before pause' 'continue' |
-    run_installed krypper task --no-config --goal "Rehearse replacement" \
+    run_installed "$old_cli" task --no-config --goal "Rehearse replacement" \
       --max-actions 3 --checkpoint-out "$pilot/checkpoint.json" > "$pilot/pause.log"
   grep -Fx 'Task outcome: paused (still running)' "$pilot/pause.log"
   test "$(cat first.txt)" = 'before pause'
   printf '%s' 'edited between builds' > first.txt
   cp "$pilot/checkpoint.json" "$pilot/original.json"
 
-  install_pair "$pilot/krypper-$new" --force
-  run_installed krypper-tui --inspect-checkpoint "$pilot/checkpoint.json" > "$pilot/inspect.log"
+  install_pair "$pilot/rejentt-$new" "$new_cli" "$new_tui" --force
+  run_installed "$new_tui" --inspect-checkpoint "$pilot/checkpoint.json" > "$pilot/inspect.log"
   grep -Fx 'Recorded state: running (saved; not resumed)' "$pilot/inspect.log"
   cmp "$pilot/original.json" "$pilot/checkpoint.json"
   test "$(cat first.txt)" = 'edited between builds'
   test ! -e second.txt
   printf '%s\n' 'create second.txt after resume' 'complete replacement check' |
-    run_installed krypper task --no-config --resume "$pilot/checkpoint.json" \
+    run_installed "$new_cli" task --no-config --resume "$pilot/checkpoint.json" \
       --max-actions 2 > "$pilot/resume.log"
   grep -Fx 'Task outcome: succeeded' "$pilot/resume.log"
   test "$(cat first.txt)" = 'edited between builds'
@@ -272,9 +287,9 @@ Replace the example path below with that printed path. Unlike
 `cargo uninstall`, this removes the entire disposable directory:
 
 ```sh
-pilot='/tmp/krypper-replacement.abcdefgh'
+pilot='/tmp/rejentt-replacement.abcdefgh'
 case "$pilot" in
-  /tmp/krypper-replacement.????????)
+  /tmp/rejentt-replacement.????????)
     test "$(dirname -- "$pilot")" = /tmp &&
       test -d "$pilot" && test ! -L "$pilot" && rm -r -- "$pilot"
     ;;

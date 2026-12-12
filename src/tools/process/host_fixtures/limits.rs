@@ -4,13 +4,13 @@ use super::super::{run_for_test as run, run_with_bounds_for_test as run_with_bou
 use super::{gate, policy, workspace};
 use crate::tools::capture_workspace_root_at;
 use crate::tools::process::{ProcessOutcome, ProcessResource};
-use krypper_sandbox::CgroupMemoryEventSource;
+use rejentt_sandbox::CgroupMemoryEventSource;
 use std::fs;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_limits_and_cancellation_stay_bounded() {
     let Some(host) = gate("real_sandbox_limits_and_cancellation_stay_bounded") else {
         return;

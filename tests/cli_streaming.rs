@@ -28,10 +28,10 @@ impl DerefMut for TestCommand {
 }
 
 fn command(cwd: &Path, args: &[&str]) -> TestCommand {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_krypper"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rejentt"));
     command.current_dir(cwd);
-    let config_root = TempDir::with_prefix("krypper-cli-streaming-config-");
-    command.env("KRYPPER_CONFIG", config_root.path().join("config.toml"));
+    let config_root = TempDir::with_prefix("rejentt-cli-streaming-config-");
+    command.env("REJENTT_CONFIG", config_root.path().join("config.toml"));
     command.env("XDG_CONFIG_HOME", config_root.path().join("xdg-config"));
     command.env("HOME", config_root.path().join("home"));
     command.env("USERPROFILE", config_root.path().join("home"));
@@ -238,7 +238,7 @@ fn task_event_failure_does_not_panic_when_stderr_is_disconnected() {
 
 #[test]
 fn frontend_reader_observes_real_cli_events_before_the_next_turn_completes() {
-    use krypper::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
+    use rejentt::streaming::{JsonlEventReader, StreamEvent, TaskInvocationOutcome};
     use std::io::BufReader;
     use std::num::NonZeroUsize;
     use std::sync::mpsc::sync_channel;

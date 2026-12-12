@@ -118,7 +118,7 @@ fn confirm_offline_profile_action_with_terminal(
                     destination.hostname(),
                     destination.port()
                 )?;
-            } else if request.network() == krypper_sandbox::NetworkRequirement::IsolatedLoopback {
+            } else if request.network() == rejentt_sandbox::NetworkRequirement::IsolatedLoopback {
                 writeln!(
                     terminal,
                     "Approve one sandboxed process action with isolated IPv4/IPv6 loopback only?"

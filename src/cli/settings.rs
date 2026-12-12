@@ -1,4 +1,4 @@
-//! Per-user model defaults and provider credentials used by `krypper setup`.
+//! Per-user model defaults and provider credentials used by `rejentt setup`.
 
 mod credential_transaction;
 mod offline_process;
@@ -39,6 +39,9 @@ use zeroize::Zeroize;
 
 const CREDENTIALS_FILE: &str = "credentials.json";
 const CREDENTIAL_LOCK_FILE: &str = "credentials.json.lock";
+const LEGACY_CONFIG_DIRECTORY: &str = "krypper";
+const LEGACY_CONFIG_ENVIRONMENT: &str = "KRYPPER_CONFIG";
+const SETTINGS_MIGRATION_LOCK_FILE: &str = ".rejentt-settings-migration.lock";
 const PROVIDER_PROFILES_FILE: &str = "provider-profiles.json";
 const MODEL_EVIDENCE_FILE: &str = "model-evidence.json";
 const MODEL_EVIDENCE_KEY_FILE: &str = "model-evidence.key";
@@ -179,7 +182,7 @@ impl fmt::Display for CredentialStoreError {
             ),
             Self::InvalidJson(path) => write!(
                 formatter,
-                "credential store '{}' is invalid JSON; run `krypper setup` to replace it",
+                "credential store '{}' is invalid JSON; run `rejentt setup` to replace it",
                 path.display()
             ),
             Self::InvalidValue(path) => write!(
@@ -189,7 +192,7 @@ impl fmt::Display for CredentialStoreError {
             ),
             Self::LegacyPlaintext(path) => write!(
                 formatter,
-                "credential store '{}' contains legacy plaintext values; run `krypper setup` and approve migration to the system credential vault",
+                "credential store '{}' contains legacy plaintext values; run `rejentt setup` and approve migration to the system credential vault",
                 path.display()
             ),
             Self::UnsupportedVersion(path) => write!(
@@ -220,7 +223,7 @@ impl fmt::Display for CredentialStoreError {
             ),
             Self::TransactionInterrupted(path) | Self::JournalWrite(path, _) => write!(
                 formatter,
-                "credential storage at '{}' has an interrupted update; retry `krypper setup` when the system credential vault is available",
+                "credential storage at '{}' has an interrupted update; retry `rejentt setup` when the system credential vault is available",
                 path.display()
             ),
             Self::StaleStore(path) => write!(
@@ -439,9 +442,206 @@ pub(super) struct UserSettingsPaths {
     pub(super) offline_process: PathBuf,
 }
 
+/// Moves existing per-user settings into the canonical identity location.
+///
+/// The previous per-user directory is renamed only when its canonical location
+/// is absent. Explicit overrides keep their provenance and file; only an
+/// override inside the renamed directory has its in-process path remapped.
+pub(super) fn migrate_previous_user_settings() -> io::Result<()> {
+    let effective_config = migrate_previous_user_settings_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+        std::env::var_os(LEGACY_CONFIG_ENVIRONMENT),
+        std::env::var_os("REJENTT_CONFIG"),
+    )?;
+    if let Some(path) = effective_config {
+        std::env::set_var("REJENTT_CONFIG", path);
+    }
+    Ok(())
+}
+
+fn migrate_previous_user_settings_from(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    previous_config_override: Option<std::ffi::OsString>,
+    current_config_override: Option<std::ffi::OsString>,
+) -> io::Result<Option<PathBuf>> {
+    let canonical = ordinary_config_path(xdg_config_home.clone(), home.clone());
+    let (previous_directory, canonical_directory) = if let Some(config_path) = canonical.as_deref()
+    {
+        let canonical_directory = config_path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent")
+        })?;
+        let parent = canonical_directory.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "config directory has no parent",
+            )
+        })?;
+        let previous_directory = parent.join(LEGACY_CONFIG_DIRECTORY);
+        (
+            Some(previous_directory),
+            Some(canonical_directory.to_owned()),
+        )
+    } else {
+        (None, None)
+    };
+
+    let current_override = current_config_override.filter(|value| !value.is_empty());
+    let legacy_override = if current_override.is_none() {
+        previous_config_override.filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    if let Some(value) = legacy_override.as_ref() {
+        if !Path::new(value).is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the previous explicit config path is relative; set REJENTT_CONFIG to an absolute path; no settings were moved",
+            ));
+        }
+    }
+    let selected_override = current_override.or(legacy_override);
+    let effective_override = selected_override.map(PathBuf::from).map(|path| {
+        match (
+            previous_directory.as_deref(),
+            canonical_directory.as_deref(),
+        ) {
+            (Some(previous), Some(canonical)) => {
+                remap_path_under_directory(&path, previous, canonical)
+            }
+            _ => path,
+        }
+    });
+
+    if let (Some(previous), Some(canonical)) = (
+        previous_directory.as_deref(),
+        canonical_directory.as_deref(),
+    ) {
+        if path_metadata(previous)?.is_some() {
+            let parent = previous.parent().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "previous settings directory has no parent",
+                )
+            })?;
+            let _lock = SettingsMigrationLock::acquire(parent)?;
+            migrate_directory(previous, canonical)?;
+        }
+    }
+
+    Ok(effective_override)
+}
+
+fn remap_path_under_directory(path: &Path, previous: &Path, canonical: &Path) -> PathBuf {
+    let normalized_path = normalize_absolute_path(path);
+    let normalized_previous = normalize_absolute_path(previous);
+    let normalized_canonical = normalize_absolute_path(canonical);
+    normalized_path
+        .strip_prefix(&normalized_previous)
+        .map(|relative| normalized_canonical.join(relative))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn normalize_absolute_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+struct SettingsMigrationLock(File);
+
+impl SettingsMigrationLock {
+    fn acquire(parent: &Path) -> io::Result<Self> {
+        let path = parent.join(SETTINGS_MIGRATION_LOCK_FILE);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "settings migration lock is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1
+                || metadata.uid() != current_user_id()
+                || metadata.mode() & 0o077 != 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "settings migration lock has unsafe ownership or permissions",
+                ));
+            }
+        }
+        FileExt::lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for SettingsMigrationLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+fn migrate_directory(previous: &Path, canonical: &Path) -> io::Result<()> {
+    let Some(metadata) = path_metadata(previous)? else {
+        return Ok(());
+    };
+    if !metadata.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the previous settings location is not a regular directory; no settings were moved",
+        ));
+    }
+    if path_metadata(canonical)?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "both previous and canonical settings directories exist; neither directory was replaced",
+        ));
+    }
+    match fs::rename(previous, canonical) {
+        Ok(()) => Ok(()),
+        Err(cause)
+            if cause.kind() == io::ErrorKind::NotFound
+                && path_metadata(previous)?.is_none()
+                && path_metadata(canonical)?.is_some() =>
+        {
+            Ok(())
+        }
+        Err(cause) => Err(cause),
+    }
+}
+
+fn path_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(cause) => Err(cause),
+    }
+}
+
 /// Returns the ordinary per-user paths. This deliberately ignores
-/// `KRYPPER_CONFIG`, which can point inside a project and is only a read
-/// override for task defaults.
+/// `REJENTT_CONFIG`, which can point inside a project and is only a read override for task defaults.
 pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let model = ordinary_config_path(std::env::var_os("XDG_CONFIG_HOME"), home)?;
@@ -456,8 +656,7 @@ pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     })
 }
 
-// Keep newer NVIDIA credentials separate so older builds released under the
-// Krypper name can still decrypt, validate, use and reset their original file.
+// Keep newer NVIDIA credentials separate from the shared provider credential file.
 pub(super) const NVIDIA_NIM_API_KEY: &str = "NVIDIA_API_KEY";
 
 impl UserSettingsPaths {
@@ -500,13 +699,14 @@ fn load_credentials_using(
     }
     let _lock = CredentialFileLock::acquire(path)?;
     recover_credential_transaction(path, key_store, open_private_file, writer)?;
-    load_credentials_unlocked(path, key_store, open_file)
+    load_credentials_unlocked(path, key_store, open_file, writer)
 }
 
 fn load_credentials_unlocked(
     path: &Path,
     key_store: &dyn MasterKeyStore,
     open_file: impl FnOnce(&Path) -> io::Result<File>,
+    writer: &dyn CredentialFileWriter,
 ) -> Result<Option<CredentialStore>, CredentialStoreError> {
     let Some(bytes) = read_private_bytes(path, MAX_CREDENTIAL_BYTES, open_file)? else {
         return Ok(None);
@@ -527,12 +727,49 @@ fn load_credentials_unlocked(
                 .map_err(|cause| map_vault_error(path, cause))?;
             let mut values: BTreeMap<String, String> = serde_json::from_slice(plaintext.as_slice())
                 .map_err(|_| CredentialStoreError::InvalidValue(path.to_owned()))?;
+            let names_migrated = match migrate_legacy_provider_credential_names(&mut values) {
+                Ok(migrated) => migrated,
+                Err(()) => {
+                    zeroize_values(&mut values);
+                    return Err(CredentialStoreError::InvalidValue(path.to_owned()));
+                }
+            };
             if plaintext.as_slice().len() > MAX_CREDENTIAL_PLAINTEXT_BYTES
                 || validate_credential_values(path, &values).is_err()
             {
                 zeroize_values(&mut values);
                 return Err(CredentialStoreError::InvalidValue(path.to_owned()));
             }
+            if envelope.needs_identity_migration() || names_migrated {
+                let nonce = credential_vault::create_nonce()
+                    .map_err(|cause| map_vault_error(path, cause))?;
+                let migrated_plaintext = if names_migrated {
+                    match serde_json::to_vec(&values) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            zeroize_values(&mut values);
+                            return Err(CredentialStoreError::InvalidValue(path.to_owned()));
+                        }
+                    }
+                } else {
+                    plaintext.as_slice().to_vec()
+                };
+                let migrated = credential_vault::encrypt(
+                    key.as_slice(),
+                    &key_reference,
+                    nonce.as_slice(),
+                    SecretBytes::new(migrated_plaintext),
+                )
+                .map_err(|cause| map_vault_error(path, cause))?;
+                let bytes = credential_vault::serialize_envelope(&migrated)
+                    .map_err(|cause| map_vault_error(path, cause))?;
+                writer
+                    .write_document(path, &bytes)
+                    .map_err(|_| CredentialStoreError::TransactionInterrupted(path.to_owned()))?;
+            }
+            key_store
+                .complete_identity_migration(&key_reference)
+                .map_err(|cause| map_vault_error(path, cause))?;
             Ok(Some(CredentialStore {
                 values,
                 key_reference: Some(key_reference),
@@ -852,7 +1089,9 @@ fn remove_credentials(path: &Path) -> Result<(), CredentialStoreError> {
                 .map_err(|cause| map_vault_error(path, cause))?;
             let mut values: BTreeMap<String, String> = serde_json::from_slice(plaintext.as_slice())
                 .map_err(|_| CredentialStoreError::InvalidValue(path.to_owned()))?;
-            if validate_credential_values(path, &values).is_err() {
+            if migrate_legacy_provider_credential_names(&mut values).is_err()
+                || validate_credential_values(path, &values).is_err()
+            {
                 zeroize_values(&mut values);
                 return Err(CredentialStoreError::InvalidValue(path.to_owned()));
             }
@@ -1057,13 +1296,16 @@ fn parse_existing_document(
         }
         Err(VaultError::InvalidEnvelope) => {
             match serde_json::from_slice::<BTreeMap<String, String>>(bytes) {
-                Ok(mut values) => match validate_credential_values(path, &values) {
-                    Ok(()) => Ok(ExistingCredentialDocument::Legacy(values)),
-                    Err(error) => {
+                Ok(mut values) => {
+                    if migrate_legacy_provider_credential_names(&mut values).is_ok()
+                        && validate_credential_values(path, &values).is_ok()
+                    {
+                        Ok(ExistingCredentialDocument::Legacy(values))
+                    } else {
                         zeroize_values(&mut values);
-                        Err(error)
+                        Err(CredentialStoreError::InvalidValue(path.to_owned()))
                     }
-                },
+                }
                 Err(_) => {
                     let looks_encrypted = serde_json::from_slice::<serde_json::Value>(bytes)
                         .ok()
@@ -1093,6 +1335,36 @@ fn validate_credential_values(
     } else {
         Ok(())
     }
+}
+
+pub(super) fn migrate_legacy_provider_credential_names(
+    values: &mut BTreeMap<String, String>,
+) -> Result<bool, ()> {
+    const LEGACY_PREFIX: &str = "KRYPPER_PROVIDER_";
+    const CURRENT_PREFIX: &str = "REJENTT_PROVIDER_";
+
+    let renames = values
+        .keys()
+        .filter_map(|name| {
+            name.strip_prefix(LEGACY_PREFIX)
+                .map(|suffix| (name.clone(), format!("{CURRENT_PREFIX}{suffix}")))
+        })
+        .collect::<Vec<_>>();
+    if renames.is_empty() {
+        return Ok(false);
+    }
+    if renames
+        .iter()
+        .any(|(_, current)| values.contains_key(current))
+    {
+        return Err(());
+    }
+
+    for (legacy, current) in &renames {
+        let value = values.remove(legacy).ok_or(())?;
+        values.insert(current.clone(), value);
+    }
+    Ok(true)
 }
 
 fn zeroize_values(values: &mut BTreeMap<String, String>) {
@@ -1353,7 +1625,7 @@ fn ensure_private_metadata_for_user(
     }
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(PrivatePermissionsError::Message(format!(
-            "{description} '{}' is accessible by other users; restrict its permissions or run `krypper setup --reset`",
+            "{description} '{}' is accessible by other users; restrict its permissions or run `rejentt setup --reset`",
             path.display()
         )));
     }

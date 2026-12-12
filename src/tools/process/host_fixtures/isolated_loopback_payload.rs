@@ -135,7 +135,7 @@ fn probe_pathname_datagram(fd: libc::c_int, path: &Path) {
 }
 
 fn assert_workspace_unix_socket_unreachable() {
-    let socket_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-host-uds.sock");
+    let socket_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".rejentt-host-uds.sock");
     let metadata = fs::symlink_metadata(&socket_path)
         .expect("the host pathname Unix socket must be visible in the read-only workspace mount");
     assert!(
@@ -175,7 +175,7 @@ fn assert_workspace_unix_socket_unreachable() {
         .expect("anonymous AF_UNIX seqpacket pairs remain available");
     probe_pathname_datagram(
         seqpacket[0],
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".krypper-dg.sock"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".rejentt-dg.sock"),
     );
     close_pair(seqpacket);
 
@@ -353,14 +353,14 @@ fn isolated_loopback_behavior_is_host_scoped() {
     assert_no_new_routes_or_interfaces();
     assert_privilege_state();
     assert_more_namespaces_unavailable();
-    if std::env::var_os("KRYPPER_LOOPBACK_DESCENDANT").is_none() {
+    if std::env::var_os("REJENTT_LOOPBACK_DESCENDANT").is_none() {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "isolated_loopback_behavior_is_host_scoped",
                 "--nocapture",
             ])
-            .env("KRYPPER_LOOPBACK_DESCENDANT", "1")
+            .env("REJENTT_LOOPBACK_DESCENDANT", "1")
             .output()
             .expect("exec isolated descendant");
         assert!(

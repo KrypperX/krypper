@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn store_path() -> (TempDir, PathBuf) {
-    let directory = TempDir::with_prefix("krypper-memory-store-");
+    let directory = TempDir::with_prefix("rejentt-memory-store-");
     let path = directory.path().join("memory.jsonl");
     (directory, path)
 }

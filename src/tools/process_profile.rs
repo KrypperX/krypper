@@ -6,8 +6,8 @@
 //! version 2 requirements contract that the sandbox runner validates before platform dispatch.
 //! Runtime authorization stays with TaskSession and the existing Tools boundary.
 
-pub use krypper_sandbox::ProfileLimits;
-use krypper_sandbox::ValidatedExecutionRequirements;
+pub use rejentt_sandbox::ProfileLimits;
+use rejentt_sandbox::ValidatedExecutionRequirements;
 
 /// The only profile contract format currently understood by Rejentt.
 pub const PROFILE_CONTRACT_VERSION: u32 = 1;
@@ -512,7 +512,7 @@ mod tests {
     #[test]
     fn rejects_raised_and_zero_limits() {
         let mut over = limits();
-        over.output_bytes = krypper_sandbox::RunLimits::offline_cargo_test().output_bytes + 1;
+        over.output_bytes = rejentt_sandbox::RunLimits::offline_cargo_test().output_bytes + 1;
         assert_eq!(
             ProcessProfile::new(
                 PROFILE_CONTRACT_VERSION,
@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(requirements.profile_id(), "offline_cargo_test");
         assert_eq!(
             requirements.executable(),
-            krypper_sandbox::SandboxExecutable::Cargo
+            rejentt_sandbox::SandboxExecutable::Cargo
         );
         assert_eq!(
             requirements.arguments(),
@@ -614,20 +614,20 @@ mod tests {
         assert_eq!(requirements.working_directory(), ".");
         assert_eq!(requirements.resources().len(), 3);
         assert!(requirements.resources().iter().all(|resource| {
-            resource.access == krypper_sandbox::PinnedResourceAccess::ReadOnly
+            resource.access == rejentt_sandbox::PinnedResourceAccess::ReadOnly
         }));
         assert_eq!(requirements.environment_names().len(), 12);
         assert_eq!(
             requirements.network(),
-            krypper_sandbox::NetworkRequirement::DenyAll
+            rejentt_sandbox::NetworkRequirement::DenyAll
         );
         assert_eq!(
             requirements.syscall(),
-            krypper_sandbox::SyscallRequirement::OfflineCargoTestV1
+            rejentt_sandbox::SyscallRequirement::OfflineCargoTestV1
         );
         assert_eq!(
             requirements.process_tree(),
-            krypper_sandbox::ProcessTreeRequirement::EphemeralTree
+            rejentt_sandbox::ProcessTreeRequirement::EphemeralTree
         );
     }
 

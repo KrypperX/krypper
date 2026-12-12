@@ -1,0 +1,20 @@
+[package]
+name = "rejentt-sandbox"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[features]
+bounded-workspace-host-fixture = []
+
+[dependencies]
+httparse = "1.10"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(all(target_os = "linux", target_endian = "little", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))'.dependencies]
+seccompiler = { version = "=0.5.0", default-features = false }
+rustix = { version = "1.1.6", features = ["fs", "net"] }

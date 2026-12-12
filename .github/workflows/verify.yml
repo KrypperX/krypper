@@ -51,7 +51,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Lint Linux sandbox crate with Clippy
         if: runner.os == 'Linux'
-        run: cargo clippy -p krypper-sandbox --all-targets --locked -- -D warnings
+        run: cargo clippy -p rejentt-sandbox --all-targets --locked -- -D warnings
       - name: Build Rust targets
         if: runner.os != 'Windows'
         run: cargo build --all-targets --locked
@@ -62,27 +62,27 @@ jobs:
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check-tui-dependency-boundary.py
       - name: Preserve the default Linux CLI before enabling the TUI
         if: runner.os == 'Linux'
-        run: cp target/debug/krypper "$RUNNER_TEMP/krypper-headless"
+        run: cp target/debug/rejentt "$RUNNER_TEMP/rejentt-headless"
       - name: Smoke-test optional App Server handshake
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --no-default-features --features app-server --bin krypper-app-server --test app_server --test app_server_snapshot_fixture --test app_server_history_fixture --example app_server_probe
-          cargo build --locked --no-default-features --features app-server --bin krypper-app-server --example app_server_probe
+          cargo test --locked --no-default-features --features app-server --bin rejentt-app-server --test app_server --test app_server_snapshot_fixture --test app_server_history_fixture --example app_server_probe
+          cargo build --locked --no-default-features --features app-server --bin rejentt-app-server --example app_server_probe
           cargo run --locked --no-default-features --features app-server --example app_server_probe
       - name: Test the opt-in offline TUI adapter and renderer
         env:
-          KRYPPER_TEST_HEADLESS_CLI: ${{ runner.os == 'Linux' && format('{0}/krypper-headless', runner.temp) || '' }}
-        run: cargo test --features tui --bin krypper-tui --test tui_checkpoint --locked -- --show-output
+          REJENTT_TEST_HEADLESS_CLI: ${{ runner.os == 'Linux' && format('{0}/rejentt-headless', runner.temp) || '' }}
+        run: cargo test --features tui --bin rejentt-tui --test tui_checkpoint --locked -- --show-output
       - name: Exercise the isolated model composer in a native Linux PTY
         if: runner.os == 'Linux'
         timeout-minutes: 2
         shell: bash
         run: |
           set -euo pipefail
-          artifacts=$(mktemp "$RUNNER_TEMP/krypper-tui-artifacts.XXXXXX")
+          artifacts=$(mktemp "$RUNNER_TEMP/rejentt-tui-artifacts.XXXXXX")
           trap 'rm -f "$artifacts"' EXIT
-          cargo test --locked --features tui --bin krypper-tui --no-run --message-format=json > "$artifacts"
+          cargo test --locked --features tui --bin rejentt-tui --no-run --message-format=json > "$artifacts"
           test_binary=$(python3 - "$artifacts" <<'PYTHON'
           import json
           import sys
@@ -92,19 +92,19 @@ jobs:
                   artifact["executable"]
                   for artifact in map(json.loads, artifacts)
                   if artifact.get("reason") == "compiler-artifact"
-                  and artifact.get("target", {}).get("name") == "krypper-tui"
+                  and artifact.get("target", {}).get("name") == "rejentt-tui"
                   and artifact.get("profile", {}).get("test") is True
                   and artifact.get("executable")
               }
           if len(paths) != 1:
-              raise SystemExit("expected one Cargo test executable for krypper-tui")
+              raise SystemExit("expected one Cargo test executable for rejentt-tui")
           print(paths.pop())
           PYTHON
           )
           python3 -B scripts/smoke-tui-pty.py "$test_binary" --local-model-pilot-only
       - name: Build CLI and TUI for native Unix tests
         if: runner.os != 'Windows'
-        run: cargo build --features tui --bin krypper --bin krypper-tui --locked
+        run: cargo build --features tui --bin rejentt --bin rejentt-tui --bin rejentt-sandbox-runner --locked
       - name: Smoke-test an extracted CLI/TUI tarball and native PTY on Linux
         if: runner.os == 'Linux'
         run: bash scripts/smoke-linux-binary-bundle.sh target/debug
@@ -112,21 +112,21 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 3
         run: |
-          cargo build --features tui --bin krypper --bin krypper-tui --locked
+          cargo build --features tui --bin rejentt --bin rejentt-tui --bin rejentt-sandbox-runner --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --features tui --example tui_windows_key_probe --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/smoke-tui-conpty.py target/debug/krypper-tui.exe --keyboard-probe target/debug/examples/tui_windows_key_probe.exe
+          python scripts/smoke-tui-conpty.py target/debug/rejentt-tui.exe --keyboard-probe target/debug/examples/tui_windows_key_probe.exe
       - name: Smoke-test an extracted CLI/TUI ZIP on Windows
         if: runner.os == 'Windows'
         timeout-minutes: 1
-        run: python scripts/smoke-portable-bundle.py target/debug/krypper.exe target/debug/krypper-tui.exe --check-workspace-unavailable
+        run: python scripts/smoke-portable-bundle.py target/debug/rejentt.exe target/debug/rejentt-tui.exe --check-workspace-unavailable
       - name: Smoke-test an extracted CLI/TUI ZIP and native PTY on macOS
         if: runner.os == 'macOS'
-        run: python3 scripts/smoke-portable-bundle.py target/debug/krypper target/debug/krypper-tui --native-pty
+        run: python3 scripts/smoke-portable-bundle.py target/debug/rejentt target/debug/rejentt-tui --native-pty
       - name: Test Linux sandbox crate
         if: runner.os == 'Linux'
-        run: cargo test -p krypper-sandbox --all-targets --locked
+        run: cargo test -p rejentt-sandbox --all-targets --locked
       - name: Test Rust documentation examples
         if: runner.os != 'Windows'
         run: cargo test --doc --locked

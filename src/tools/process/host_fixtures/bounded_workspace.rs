@@ -9,7 +9,7 @@ use crate::test_support::TempDir;
 use crate::{
     OfflineBoundedWorkspaceExecRequest, ProcessExecutionProfile, ProcessOutcome, SandboxExecutable,
 };
-use krypper_sandbox::{SandboxControl, SandboxEvidenceStatus};
+use rejentt_sandbox::{SandboxControl, SandboxEvidenceStatus};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
@@ -29,14 +29,14 @@ fn verify_workspace_copy() {
     assert_eq!(fs::read("canary.txt").unwrap(), b"updated");
     assert_eq!(fs::read("created-in-copy.txt").unwrap(), b"temporary");
 
-    let lower = "/run/krypper-workspace-source/nested/project";
+    let lower = "/run/rejentt-workspace-source/nested/project";
     assert_eq!(
         fs::read(format!("{lower}/canary.txt")).unwrap_err().kind(),
         ErrorKind::PermissionDenied
     );
     assert_eq!(fs::read_dir(lower).unwrap_err().kind(), ErrorKind::PermissionDenied);
     assert_eq!(
-        fs::write("/tmp/krypper-bounded-workspace-outside", b"outside").unwrap_err().kind(),
+        fs::write("/tmp/rejentt-bounded-workspace-outside", b"outside").unwrap_err().kind(),
         ErrorKind::PermissionDenied
     );
     fs::write("/tmp/tmp/within-profile-scratch", b"scratch").unwrap();
@@ -103,14 +103,14 @@ fn run_fixture(root: &Path, host: &super::RealHost) -> crate::ProcessResult {
 #[test]
 #[ignore = "requires the opt-in compatible Linux host and mandatory Landlock"]
 fn real_bounded_workspace_writes_are_disposable_and_setup_fails_closed() {
-    if std::env::var_os("KRYPPER_REAL_BOUNDED_WORKSPACE").as_deref() != Some(OsStr::new("1")) {
-        eprintln!("SKIP {FIXTURE}: KRYPPER_REAL_BOUNDED_WORKSPACE=1 is required");
+    if std::env::var_os("REJENTT_REAL_BOUNDED_WORKSPACE").as_deref() != Some(OsStr::new("1")) {
+        eprintln!("SKIP {FIXTURE}: REJENTT_REAL_BOUNDED_WORKSPACE=1 is required");
         return;
     }
     let Some(host) = gate(FIXTURE) else {
         return;
     };
-    let root = TempDir::with_prefix("krypper-bounded-workspace-host-");
+    let root = TempDir::with_prefix("rejentt-bounded-workspace-host-");
     let project = root.join("nested/project");
     fs::create_dir_all(project.join("tests")).unwrap();
     fs::write(

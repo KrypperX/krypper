@@ -221,7 +221,7 @@ impl GeminiDecisionSource {
             observations,
             project_guidance,
             cancellation,
-            stream_flag_enabled(std::env::var_os("KRYPPER_GEMINI_STREAM").as_deref()),
+            stream_flag_enabled(std::env::var_os("REJENTT_GEMINI_STREAM").as_deref()),
         )
     }
 }

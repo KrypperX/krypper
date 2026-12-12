@@ -23,7 +23,7 @@ profile does not verify these built-in decisions.
 ## Run one synthetic task
 
 In a Bash shell, set `PROVIDER` and `MODEL` to the chosen selector and model
-and ensure `krypper` points to the revision you intend to verify. Use a fresh
+and ensure `rejentt` points to the revision you intend to verify. Use a fresh
 empty workspace and the bounded Ask permission mode:
 
 ```bash
@@ -40,7 +40,7 @@ empty workspace and the bounded Ask permission mode:
   smoke_root=$(mktemp -d)
   trap 'rm -rf -- "$smoke_root"' EXIT
   mkdir "$smoke_root/workspace"
-  if krypper task --no-config --permission-mode ask \
+  if rejentt task --no-config --permission-mode ask \
       --provider "$PROVIDER" --model "$MODEL" \
       --workspace "$smoke_root/workspace" --max-actions 1 \
       --goal 'Without reading or modifying files, call complete_task with the result smoke-ok.' \
@@ -88,7 +88,7 @@ Linux test host, an explicit model enabled on your test account, and an
 the command or run this in PR CI.
 
 ```bash
-python3 scripts/smoke-nvidia-nim-usage.py /path/to/krypper "$NVIDIA_TEST_MODEL" --live
+python3 scripts/smoke-nvidia-nim-usage.py /path/to/rejentt "$NVIDIA_TEST_MODEL" --live
 ```
 
 The script requests one decision in an empty workspace with no user config.

@@ -177,7 +177,7 @@ fn host_syscall_baseline() {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_syscall_filter_covers_cargo_payload_and_descendant() {
     let Some(host) = gate("real_sandbox_syscall_filter_covers_cargo_payload_and_descendant") else {
         return;
@@ -335,7 +335,7 @@ fn assert_policy() {
 
 #[test]
 fn syscall_descendant_probe() {
-    if std::env::var_os("KRYPPER_SYSCALL_DESCENDANT").is_some() {
+    if std::env::var_os("REJENTT_SYSCALL_DESCENDANT").is_some() {
         assert_policy();
     }
 }
@@ -345,7 +345,7 @@ fn fixed_policy_and_descendant() {
     assert_policy();
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "syscall_descendant_probe"])
-        .env("KRYPPER_SYSCALL_DESCENDANT", "1")
+        .env("REJENTT_SYSCALL_DESCENDANT", "1")
         .status()
         .unwrap();
     assert!(status.success(), "seccomp policy did not reach the descendant: {status}");

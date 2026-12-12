@@ -1,5 +1,5 @@
 use crate::task_lifecycle::{TaskActivityKind, TaskState, TurnState};
-pub use krypper_sandbox::ProcessOutputStream;
+pub use rejentt_sandbox::ProcessOutputStream;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const STREAM_ENVELOPE_VERSION: u8 = 1;

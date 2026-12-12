@@ -99,7 +99,7 @@ jobs:
                       wait(8)
               else:
                   return
-              body = (f"<!-- krypper-ci-signal:v1 {head} {outcome} -->\n"
+              body = (f"<!-- rejentt-ci-signal:v1 {head} {outcome} -->\n"
                       f"CI: **{outcome}** for `{head[:7]}`. "
                       "See the Checks tab for details.")
               path = f"/issues/{number}/comments"
@@ -127,7 +127,7 @@ jobs:
                   "Authorization": "Bearer " + os.environ["SIGNAL_TOKEN"],
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "krypper-ci-signal",
+                  "User-Agent": "rejentt-ci-signal",
               }
 
               def call(path, payload=None):

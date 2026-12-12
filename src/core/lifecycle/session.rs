@@ -13,7 +13,7 @@ use crate::core::task::{
     TurnCompletionError, TurnOutcome, TurnState, WorkspaceRevisionFence,
 };
 use crate::tools::{capture_workspace_root, capture_workspace_root_at_with_error, WorkspaceRoot};
-use krypper_sandbox::{SpawnAuthorizationGate, SpawnGateError};
+use rejentt_sandbox::{SpawnAuthorizationGate, SpawnGateError};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -105,7 +105,7 @@ impl TaskSession {
     /// # Example
     ///
     /// ```
-    /// use krypper::task_lifecycle::TaskSession;
+    /// use rejentt::task_lifecycle::TaskSession;
     ///
     /// fn main() -> Result<(), Box<dyn std::error::Error>> {
     ///     let mut session = TaskSession::new_in_workspace(".")?;

@@ -180,7 +180,7 @@ mod tests {
             generation: 3,
             task_authorized: true,
         };
-        let marker_directory = TempDir::with_prefix("krypper-mcp-authorized-");
+        let marker_directory = TempDir::with_prefix("rejentt-mcp-authorized-");
         let marker = marker_directory.path().join(task_id.to_string());
         let script = format!("printf spawned > '{}'\n", marker.display());
         let result = connect_stdio_authorized(

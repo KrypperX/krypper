@@ -158,7 +158,7 @@ fn run_cancelled_request(
 }
 
 fn fixture_workspace(source: &str) -> TempDir {
-    let path = TempDir::with_prefix("krypper-real-read-only-exec-");
+    let path = TempDir::with_prefix("rejentt-real-read-only-exec-");
     let member = path.join("crates/member");
     fs::create_dir_all(member.join("tests")).unwrap();
     fs::write(
@@ -177,7 +177,7 @@ fn fixture_workspace(source: &str) -> TempDir {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_offline_read_only_exec_preserves_nested_cwd_and_confinement() {
     let Some(host) = gate("real_offline_read_only_exec_preserves_nested_cwd_and_confinement")
     else {
@@ -276,7 +276,7 @@ fn c3_nested_workspace_and_seccomp_descendant() {
 
     let descendant = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "c3_seccomp_descendant"])
-        .env("KRYPPER_C3_DESCENDANT", "1")
+        .env("REJENTT_C3_DESCENDANT", "1")
         .status()
         .unwrap();
     assert!(descendant.success(), "seccomp/FD policy did not reach an exec descendant: {descendant}");
@@ -298,7 +298,7 @@ fn c3_root_workspace_and_fd_hygiene() {
 
 #[test]
 fn c3_seccomp_descendant() {
-    if std::env::var_os("KRYPPER_C3_DESCENDANT").is_some() {
+    if std::env::var_os("REJENTT_C3_DESCENDANT").is_some() {
         assert_ptrace_denied();
         assert_no_host_workspace_descriptor();
     }
@@ -366,7 +366,7 @@ fn c3_wait_for_cancellation() {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_offline_read_only_exec_limits_cancellation_and_cleanup() {
     let Some(host) = gate("real_offline_read_only_exec_limits_cancellation_and_cleanup") else {
         return;

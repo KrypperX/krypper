@@ -27,14 +27,14 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
     let defaults = match model_routing.load_user_defaults() {
         Ok(defaults) => defaults,
         Err(message) => {
-            writeln!(output, "krypper setup: {message}")?;
+            writeln!(output, "rejentt setup: {message}")?;
             return Ok(2);
         }
     };
     let credentials = match load_credentials(&paths.credentials) {
         Ok(credentials) => credentials,
         Err(message) => {
-            writeln!(output, "krypper setup: {message}")?;
+            writeln!(output, "rejentt setup: {message}")?;
             return Ok(2);
         }
     };
@@ -49,14 +49,14 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
     let permission_mode = match load_permission_mode(&paths.permission_mode) {
         Ok(mode) => mode,
         Err(cause) => {
-            writeln!(output, "krypper setup: {cause}")?;
+            writeln!(output, "rejentt setup: {cause}")?;
             return Ok(2);
         }
     };
     let profile_count = match load_provider_profiles(&paths.provider_profiles) {
         Ok(profiles) => profiles.len(),
         Err(message) => {
-            writeln!(output, "krypper setup: {message}")?;
+            writeln!(output, "rejentt setup: {message}")?;
             return Ok(2);
         }
     };
@@ -65,7 +65,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
         match load_offline_process_configuration(&paths.offline_process) {
             Ok(configuration) => configuration.is_some(),
             Err(message) => {
-                writeln!(output, "krypper setup: {message}")?;
+                writeln!(output, "rejentt setup: {message}")?;
                 return Ok(2);
             }
         };
@@ -76,7 +76,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
         Some(defaults) => match model_routing.provider_readiness_for_default(defaults) {
             Ok(readiness) => readiness,
             Err(message) => {
-                writeln!(output, "krypper setup: {message}")?;
+                writeln!(output, "rejentt setup: {message}")?;
                 return Ok(2);
             }
         },
@@ -85,7 +85,7 @@ pub(super) fn show_status(output: &mut dyn Write, json: bool) -> io::Result<i32>
     let catalog = match load_catalog(Some(&cache_path_for_user_settings(&paths.model))) {
         Ok(catalog) => catalog,
         Err(message) => {
-            writeln!(output, "krypper setup: {message}")?;
+            writeln!(output, "rejentt setup: {message}")?;
             return Ok(2);
         }
     };
@@ -275,7 +275,7 @@ pub(super) fn write_status(
     if config_override {
         writeln!(
             output,
-            "KRYPPER_CONFIG is set and overrides these saved model defaults for task runs."
+            "REJENTT_CONFIG is set and overrides these saved model defaults for task runs."
         )?;
     }
     if profile_count == 0 {
@@ -289,7 +289,7 @@ pub(super) fn write_status(
     }
     writeln!(
         output,
-        "Environment values override saved credentials. Use `krypper setup --reset` to remove these per-user settings."
+        "Environment values override saved credentials. Use `rejentt setup --reset` to remove these per-user settings."
     )?;
     Ok(())
 }

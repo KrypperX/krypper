@@ -674,7 +674,7 @@ mod tests {
     }
 
     fn create_workspace(label: &str) -> (TempDir, super::super::WorkspaceRoot) {
-        let directory = TempDir::with_prefix(&format!("krypper-patch-{label}-"));
+        let directory = TempDir::with_prefix(&format!("rejentt-patch-{label}-"));
         let root = super::super::capture_workspace_root_at(directory.path()).unwrap();
         (directory, root)
     }

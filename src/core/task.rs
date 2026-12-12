@@ -664,7 +664,7 @@ impl Turn {
     /// State-only transitions and cancellation do not create an outcome.
     ///
     /// ```compile_fail
-    /// use krypper::task_lifecycle::TurnOutcome;
+    /// use rejentt::task_lifecycle::TurnOutcome;
     ///
     /// fn replace(outcome: &TurnOutcome) {
     ///     *outcome = TurnOutcome::Success {
@@ -921,7 +921,7 @@ impl Task {
     /// the task's recorded history.
     ///
     /// ```compile_fail
-    /// use krypper::task_lifecycle::Task;
+    /// use rejentt::task_lifecycle::Task;
     /// let task = Task::new("A task");
     /// task.history().clear();
     /// ```

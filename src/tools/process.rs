@@ -34,14 +34,14 @@ pub use self::result::ProcessResult;
 pub(crate) use self::supervisor::{
     run, run_observed, run_sandbox_direct_exec, run_sandbox_direct_exec_observed,
 };
-pub use krypper_sandbox::{
+pub use rejentt_sandbox::{
     OfflineBoundedWorkspaceExecRequest, OfflineReadOnlyExecRequest, SandboxExecutable,
 };
 
 pub(crate) fn discard_process_output(
     _run_id: uuid::Uuid,
     _sequence: u64,
-    _stream: krypper_sandbox::ProcessOutputStream,
+    _stream: rejentt_sandbox::ProcessOutputStream,
     _bytes: &[u8],
 ) -> std::ops::ControlFlow<()> {
     std::ops::ControlFlow::Continue(())
@@ -99,7 +99,7 @@ pub(crate) fn run_without_landlock_for_test(
         root,
         policy,
         test_filter,
-        krypper_sandbox::LandlockRequirement::Disabled,
+        rejentt_sandbox::LandlockRequirement::Disabled,
         allow_spawn_for_test(),
     )
 }
@@ -125,8 +125,8 @@ pub(crate) fn run_with_bounds_for_test(
 }
 
 #[cfg(test)]
-fn allow_spawn_for_test() -> krypper_sandbox::SpawnAuthorizationGate {
-    Box::new(|command, spawn| spawn(command).map_err(krypper_sandbox::SpawnGateError::Spawn))
+fn allow_spawn_for_test() -> rejentt_sandbox::SpawnAuthorizationGate {
+    Box::new(|command, spawn| spawn(command).map_err(rejentt_sandbox::SpawnGateError::Spawn))
 }
 
 /// The effective user id of this process.
@@ -145,7 +145,7 @@ mod unsupported_platform_tests {
 
     #[test]
     fn offline_cargo_reports_unavailable_without_a_direct_spawn_fallback() {
-        let root = TempDir::with_prefix("krypper-macos-sandbox-unavailable-");
+        let root = TempDir::with_prefix("rejentt-macos-sandbox-unavailable-");
         let workspace = root.join("workspace");
         let toolchain = root.join("toolchain");
         let registry = root.join("registry");

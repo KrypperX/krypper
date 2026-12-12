@@ -26,12 +26,12 @@ class PortableZipVerificationTest(unittest.TestCase):
         return {
             "LICENSE": b"license",
             "SOURCE_COMMIT": b"a" * 40 + b"\n",
-            "VERSION": b"krypper 0.1.0\n",
+            "VERSION": b"rejentt 0.1.0\n",
             "notices/crossterm/LICENSE": b"license",
             "notices/models-dev/LICENSE": b"license",
             "notices/models-dev/metadata.json": b"{}",
-            f"bin/krypper{suffix}": b"not a program",
-            f"bin/krypper-tui{suffix}": b"not a program",
+            f"bin/rejentt{suffix}": b"not a program",
+            f"bin/rejentt-tui{suffix}": b"not a program",
         }
 
     def write_zip(self, members, extras=()):
@@ -70,7 +70,7 @@ class PortableZipVerificationTest(unittest.TestCase):
     def test_bad_member_crc_is_rejected_after_a_matching_digest(self):
         entries = self.members("windows")
         original = b"ordinary stored CRC fixture A"
-        entries["bin/krypper.exe"] = original
+        entries["bin/rejentt.exe"] = original
         self.write_zip(entries)
         data = self.archive.read_bytes()
         self.assertEqual(data.count(original), 1)
@@ -92,17 +92,17 @@ class PortableZipVerificationTest(unittest.TestCase):
 
     def test_reject_noncanonical_member_types_and_versions(self):
         entries = self.members("windows")
-        del entries["bin/krypper.exe"]
-        link = ZipInfo("bin/krypper.exe")
+        del entries["bin/rejentt.exe"]
+        link = ZipInfo("bin/rejentt.exe")
         link.create_system = 3
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
         self.write_zip(entries, extras=((link, b"other file"),))
         self.assert_refused("windows", "invalid ZIP member")
-        compressed = ZipInfo("bin/krypper.exe")
+        compressed = ZipInfo("bin/rejentt.exe")
         compressed.compress_type = ZIP_DEFLATED
         self.write_zip(entries, extras=((compressed, b"compressed content"),))
         self.assert_refused("windows", "invalid ZIP member")
-        entries["bin/krypper.exe"] = b"not a program"
+        entries["bin/rejentt.exe"] = b"not a program"
         entries["VERSION"] = b"unknown release\n"
         self.write_zip(entries)
         self.assert_refused("windows", "invalid VERSION")

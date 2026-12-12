@@ -9,7 +9,7 @@ def packages(*feature_args):
             "tree",
             "--locked",
             "--package",
-            "krypper",
+            "rejentt",
             "--prefix",
             "none",
             "--format",
@@ -35,7 +35,7 @@ def main():
         name for name in default
         if name in required or name.startswith(("ratatui-", "crossterm_"))
     }
-    if "krypper" not in default or "krypper" not in opt_in:
+    if "rejentt" not in default or "rejentt" not in opt_in:
         raise SystemExit("Cargo did not report Rejentt in both dependency graphs")
     if leaked:
         raise SystemExit(f"Default Rejentt graph includes TUI dependencies: {', '.join(sorted(leaked))}")

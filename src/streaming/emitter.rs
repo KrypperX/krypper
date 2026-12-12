@@ -1,5 +1,5 @@
 use super::events::{StreamEnvelope, StreamEvent, STREAM_ENVELOPE_VERSION};
-use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
+use rejentt_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 use std::ops::ControlFlow;
 use uuid::Uuid;
 

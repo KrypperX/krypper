@@ -1,10 +1,10 @@
-use krypper::agent_loop::GoalTurnStopReason;
-use krypper::harness::verification::{
+use rejentt::agent_loop::GoalTurnStopReason;
+use rejentt::harness::verification::{
     reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
     CompletionEvidenceSource, CompletionVerificationStatus, RequiredCompletionCheck,
     MAX_COMPLETION_CHECKS,
 };
-use krypper::task_lifecycle::{TaskHistoryTransition, TaskSession, TaskState};
+use rejentt::task_lifecycle::{TaskHistoryTransition, TaskSession, TaskState};
 use std::fs;
 use std::path::Path;
 use uuid::Uuid;
@@ -16,7 +16,7 @@ struct TempWorkspace(test_support::TempDir);
 
 impl TempWorkspace {
     fn new() -> Self {
-        Self(test_support::TempDir::with_prefix("krypper-outcome-check-"))
+        Self(test_support::TempDir::with_prefix("rejentt-outcome-check-"))
     }
 }
 

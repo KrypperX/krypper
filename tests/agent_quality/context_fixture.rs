@@ -2,10 +2,10 @@ use super::harness::{
     redact, Config, FixtureClass, FixtureRequest, FixtureResult, ToolGrant, VerificationObservation,
 };
 use super::support::TempRoot;
-use krypper::agent_loop::{run_goal_turn_with_budget, WorkspaceAction, WorkspaceObservation};
-use krypper::harness::context::{collect_repository_context, MAX_REPOSITORY_CONTEXT_BYTES};
-use krypper::harness::execution::GoalTurnStopReason;
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+use rejentt::agent_loop::{run_goal_turn_with_budget, WorkspaceAction, WorkspaceObservation};
+use rejentt::harness::context::{collect_repository_context, MAX_REPOSITORY_CONTEXT_BYTES};
+use rejentt::harness::execution::GoalTurnStopReason;
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
