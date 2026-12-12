@@ -3507,6 +3507,34 @@ fn task_resume_rejects_malformed_and_oversized_checkpoints_before_actions() {
 }
 
 #[test]
+fn task_resume_rejects_a_directory_without_producing_task_output() {
+    let temporary = TempDir::new();
+    let workspace = temporary.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let checkpoint = temporary.path().join("checkpoint");
+    fs::create_dir(&checkpoint).unwrap();
+
+    let output = run(
+        Some(&workspace),
+        &[
+            "task",
+            "--resume",
+            checkpoint.to_str().unwrap(),
+            "--max-actions",
+            "2",
+            "--json",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("cannot read checkpoint"));
+    #[cfg(unix)]
+    assert!(stderr(&output).contains("checkpoint must be a regular file"));
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+}
+
+#[test]
 fn task_resume_rejects_unsupported_terminal_and_ambiguous_checkpoints() {
     let temporary = TempDir::new();
     let workspace = temporary.path().join("workspace");
