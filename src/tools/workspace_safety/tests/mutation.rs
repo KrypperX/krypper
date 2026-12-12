@@ -28,12 +28,8 @@ fn mutations_reject_git_and_current_or_legacy_rejentt_metadata_but_preserve_norm
     fs::write(path.join(".git/config"), "protected\n").unwrap();
     fs::write(path.join(".git/hooks/pre-commit"), "protected\n").unwrap();
     fs::write(path.join(".rejentt/skills/example.json"), "protected\n").unwrap();
-    fs::write(path.join(".krypper/skills/alpha.json"), "old protected\n").unwrap();
-    fs::write(
-        path.join("nested/.krypper/skills/beta.json"),
-        "nested old protected\n",
-    )
-    .unwrap();
+    fs::write(path.join(".krypper/skills/alpha.json"), "protected\n").unwrap();
+    fs::write(path.join("nested/.krypper/skills/beta.json"), "protected\n").unwrap();
     symlink(".git", path.join("git-alias")).unwrap();
     symlink(".rejentt", path.join("rejentt-alias")).unwrap();
     symlink(".krypper", path.join("krypper-alias")).unwrap();
@@ -100,7 +96,10 @@ fn mutations_reject_git_and_current_or_legacy_rejentt_metadata_but_preserve_norm
         ".KRYPPER/skills/alpha.json",
         "nested/.KRYPPER/skills/beta.json",
     ] {
-        assert!(create_text_file_at(&root, OsStr::new(protected_case), "overwrite").is_err());
+        assert!(matches!(
+            create_text_file_at(&root, OsStr::new(protected_case), "overwrite"),
+            Err(CliError::WorkspaceMetadataMutationDenied)
+        ));
     }
 
     assert_eq!(

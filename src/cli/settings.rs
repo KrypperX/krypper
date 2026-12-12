@@ -583,7 +583,7 @@ impl SettingsMigrationLock {
         {
             use std::os::unix::fs::MetadataExt;
             if metadata.nlink() != 1
-                || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.uid() != current_user_id()
                 || metadata.mode() & 0o077 != 0
             {
                 return Err(io::Error::new(
@@ -604,10 +604,9 @@ impl Drop for SettingsMigrationLock {
 }
 
 fn migrate_directory(previous: &Path, canonical: &Path) -> io::Result<()> {
-    if path_metadata(previous)?.is_none() {
+    let Some(metadata) = path_metadata(previous)? else {
         return Ok(());
-    }
-    let metadata = fs::symlink_metadata(previous)?;
+    };
     if !metadata.file_type().is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

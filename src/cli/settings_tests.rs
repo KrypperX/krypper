@@ -895,7 +895,7 @@ fn encrypted_credentials_from_the_previous_identity_migrate_without_data_loss() 
         "krypper-credential-vault",
         &key,
         &key_reference,
-        &[91_u8; 12],
+        credential_vault::create_nonce().unwrap().as_slice(),
         plaintext,
     )
     .unwrap();
@@ -996,7 +996,7 @@ fn encrypted_provider_name_collision_preserves_the_previous_envelope_and_key() {
         "krypper-credential-vault",
         &key,
         &key_reference,
-        &[27_u8; 12],
+        credential_vault::create_nonce().unwrap().as_slice(),
         SecretBytes::new(serde_json::to_vec(&values).unwrap()),
     )
     .unwrap();
