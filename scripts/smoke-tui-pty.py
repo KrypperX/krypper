@@ -137,7 +137,7 @@ def smoke(binary, measure):
             raise RuntimeError("interactive preview did not enable bracketed paste")
         top = StatusRow(80, rows=(1, 2))
         top.feed(opening)
-        if top.rows[1].strip() or top.rows[2].rstrip() != b" Krypper preview":
+        if top.rows[1].strip() or top.rows[2].rstrip() != b" Rejentt preview":
             raise RuntimeError("wide preview did not leave its top and left margin")
         print("Unix PTY 80x24: wide preview starts inside the top and left edge")
         if measure:
@@ -212,7 +212,7 @@ def smoke_compact(binary):
         screen = StatusRow(32, rows=range(1, 9))
         # On a 9-row terminal the composer is on row 8 before typing,
         # during a run and after the transcript grows above it.
-        screen.wait_for(master, b"Krypper preview", row=1, cursor=(8, 3))
+        screen.wait_for(master, b"Rejentt preview", row=1, cursor=(8, 3))
         os.write(master, b"compact cancel\r")
         screen.wait_for(master, b"running", row=7, cursor=(8, 3))
         if screen.rows[1].rstrip() != b"You: compact cancel":
@@ -1819,7 +1819,7 @@ def smoke_local_read(binary, measure=False):
             )
             screen = StatusRow(80, rows=(2, 3, 4, 7, 8, 11, 19, 20, 21, 22, 23), track_prompt_marker=True)
             hints = b" Enter: read | Esc: exit | /help: menu | PgUp/PgDn: reply | Ctrl+Home/End"
-            screen.wait_for(master, b" Krypper local read", row=2)
+            screen.wait_for(master, b" Rejentt local read", row=2)
             if start is None:
                 screen.wait_for(master, hints, row=23)
             else:
@@ -1835,18 +1835,18 @@ def smoke_local_read(binary, measure=False):
             # Clear the preserved invalid draft through the editor.
             os.write(master, b"\x7f" * len(b"ok.txt\nextra") + b"ok.txt\r")
             screen.wait_for(master, b" succeeded", row=21)
-            screen.wait_for(master, b" Krypper: [File read]", row=3)
+            screen.wait_for(master, b" Rejentt: [File read]", row=3)
             # A real file exists, but outside the selected workspace. The
             # terminal must show the task host's failure, not a file read.
             os.write(master, b"link.txt\r")
             screen.wait_for(master, b" failed", row=21)
-            screen.wait_for(master, b" Krypper: [Action failed]", row=7)
+            screen.wait_for(master, b" Rejentt: [Action failed]", row=7)
             # The denied read must not block a subsequent in-scope read or
             # rewrite the denied turn's outcome in the visible history.
             os.write(master, b"ok.txt\r")
             screen.wait_for(master, b" succeeded", row=21)
             screen.wait_for(master, b" [Failed]", row=8)
-            screen.wait_for(master, b" Krypper: [File read]", row=11)
+            screen.wait_for(master, b" Rejentt: [File read]", row=11)
             screen.wait_for(master, hints, row=23)
             os.write(master, b"missing.txt\r")
             screen.wait_for(master, b" failed", row=21)
@@ -1881,12 +1881,12 @@ def smoke_local_read(binary, measure=False):
 
             os.write(master, b"\r")
             screen.wait_for(master, b" succeeded", row=21)
-            screen.wait_for(master, b" Krypper: [File read]", row=19)
+            screen.wait_for(master, b" Rejentt: [File read]", row=19)
             # One more real read fills the visible transcript. Editing an
             # unsent path and browsing the transcript are separate controls.
             os.write(master, b"last.txt\r")
             screen.wait_for(master, b" You: last.txt", row=19)
-            screen.wait_for(master, b" Krypper: [File read]", row=20)
+            screen.wait_for(master, b" Rejentt: [File read]", row=20)
             screen.wait_for(master, b" succeeded", row=21)
             os.write(master, b"draft.txt\x1b[D\x1b[D")
             caret = (22, 11)
@@ -1895,13 +1895,13 @@ def smoke_local_read(binary, measure=False):
                 raise RuntimeError("the first local read should be above the visible tail")
             os.write(master, b"\x1b[1;5H")
             screen.wait_for(master, b" You: ok.txt", row=2, cursor=caret)
-            screen.wait_for(master, b" Krypper: [Action failed]", row=7)
+            screen.wait_for(master, b" Rejentt: [Action failed]", row=7)
             screen.wait_for(master, b" [Failed]", row=8)
             screen.wait_for(master, b" > draft.txt", row=22, cursor=caret)
             screen.wait_for(master, b" succeeded", row=21)
             os.write(master, b"\x1b[1;5F")
             screen.wait_for(master, b" You: last.txt", row=19, cursor=caret)
-            screen.wait_for(master, b" Krypper: [File read]", row=20)
+            screen.wait_for(master, b" Rejentt: [File read]", row=20)
             screen.wait_for(master, b" > draft.txt", row=22, cursor=caret)
             screen.wait_for(master, b" succeeded", row=21)
             os.write(master, b"\x1b")

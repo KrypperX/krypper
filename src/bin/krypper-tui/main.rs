@@ -231,7 +231,7 @@ fn run() -> io::Result<ExitCode> {
 fn write_help(mut output: impl Write) -> io::Result<()> {
     writeln!(
         output,
-        "Krypper TUI\n\n\
+        "Rejentt TUI\n\n\
          Usage:\n  \
          krypper-tui --help\n  \
          krypper-tui --version\n  \
