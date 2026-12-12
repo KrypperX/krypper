@@ -3,10 +3,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-pub(super) fn read_task_checkpoint(path: &Path) -> io::Result<Vec<u8>> {
-    read_checkpoint_bytes(File::open(path)?)
-}
-
 pub(super) fn read_regular_task_checkpoint(path: &Path) -> io::Result<Vec<u8>> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -101,7 +97,7 @@ fn write_new_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::{
-        read_task_checkpoint, validate_checkpoint_output_path, write_new_checkpoint,
+        read_regular_task_checkpoint, validate_checkpoint_output_path, write_new_checkpoint,
         write_task_checkpoint,
     };
     use crate::task_lifecycle::MAX_TASK_SESSION_CHECKPOINT_BYTES;
@@ -130,7 +126,7 @@ mod tests {
         fs::write(&path, &expected).expect("write checkpoint fixture");
 
         assert_eq!(
-            read_task_checkpoint(&path).expect("read checkpoint"),
+            read_regular_task_checkpoint(&path).expect("read checkpoint"),
             expected
         );
     }
@@ -142,7 +138,8 @@ mod tests {
         fs::write(&path, vec![b'x'; MAX_TASK_SESSION_CHECKPOINT_BYTES + 1])
             .expect("write oversized checkpoint fixture");
 
-        let error = read_task_checkpoint(&path).expect_err("oversized checkpoint must fail");
+        let error =
+            read_regular_task_checkpoint(&path).expect_err("oversized checkpoint must fail");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(
             error.to_string(),
@@ -214,7 +211,10 @@ mod tests {
         assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 0);
 
         write_task_checkpoint(&path, b"successful retry").expect("retry at the original path");
-        assert_eq!(read_task_checkpoint(&path).unwrap(), b"successful retry");
+        assert_eq!(
+            read_regular_task_checkpoint(&path).unwrap(),
+            b"successful retry"
+        );
     }
 
     #[test]

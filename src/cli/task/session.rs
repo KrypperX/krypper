@@ -1,4 +1,4 @@
-use super::super::checkpoint_files::read_task_checkpoint;
+use super::super::checkpoint_files::read_regular_task_checkpoint;
 use crate::harness::recovery::{prepare_resumed_session, ResumeError};
 use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use std::borrow::Cow;
@@ -32,7 +32,7 @@ pub(super) fn prepare_task_session(
     task_history_after: Option<&str>,
 ) -> Result<PreparedTaskSession, TaskSessionSetupError> {
     if let Some(path) = resume {
-        let checkpoint = match read_task_checkpoint(path) {
+        let checkpoint = match read_regular_task_checkpoint(path) {
             Ok(checkpoint) => checkpoint,
             Err(cause) => {
                 return Err(TaskSessionSetupError::Usage(Cow::Owned(format!(
