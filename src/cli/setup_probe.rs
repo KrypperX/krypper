@@ -322,7 +322,7 @@ fn usage_from_probe_output(bytes: &[u8]) -> (Option<u64>, Option<ModelTokenUsage
     let mut latency = None;
     let mut usage = None;
     for line in String::from_utf8_lossy(bytes).lines() {
-        let Some(json) = line.strip_prefix("KRYPPER_MODEL_USAGE ") else {
+        let Some(json) = line.strip_prefix("REJENTT_MODEL_USAGE ") else {
             continue;
         };
         let Ok(event) = serde_json::from_str::<serde_json::Value>(json) else {
@@ -370,7 +370,7 @@ impl TempWorkspace {
     fn new() -> io::Result<Self> {
         for attempt in 0..16_u8 {
             let path = std::env::temp_dir().join(format!(
-                "krypper-setup-probe-{}-{attempt}",
+                "rejentt-setup-probe-{}-{attempt}",
                 std::process::id()
             ));
             match std::fs::create_dir(&path) {
@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn explicit_probe_usage_parser_keeps_only_latency_and_token_counts() {
         let diagnostics = br#"model decision 1/1
-KRYPPER_MODEL_USAGE {"type":"model_token_usage","decision":1,"elapsed_ms":321,"prompt_tokens":12,"completion_tokens":7,"total_tokens":19,"cached_prompt_tokens":0,"reasoning_completion_tokens":2}
+REJENTT_MODEL_USAGE {"type":"model_token_usage","decision":1,"elapsed_ms":321,"prompt_tokens":12,"completion_tokens":7,"total_tokens":19,"cached_prompt_tokens":0,"reasoning_completion_tokens":2}
 "#;
         let (latency, usage) = usage_from_probe_output(diagnostics);
         assert_eq!(latency, Some(321));

@@ -89,7 +89,7 @@ fn prepare_task_fixture(path: &Path) -> (TempDir, PathBuf) {
         "pub fn fixture_value() -> usize { 1 }\n",
     )
     .unwrap();
-    let outside_directory = TempDir::with_prefix("krypper-process-canary-");
+    let outside_directory = TempDir::with_prefix("rejentt-process-canary-");
     let outside = outside_directory.path().join(Uuid::new_v4().to_string());
     fs::write(&outside, "host private canary").unwrap();
     symlink(&outside, path.join("escape")).unwrap();
@@ -112,7 +112,7 @@ fn task_with_process_grant(
 }
 
 fn fixture() -> TempDir {
-    let path = TempDir::with_prefix("krypper-process-");
+    let path = TempDir::with_prefix("rejentt-process-");
     fs::create_dir_all(path.join("src")).unwrap();
     fs::write(
         path.join("Cargo.toml"),
@@ -135,7 +135,7 @@ fn fixture() -> TempDir {
 #[test]
 #[cfg(target_os = "linux")]
 fn offline_cargo_policy_reports_typed_toolchain_binary_failures() {
-    let root = TempDir::with_prefix("krypper-process-policy-error-");
+    let root = TempDir::with_prefix("rejentt-process-policy-error-");
     let toolchain = root.join("toolchain");
     let registry = root.join("registry");
     fs::create_dir_all(toolchain.join("bin")).unwrap();
@@ -162,7 +162,7 @@ fn offline_cargo_policy_reports_typed_toolchain_binary_failures() {
 #[test]
 #[cfg(target_os = "linux")]
 fn offline_cargo_policy_reports_typed_non_elf_binary_failures() {
-    let root = TempDir::with_prefix("krypper-process-policy-non-elf-");
+    let root = TempDir::with_prefix("rejentt-process-policy-non-elf-");
     let toolchain = root.join("toolchain");
     let registry = root.join("registry");
     fs::create_dir_all(toolchain.join("bin")).unwrap();
@@ -182,7 +182,7 @@ fn offline_cargo_policy_reports_typed_non_elf_binary_failures() {
 #[test]
 #[cfg(target_os = "linux")]
 fn offline_cargo_policy_reports_typed_root_failures() {
-    let root = TempDir::with_prefix("krypper-process-policy-root-");
+    let root = TempDir::with_prefix("rejentt-process-policy-root-");
     let missing_toolchain = root.join("missing-toolchain");
     let registry = root.join("registry");
     fs::create_dir_all(&registry).unwrap();
@@ -200,7 +200,7 @@ fn offline_cargo_policy_reports_typed_root_failures() {
 #[test]
 #[cfg(target_os = "linux")]
 fn offline_cargo_policy_reports_typed_registry_root_failures() {
-    let root = TempDir::with_prefix("krypper-process-policy-registry-root-");
+    let root = TempDir::with_prefix("rejentt-process-policy-registry-root-");
     let toolchain = root.join("toolchain");
     let missing_registry = root.join("missing-registry");
     fs::create_dir_all(toolchain.join("bin")).unwrap();
@@ -307,7 +307,7 @@ fn approved_profile_reaches_process_dispatch_through_task_session_and_harness() 
         run_goal_turn_with_plan, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
     };
     let path = fixture();
-    let runtime = TempDir::with_prefix("krypper-process-runtime-");
+    let runtime = TempDir::with_prefix("rejentt-process-runtime-");
     fs::create_dir_all(runtime.join("bin")).unwrap();
     for binary in ["cargo", "rustc"] {
         fs::copy("/usr/bin/true", runtime.join("bin").join(binary)).unwrap();
@@ -394,7 +394,7 @@ fn test_filter_validation_rejects_unbounded_or_option_like_values() {
 #[test]
 fn sandbox_runner_limits_match_the_fixed_product_profile() {
     let profile = ProcessProfile::offline_cargo_test().unwrap().limits();
-    let runner = krypper_sandbox::RunLimits::offline_cargo_test();
+    let runner = rejentt_sandbox::RunLimits::offline_cargo_test();
 
     assert_eq!(runner.wall_millis, profile.wall_secs * 1_000);
     assert_eq!(runner.cpu_budget_usec, profile.cpu_ms * 1_000);
@@ -415,7 +415,7 @@ fn invalid_filter_returns_before_workspace_process_launch() {
         ),
     )
     .unwrap();
-    let runtime = TempDir::with_prefix("krypper-process-runtime-");
+    let runtime = TempDir::with_prefix("rejentt-process-runtime-");
     fs::create_dir_all(runtime.join("bin")).unwrap();
     for binary in ["cargo", "rustc"] {
         fs::copy("/usr/bin/true", runtime.join("bin").join(binary)).unwrap();
@@ -670,12 +670,12 @@ fn process_grants_do_not_survive_a_checkpoint_restore() {
 }
 
 #[test]
-#[ignore = "requires KRYPPER_TEST_TOOLCHAIN and KRYPPER_TEST_REGISTRY from a delegated Linux user service with verified namespaces and cgroup v2"]
+#[ignore = "requires REJENTT_TEST_TOOLCHAIN and REJENTT_TEST_REGISTRY from a delegated Linux user service with verified namespaces and cgroup v2"]
 fn local_model_task_patches_then_runs_a_filtered_offline_cargo_test() {
     use crate::agent_loop::{run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceObservation};
 
-    let toolchain = std::env::var_os("KRYPPER_TEST_TOOLCHAIN").expect("toolchain required");
-    let registry = std::env::var_os("KRYPPER_TEST_REGISTRY").expect("registry required");
+    let toolchain = std::env::var_os("REJENTT_TEST_TOOLCHAIN").expect("toolchain required");
+    let registry = std::env::var_os("REJENTT_TEST_REGISTRY").expect("registry required");
     let path = fixture();
     let (_outside_directory, outside) = prepare_task_fixture(&path);
     let goal = "Patch the fixture and verify its selected test";
@@ -756,12 +756,12 @@ fn local_model_task_patches_then_runs_a_filtered_offline_cargo_test() {
 }
 
 #[test]
-#[ignore = "requires KRYPPER_TEST_TOOLCHAIN and KRYPPER_TEST_REGISTRY from a delegated Linux user service with verified namespaces and cgroup v2"]
+#[ignore = "requires REJENTT_TEST_TOOLCHAIN and REJENTT_TEST_REGISTRY from a delegated Linux user service with verified namespaces and cgroup v2"]
 fn local_model_task_cannot_complete_after_a_zero_match_offline_cargo_test() {
     use crate::agent_loop::{run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceObservation};
 
-    let toolchain = std::env::var_os("KRYPPER_TEST_TOOLCHAIN").expect("toolchain required");
-    let registry = std::env::var_os("KRYPPER_TEST_REGISTRY").expect("registry required");
+    let toolchain = std::env::var_os("REJENTT_TEST_TOOLCHAIN").expect("toolchain required");
+    let registry = std::env::var_os("REJENTT_TEST_REGISTRY").expect("registry required");
     let path = fixture();
     let (_outside_directory, outside) = prepare_task_fixture(&path);
     let goal = "Patch the fixture and verify a selected test";
@@ -832,8 +832,8 @@ fn local_model_task_cannot_complete_after_a_zero_match_offline_cargo_test() {
 #[test]
 #[ignore = "run explicitly inside a host fixture without user-manager access"]
 fn unavailable_host_controls_never_launch_workspace_code() {
-    let toolchain = std::env::var_os("KRYPPER_TEST_TOOLCHAIN").expect("toolchain required");
-    let registry = std::env::var_os("KRYPPER_TEST_REGISTRY").expect("registry required");
+    let toolchain = std::env::var_os("REJENTT_TEST_TOOLCHAIN").expect("toolchain required");
+    let registry = std::env::var_os("REJENTT_TEST_REGISTRY").expect("registry required");
     let path = fixture();
     let marker = path.join("launched");
     fs::write(

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn guidance_workspace() -> (crate::test_support::TempDir, PathBuf) {
-    let base = temp_dir("krypper-guidance-read-");
+    let base = temp_dir("rejentt-guidance-read-");
     let workspace = base.path().join("workspace");
     fs::create_dir_all(&workspace).unwrap();
     (base, workspace)

@@ -1375,7 +1375,7 @@ struct TempWorkspace(crate::test_support::TempDir);
 impl TempWorkspace {
     fn new() -> Self {
         Self(crate::test_support::TempDir::with_prefix(
-            "krypper-fallback-",
+            "rejentt-fallback-",
         ))
     }
 }

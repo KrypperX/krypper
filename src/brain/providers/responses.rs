@@ -318,7 +318,7 @@ impl ResponsesDecisionSource {
                 .model_provider()
                 .capabilities()
                 .native_decision_streaming
-                && stream_flag_enabled(std::env::var_os("KRYPPER_RESPONSES_STREAM").as_deref()),
+                && stream_flag_enabled(std::env::var_os("REJENTT_RESPONSES_STREAM").as_deref()),
         )
     }
 
@@ -387,7 +387,7 @@ impl ResponsesDecisionSource {
             .model_provider()
             .capabilities()
             .native_decision_streaming
-            && stream_flag_enabled(std::env::var_os("KRYPPER_RESPONSES_STREAM").as_deref());
+            && stream_flag_enabled(std::env::var_os("REJENTT_RESPONSES_STREAM").as_deref());
         if streaming {
             self.stream_validated_action(goal, observations, project_guidance, cancellation, |_| {
                 Ok(())

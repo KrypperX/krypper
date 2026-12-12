@@ -15,7 +15,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 #[test]
 fn returns_sorted_matching_file_and_line_locations() {
-    let directory = super::temp_dir("krypper-search-");
+    let directory = super::temp_dir("rejentt-search-");
     let path = directory.path();
     fs::write(path.join("b.txt"), "needle first needle duplicate\n").unwrap();
     fs::write(
@@ -46,7 +46,7 @@ fn returns_sorted_matching_file_and_line_locations() {
 
 #[test]
 fn reports_lines_for_overlapping_multiline_literal_matches() {
-    let directory = super::temp_dir("krypper-search-multiline-");
+    let directory = super::temp_dir("rejentt-search-multiline-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "a\na\na").unwrap();
     let root = WorkspaceRoot {
@@ -67,7 +67,7 @@ fn reports_lines_for_overlapping_multiline_literal_matches() {
 
 #[test]
 fn matches_utf8_literals_and_reports_the_starting_line() {
-    let directory = super::temp_dir("krypper-search-unicode-");
+    let directory = super::temp_dir("rejentt-search-unicode-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "雪\n猫 and 雪\n猫").unwrap();
     let root = WorkspaceRoot {
@@ -88,7 +88,7 @@ fn matches_utf8_literals_and_reports_the_starting_line() {
 
 #[test]
 fn rejects_empty_and_oversized_queries() {
-    let directory = super::temp_dir("krypper-search-query-");
+    let directory = super::temp_dir("rejentt-search-query-");
     let path = directory.path();
     let root = WorkspaceRoot {
         descriptor: DirHandle::from_file(fs::File::open(path).unwrap()),
@@ -115,7 +115,7 @@ fn rejects_empty_and_oversized_queries() {
 
 #[test]
 fn rejects_invalid_utf8_and_oversized_files_without_partial_locations() {
-    let directory = super::temp_dir("krypper-search-file-errors-");
+    let directory = super::temp_dir("rejentt-search-file-errors-");
     let path = directory.path();
     fs::write(path.join("a.txt"), "needle private text").unwrap();
     fs::write(
@@ -147,7 +147,7 @@ fn rejects_invalid_utf8_and_oversized_files_without_partial_locations() {
 
 #[test]
 fn stops_at_cumulative_byte_and_result_location_limits() {
-    let directory = super::temp_dir("krypper-search-bounds-");
+    let directory = super::temp_dir("rejentt-search-bounds-");
     let path = directory.path();
     for index in 0..=(MAX_SEARCH_BYTES / MAX_FILE_SIZE) {
         fs::write(
@@ -184,7 +184,7 @@ fn stops_at_cumulative_byte_and_result_location_limits() {
 
 #[test]
 fn skips_symlinks_and_non_regular_entries_and_rejects_workspace_escapes() {
-    let parent_directory = super::temp_dir("krypper-search-paths-");
+    let parent_directory = super::temp_dir("rejentt-search-paths-");
     let parent = parent_directory.path();
     let path = parent.join("workspace");
     fs::create_dir_all(&path).unwrap();
@@ -223,7 +223,7 @@ fn skips_symlinks_and_non_regular_entries_and_rejects_workspace_escapes() {
 
 #[test]
 fn result_paths_preserve_parent_components_after_directory_symlinks() {
-    let parent_directory = super::temp_dir("krypper-search-symlink-parent-");
+    let parent_directory = super::temp_dir("rejentt-search-symlink-parent-");
     let parent = parent_directory.path();
     let workspace = parent.join("workspace");
     fs::create_dir_all(workspace.join("actual/child")).unwrap();
@@ -260,7 +260,7 @@ fn tree_workspace_root(path: &Path) -> WorkspaceRoot {
 }
 
 fn tree_temp_dir() -> crate::test_support::TempDir {
-    super::temp_dir("krypper-search-tree-")
+    super::temp_dir("rejentt-search-tree-")
 }
 
 #[test]

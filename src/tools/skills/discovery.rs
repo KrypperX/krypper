@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Project-relative directory holding one explicit manifest per JSON file.
-pub(crate) const SKILL_MANIFEST_DIRECTORY: &str = ".krypper/skills";
+pub(crate) const SKILL_MANIFEST_DIRECTORY: &str = ".rejentt/skills";
 
 /// Maximum number of manifests in one load, including host-supplied paths.
 pub(crate) const MAX_SKILL_MANIFESTS: usize = 64;

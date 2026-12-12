@@ -400,8 +400,8 @@ const WORKSPACE_OPERATIONS: [OperationDefinition; 14] = [
             bounded_string_array(
                 "argv",
                 1,
-                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
-                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
+                rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
+                rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
             ),
             bounded_string("working_directory", 4_096),
         ],
@@ -416,8 +416,8 @@ const WORKSPACE_OPERATIONS: [OperationDefinition; 14] = [
             bounded_string_array(
                 "argv",
                 1,
-                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
-                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
+                rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
+                rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
             ),
             bounded_string("working_directory", 4_096),
         ],
@@ -432,8 +432,8 @@ const WORKSPACE_OPERATIONS: [OperationDefinition; 14] = [
             bounded_string_array(
                 "argv",
                 1,
-                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
-                krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
+                rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
+                rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES,
             ),
             bounded_string("working_directory", 4_096),
             bounded_string("hostname", 253),
@@ -579,11 +579,11 @@ mod tests {
                     "argv":{
                         "type":"array",
                         "minItems":1,
-                        "maxItems":krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
+                        "maxItems":rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS,
                         "items":{
                             "type":"string",
                             "minLength":1,
-                            "maxLength":krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES
+                            "maxLength":rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES
                         }
                     },
                     "working_directory":{"type":"string", "minLength":1, "maxLength":4096}

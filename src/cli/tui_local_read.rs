@@ -241,7 +241,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn local_model_pilot_rejects_invalid_goal_and_model_before_binding() {
-        let root = crate::test_support::TempDir::with_prefix("krypper-tui-invalid-goal-");
+        let root = crate::test_support::TempDir::with_prefix("rejentt-tui-invalid-goal-");
         let workspace = LocalReadWorkspace::capture(root.path()).unwrap();
         let long_goal = "x".repeat(4097);
         for (model, goal) in [

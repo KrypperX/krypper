@@ -2,9 +2,9 @@
 
 use crate::tools::process::{OfflineCargoPolicy, OfflineReadOnlyExecRequest, ProcessPolicyFacts};
 use crate::tools::FileIdentity;
-use krypper_sandbox::runner_contract::{FIXED_FD_MOUNTS, RUNNER_MOUNT_PATH, WORKSPACE_MOUNT};
-use krypper_sandbox::runner_protocol::{ACK_FD, STATUS_FD};
-use krypper_sandbox::{
+use rejentt_sandbox::runner_contract::{FIXED_FD_MOUNTS, RUNNER_MOUNT_PATH, WORKSPACE_MOUNT};
+use rejentt_sandbox::runner_protocol::{ACK_FD, STATUS_FD};
+use rejentt_sandbox::{
     NetworkRequirement, PinnedResourceAccess, PinnedResourceId, ProcessTreeRequirement, RunLimits,
     SandboxExecutable, SyscallRequirement, ValidatedExecutionRequirements, WorkspaceRequirement,
 };
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 pub(super) const MAX_SCOPED_GRANT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const PROCESS_INTENT_VERSION: u32 = 1;
-const PROCESS_INTENT_DOMAIN: &[u8] = b"Krypper.ProcessIntent\0";
+const PROCESS_INTENT_DOMAIN: &[u8] = b"Rejentt.ProcessIntent\0";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GrantMode {
@@ -69,7 +69,7 @@ impl GrantExpiry {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum DirectExecIntent {
     ReadOnly(OfflineReadOnlyExecRequest),
-    BoundedWorkspace(krypper_sandbox::OfflineBoundedWorkspaceExecRequest),
+    BoundedWorkspace(rejentt_sandbox::OfflineBoundedWorkspaceExecRequest),
 }
 
 impl DirectExecIntent {
@@ -89,7 +89,7 @@ impl DirectExecIntent {
                 _ => "unsupported_read_only_exec_network",
             },
             Self::BoundedWorkspace(_) => {
-                krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID
+                rejentt_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID
             }
         }
     }
@@ -279,7 +279,7 @@ impl ProcessIntent {
             && self.facts.profile_version == requirements.version()
             && self.facts.arguments == requirements.arguments()
             && self.facts.working_directory == requirements.working_directory()
-            && krypper_sandbox::runner_contract::workspace_cwd_path(&self.facts.working_directory)
+            && rejentt_sandbox::runner_contract::workspace_cwd_path(&self.facts.working_directory)
                 .is_some()
             && self.facts.environment_names == requirements.environment_names()
             && self
@@ -287,30 +287,30 @@ impl ProcessIntent {
                 .environment
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
-                .eq(krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
+                .eq(rejentt_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
                     .iter()
                     .copied())
             && self.facts.profile_limits == requirements.profile_limits()
             && requirements
-                == &krypper_sandbox::ValidatedExecutionRequirements::offline_cargo_test();
+                == &rejentt_sandbox::ValidatedExecutionRequirements::offline_cargo_test();
         let is_read_only_exec = (self.operation == "offline_read_only_exec_v1"
             && self.facts.profile_id == "offline_read_only_exec_v1"
             && requirements.network() == NetworkRequirement::DenyAll
             && requirements.syscall() == SyscallRequirement::OfflineReadOnlyExecV1)
             || (self.operation == "isolated_loopback_read_only_exec_v1"
                 && self.facts.profile_id
-                    == krypper_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
+                    == rejentt_sandbox::runner_contract::ISOLATED_LOOPBACK_READ_ONLY_EXEC_PROFILE_ID
                 && requirements.network() == NetworkRequirement::IsolatedLoopback
                 && requirements.syscall() == SyscallRequirement::IsolatedLoopbackReadOnlyExecV1)
             || (self.operation == "managed_connect_read_only_exec_v1"
                 && self.facts.profile_id
-                    == krypper_sandbox::runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
+                    == rejentt_sandbox::runner_contract::RESTRICTED_EGRESS_READ_ONLY_EXEC_PROFILE_ID
                 && requirements.network() == NetworkRequirement::RestrictedEgress
                 && requirements.syscall() == SyscallRequirement::ManagedConnectReadOnlyExecV1
                 && requirements.uses_managed_connect());
         let is_read_only_exec =
             is_read_only_exec && requirements.workspace() == WorkspaceRequirement::ReadOnly;
-        let bounded_copy_profile = krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+        let bounded_copy_profile = rejentt_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
         let is_bounded_copy_exec = self.operation == bounded_copy_profile
             && self.facts.profile_id == bounded_copy_profile
             && self.mode == GrantMode::OneShot
@@ -449,7 +449,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
     }
     let isolated_loopback = intent.facts.requirements.uses_isolated_loopback();
     let read_only_exec =
-        krypper_sandbox::runner_contract::is_read_only_exec_profile_id(&intent.facts.profile_id);
+        rejentt_sandbox::runner_contract::is_read_only_exec_profile_id(&intent.facts.profile_id);
     if command.get_current_dir().is_some() {
         return false;
     }
@@ -459,7 +459,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
     let args = command.get_args().collect::<Vec<_>>();
     let count_arg = |value: &OsStr| args.iter().filter(|arg| *arg == &value).count();
     let expected_mounts = if read_only_exec {
-        let Some(mounts) = krypper_sandbox::runner_contract::read_only_exec_fd_mounts(
+        let Some(mounts) = rejentt_sandbox::runner_contract::read_only_exec_fd_mounts(
             &intent.facts.working_directory,
         ) else {
             return false;
@@ -473,7 +473,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
     };
     let expected_working_directory = if read_only_exec {
         let Some(path) =
-            krypper_sandbox::runner_contract::workspace_cwd_path(&intent.facts.working_directory)
+            rejentt_sandbox::runner_contract::workspace_cwd_path(&intent.facts.working_directory)
         else {
             return false;
         };
@@ -536,7 +536,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
     let mut expected_tail = vec![
         "--".to_owned(),
         RUNNER_MOUNT_PATH.to_owned(),
-        "--krypper-landlock-runner-v1".to_owned(),
+        "--rejentt-landlock-runner-v1".to_owned(),
         "--status-fd".to_owned(),
         STATUS_FD.to_string(),
         "--ack-fd".to_owned(),
@@ -582,7 +582,7 @@ pub(super) fn launch_command_matches_intent(command: &Command, intent: &ProcessI
 /// profile adds a writable mount: do not accept unrecognized mount options or an extra overlay,
 /// even if the command also happens to contain the required read-only bind and tmpfs.
 fn bounded_workspace_command_matches_intent(command: &Command, intent: &ProcessIntent) -> bool {
-    use krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+    use rejentt_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
     if command.get_program() != OsStr::new("/usr/bin/bwrap")
         || command.get_current_dir().is_some()
         || intent.operation != BOUNDED_COPY_EXEC_PROFILE_ID
@@ -614,7 +614,7 @@ fn bounded_workspace_command_matches_intent(command: &Command, intent: &ProcessI
         "/",
         "--",
         RUNNER_MOUNT_PATH,
-        "--krypper-landlock-runner-v1",
+        "--rejentt-landlock-runner-v1",
         "--status-fd",
         &status,
         "--ack-fd",
@@ -633,7 +633,7 @@ fn bounded_workspace_command_matches_intent(command: &Command, intent: &ProcessI
 }
 
 fn bounded_workspace_launch_prefix() -> Vec<String> {
-    use krypper_sandbox::runner_contract::{
+    use rejentt_sandbox::runner_contract::{
         BOUNDED_COPY_SOURCE_MOUNT, OFFLINE_CARGO_HOME, OFFLINE_CARGO_REGISTRY,
         OFFLINE_CARGO_TARGET_DIR, OFFLINE_CARGO_TMPDIR, REGISTRY_MOUNT, RUNNER_MOUNT,
         TOOLCHAIN_MOUNT, WORKSPACE_TMPFS_BYTES,
@@ -758,8 +758,8 @@ fn syscall_tag(syscall: SyscallRequirement) -> u8 {
 
 fn read_only_exec_environment(working_directory: &str) -> Vec<(String, String)> {
     let cwd =
-        krypper_sandbox::runner_contract::workspace_cwd_path(working_directory).unwrap_or_default();
-    krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
+        rejentt_sandbox::runner_contract::workspace_cwd_path(working_directory).unwrap_or_default();
+    rejentt_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
         .iter()
         .map(|(name, value)| {
             (
@@ -879,7 +879,7 @@ impl CanonicalEncoder {
     fn profile_limits(
         &mut self,
         tag: u16,
-        limits: krypper_sandbox::ProfileLimits,
+        limits: rejentt_sandbox::ProfileLimits,
     ) -> Result<(), &'static str> {
         let output = u64::try_from(limits.output_bytes).map_err(|_| "output limit is too large")?;
         let mut encoded = Vec::with_capacity(40);
@@ -907,7 +907,7 @@ impl CanonicalEncoder {
     fn resources(
         &mut self,
         tag: u16,
-        resources: &[krypper_sandbox::PinnedResourceRequirement],
+        resources: &[rejentt_sandbox::PinnedResourceRequirement],
     ) -> Result<(), &'static str> {
         let count = u32::try_from(resources.len()).map_err(|_| "too many policy resources")?;
         let mut encoded = count.to_be_bytes().to_vec();
@@ -950,7 +950,7 @@ mod tests {
     use crate::test_support::TempDir;
     use crate::tools::process::{OfflineCargoPolicy, ProcessPolicyFacts};
     use crate::tools::FileIdentity;
-    use krypper_sandbox::{
+    use rejentt_sandbox::{
         NetworkRequirement, OfflineReadOnlyExecRequest, SandboxExecutable,
         ValidatedExecutionRequirements,
     };
@@ -990,7 +990,7 @@ mod tests {
                 arguments: requirements.arguments().to_vec(),
                 working_directory: requirements.working_directory().into(),
                 environment_names: requirements.environment_names().to_vec(),
-                environment: krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
+                environment: rejentt_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
                     .iter()
                     .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                     .collect(),
@@ -1080,7 +1080,7 @@ mod tests {
             "--cap-drop",
             "ALL",
         ]);
-        for (fd, path) in krypper_sandbox::runner_contract::read_only_exec_fd_mounts(
+        for (fd, path) in rejentt_sandbox::runner_contract::read_only_exec_fd_mounts(
             &intent.facts.working_directory,
         )
         .unwrap()
@@ -1089,7 +1089,7 @@ mod tests {
         }
         command.args([
             "--chdir",
-            &krypper_sandbox::runner_contract::workspace_cwd_path(&intent.facts.working_directory)
+            &rejentt_sandbox::runner_contract::workspace_cwd_path(&intent.facts.working_directory)
                 .unwrap(),
         ]);
         for (name, value) in &intent.facts.environment {
@@ -1098,7 +1098,7 @@ mod tests {
         command.args([
             "--",
             RUNNER_MOUNT_PATH,
-            "--krypper-landlock-runner-v1",
+            "--rejentt-landlock-runner-v1",
             "--status-fd",
             &STATUS_FD.to_string(),
             "--ack-fd",
@@ -1184,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_intent_digest_compatibility() {
+    fn canonical_read_only_intent_digest_is_stable() {
         let (_, mut intent) = read_only_intent(NetworkRequirement::DenyAll);
         intent.expiry = Some((1_800_000_000, 0));
         intent.facts.toolchain_identity = Some(FileIdentity {
@@ -1198,9 +1198,9 @@ mod tests {
         assert_eq!(
             intent.digest().unwrap(),
             [
-                0x69, 0x12, 0xb9, 0xa3, 0x45, 0x89, 0x12, 0x17, 0x8c, 0x46, 0x17, 0xef, 0xd1, 0x81,
-                0x7c, 0x76, 0x62, 0x41, 0xb7, 0x89, 0x4a, 0xa3, 0xd5, 0x13, 0x05, 0x69, 0xdc, 0x69,
-                0xca, 0x8e, 0xaa, 0xc8
+                0x5d, 0x93, 0xc8, 0xf6, 0xfc, 0xf7, 0x98, 0xfe, 0xda, 0xa3, 0x7d, 0xa3, 0x58, 0xa8,
+                0x96, 0x78, 0x24, 0x74, 0x41, 0x11, 0x01, 0x73, 0x29, 0xae, 0x85, 0x04, 0x4d, 0x93,
+                0x06, 0xc3, 0x0a, 0xcf
             ]
         );
     }
@@ -1246,7 +1246,7 @@ mod tests {
 
     #[test]
     fn bounded_workspace_mount_and_runner_shape_is_exact() {
-        use krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+        use rejentt_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
 
         let (_, read_only) = read_only_intent(NetworkRequirement::DenyAll);
         let mut bounded = read_only.clone();
@@ -1275,7 +1275,7 @@ mod tests {
                 "/",
                 "--",
                 RUNNER_MOUNT_PATH,
-                "--krypper-landlock-runner-v1",
+                "--rejentt-landlock-runner-v1",
                 "--status-fd",
                 &STATUS_FD.to_string(),
                 "--ack-fd",
@@ -1302,7 +1302,7 @@ mod tests {
         for (original, replacement) in [
             ("268435456", "536870912"),
             ("--ro-bind-fd", "--bind-fd"),
-            ("/run/krypper-workspace-source", "/workspace"),
+            ("/run/rejentt-workspace-source", "/workspace"),
             ("--required", "--optional"),
             ("--remount-ro", "--remount-rw"),
         ] {
@@ -1332,7 +1332,7 @@ mod tests {
         )
         .unwrap();
         assert!(bounded.digest().is_err());
-        let profile = krypper_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
+        let profile = rejentt_sandbox::runner_contract::BOUNDED_COPY_EXEC_PROFILE_ID;
         bounded.operation = profile.into();
         bounded.facts.profile_id = profile.into();
         let bounded_digest = bounded.digest().unwrap();
@@ -1503,7 +1503,7 @@ mod tests {
         let original = synthetic_read_only_command(&loopback_intent);
         let mut obsolete = Command::new("/proc/self/fd/203");
         obsolete.args([
-            "--krypper-isolated-loopback-bootstrap-v1",
+            "--rejentt-isolated-loopback-bootstrap-v1",
             "--",
             "/usr/bin/bwrap",
         ]);

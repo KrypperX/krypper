@@ -1,14 +1,14 @@
-use krypper::frontend::{
+use rejentt::frontend::{
     FrontendHistoryError, FrontendInitError, FrontendProtocol, FrontendSavedTaskError,
     FrontendSnapshotError, FrontendTerminalOutcomeError, FRONTEND_PROTOCOL_VERSION,
     TASK_HISTORY_CAPABILITY, TASK_SNAPSHOT_CAPABILITY, TASK_TERMINAL_OUTCOME_CAPABILITY,
 };
-use krypper::harness::execution::{self, WorkspaceAction, WorkspaceObservation};
-use krypper::streaming::{
+use rejentt::harness::execution::{self, WorkspaceAction, WorkspaceObservation};
+use rejentt::streaming::{
     EventSink, StreamEmitter, StreamEnvelope, StreamEvent, TaskHistoryReadError,
     TaskInvocationOutcome, MAX_HISTORY_PAGE_PER_LOG,
 };
-use krypper::task_lifecycle::{
+use rejentt::task_lifecycle::{
     TaskSession, TaskState, TurnOutcome, TurnState, MAX_TASK_SESSION_CHECKPOINT_BYTES,
 };
 use std::convert::Infallible;
@@ -34,7 +34,7 @@ fn version_and_required_capabilities_are_explicit() {
     assert_eq!(
         FrontendProtocol::negotiate(
             FRONTEND_PROTOCOL_VERSION,
-            &[TASK_HISTORY_CAPABILITY, "krypper.approvals.v1"],
+            &[TASK_HISTORY_CAPABILITY, "rejentt.approvals.v1"],
             &[]
         ),
         Err(FrontendInitError::UnsupportedRequiredCapability)
@@ -195,7 +195,7 @@ fn each_frontend_selects_presentation_for_the_same_authorized_task() {
     )
     .unwrap();
     let minimal =
-        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[], &["krypper.approvals.v1"])
+        FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[], &["rejentt.approvals.v1"])
             .unwrap();
     assert!(viewer.supports_task_history());
     assert!(!minimal.supports_task_history());
@@ -446,7 +446,7 @@ fn snapshot_shows_the_latest_created_turn_without_inferring_activity() {
 
 #[test]
 fn snapshot_distinguishes_verified_task_outcomes_after_identically_completed_turns() {
-    use krypper::harness::verification::{
+    use rejentt::harness::verification::{
         reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
         CompletionEvidenceSource, RequiredCompletionCheck,
     };
@@ -512,7 +512,7 @@ fn snapshot_distinguishes_verified_task_outcomes_after_identically_completed_tur
 
 #[test]
 fn snapshot_counts_each_pending_and_running_turn_without_inferring_worker_liveness() {
-    use krypper::task_lifecycle::TurnOutcome;
+    use rejentt::task_lifecycle::TurnOutcome;
 
     let viewer =
         FrontendProtocol::negotiate(FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[])
@@ -842,7 +842,7 @@ fn bounded_current_view_rebases_a_live_backlog_without_acknowledging_it() {
 
 #[test]
 fn prepared_history_page_leaves_later_host_cancellation_for_a_later_bounded_page() {
-    use krypper::streaming::TaskLifecycleTransition;
+    use rejentt::streaming::TaskLifecycleTransition;
 
     let viewer = FrontendProtocol::negotiate(
         FRONTEND_PROTOCOL_VERSION,
@@ -953,7 +953,7 @@ fn prepared_history_page_leaves_later_host_cancellation_for_a_later_bounded_page
 
 #[test]
 fn jsonl_frontend_reconnects_after_a_partial_record_without_cancelling_the_task() {
-    use krypper::streaming::{EmitError, JsonlSink, TaskLifecycleTransition};
+    use rejentt::streaming::{EmitError, JsonlSink, TaskLifecycleTransition};
     use std::io::{self, Write};
 
     #[derive(Default)]
@@ -1091,7 +1091,7 @@ fn jsonl_frontend_reconnects_after_a_partial_record_without_cancelling_the_task(
 
 #[test]
 fn jsonl_frontend_replays_a_complete_frame_after_flush_failure() {
-    use krypper::streaming::{EmitError, JsonlSink};
+    use rejentt::streaming::{EmitError, JsonlSink};
     use std::io::{self, Write};
 
     #[derive(Default)]
@@ -1179,7 +1179,7 @@ fn jsonl_frontend_replays_a_complete_frame_after_flush_failure() {
 
 #[test]
 fn headless_reconnect_rebases_between_distinct_continuations_of_the_same_task() {
-    use krypper::streaming::TaskLifecycleTransition;
+    use rejentt::streaming::TaskLifecycleTransition;
 
     let client = FrontendProtocol::negotiate(
         FRONTEND_PROTOCOL_VERSION,

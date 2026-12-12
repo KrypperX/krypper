@@ -15,12 +15,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-const FULL_ACCESS_LEADER_PID: &str = "KRYPPER_TEST_FULL_ACCESS_LEADER_PID";
-const FULL_ACCESS_DESCENDANT_PID: &str = "KRYPPER_TEST_FULL_ACCESS_DESCENDANT_PID";
-const FULL_ACCESS_OUTSIDE_FILE: &str = "KRYPPER_TEST_FULL_ACCESS_OUTSIDE_FILE";
-const FULL_ACCESS_LOOPBACK_ADDRESS: &str = "KRYPPER_TEST_FULL_ACCESS_LOOPBACK_ADDRESS";
-const FULL_ACCESS_PUBLIC_EGRESS_STARTED: &str = "KRYPPER_TEST_FULL_ACCESS_PUBLIC_EGRESS_STARTED";
-const FULL_ACCESS_PUBLIC_EGRESS_STATUS: &str = "KRYPPER_TEST_FULL_ACCESS_PUBLIC_EGRESS_STATUS";
+const FULL_ACCESS_LEADER_PID: &str = "REJENTT_TEST_FULL_ACCESS_LEADER_PID";
+const FULL_ACCESS_DESCENDANT_PID: &str = "REJENTT_TEST_FULL_ACCESS_DESCENDANT_PID";
+const FULL_ACCESS_OUTSIDE_FILE: &str = "REJENTT_TEST_FULL_ACCESS_OUTSIDE_FILE";
+const FULL_ACCESS_LOOPBACK_ADDRESS: &str = "REJENTT_TEST_FULL_ACCESS_LOOPBACK_ADDRESS";
+const FULL_ACCESS_PUBLIC_EGRESS_STARTED: &str = "REJENTT_TEST_FULL_ACCESS_PUBLIC_EGRESS_STARTED";
+const FULL_ACCESS_PUBLIC_EGRESS_STATUS: &str = "REJENTT_TEST_FULL_ACCESS_PUBLIC_EGRESS_STATUS";
 const FULL_ACCESS_PUBLIC_EGRESS_URL: &str = "https://www.google.com/generate_204";
 const PTY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -103,7 +103,7 @@ fn bind_loopback_listener() -> (TcpListener, SocketAddr) {
 }
 
 fn write_fixture_provider_profile(config_home: &Path, provider_address: SocketAddr) {
-    let profile_directory = config_home.join("krypper");
+    let profile_directory = config_home.join("rejentt");
     fs::create_dir_all(&profile_directory).expect("create per-user settings directory");
     set_private_directory(&profile_directory);
     let profiles = json!({
@@ -295,7 +295,7 @@ fn spawn_full_access_cli_without_controlling_terminal(
 }
 
 fn configured_full_access_cli(fixture: &FullAccessCliFixture<'_>, goal: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_krypper"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rejentt"));
     command
         .args(["task", "--goal", goal, "--max-actions", "2", "--workspace"])
         .arg(fixture.workspace)
@@ -314,10 +314,10 @@ fn configured_full_access_cli(fixture: &FullAccessCliFixture<'_>, goal: &str) ->
         .env("USERPROFILE", fixture.root.path().join("home"))
         .env("XDG_CONFIG_HOME", fixture.config_home)
         .env(
-            "KRYPPER_CONFIG",
+            "REJENTT_CONFIG",
             fixture.root.path().join("unused-model-config.toml"),
         )
-        .env("KRYPPER_PROVIDER_FIXTURE_API_KEY", "local-test-key")
+        .env("REJENTT_PROVIDER_FIXTURE_API_KEY", "local-test-key")
         .env(FULL_ACCESS_LEADER_PID, fixture.leader_pid_path)
         .env(FULL_ACCESS_DESCENDANT_PID, fixture.descendant_pid_path)
         .env(FULL_ACCESS_OUTSIDE_FILE, fixture.outside_file)
@@ -338,7 +338,7 @@ fn configured_full_access_cli(fixture: &FullAccessCliFixture<'_>, goal: &str) ->
 
 #[test]
 fn declining_full_access_does_not_start_model_or_host_process() {
-    let task_fixture = FullAccessCliWorkspaceFixture::new(b"krypper-full-access-decline-canary");
+    let task_fixture = FullAccessCliWorkspaceFixture::new(b"rejentt-full-access-decline-canary");
     let root = &task_fixture.root;
     let workspace = &task_fixture.workspace;
     let outside_file = &task_fixture.outside_file;
@@ -443,7 +443,7 @@ fn declining_full_access_does_not_start_model_or_host_process() {
 #[test]
 fn full_access_without_controlling_terminal_does_not_start_task_or_host_process() {
     let task_fixture =
-        FullAccessCliWorkspaceFixture::new(b"krypper-full-access-no-terminal-canary");
+        FullAccessCliWorkspaceFixture::new(b"rejentt-full-access-no-terminal-canary");
     let root = &task_fixture.root;
     let workspace = &task_fixture.workspace;
     let outside_file = &task_fixture.outside_file;
@@ -527,7 +527,7 @@ fn full_access_without_controlling_terminal_does_not_start_task_or_host_process(
 #[test]
 #[ignore = "requires direct public DNS and HTTPS egress on a Linux host"]
 fn full_access_host_process_reaches_public_https_only_after_confirmation() {
-    let task_fixture = FullAccessCliWorkspaceFixture::new(b"krypper-full-access-egress-canary");
+    let task_fixture = FullAccessCliWorkspaceFixture::new(b"rejentt-full-access-egress-canary");
     let root = &task_fixture.root;
     let workspace = &task_fixture.workspace;
     let outside_file = &task_fixture.outside_file;
@@ -656,7 +656,7 @@ fn full_access_host_process_reaches_public_https_only_after_confirmation() {
 
 #[test]
 fn full_access_does_not_authorize_fixed_offline_cargo_execution() {
-    let task_fixture = FullAccessCliWorkspaceFixture::new(b"krypper-full-access-cargo-canary");
+    let task_fixture = FullAccessCliWorkspaceFixture::new(b"rejentt-full-access-cargo-canary");
     let root = &task_fixture.root;
     let workspace = &task_fixture.workspace;
     let outside_file = &task_fixture.outside_file;
@@ -768,7 +768,7 @@ fn full_access_does_not_authorize_fixed_offline_cargo_execution() {
 
 #[test]
 fn terminal_sigint_cancels_full_access_host_process_group_before_another_model_request() {
-    let synthetic_content = b"krypper-full-access-host-canary-7b13f0";
+    let synthetic_content = b"rejentt-full-access-host-canary-7b13f0";
     let task_fixture = FullAccessCliWorkspaceFixture::new(synthetic_content);
     let root = &task_fixture.root;
     let workspace = &task_fixture.workspace;

@@ -62,7 +62,7 @@ pub(crate) fn action_from_call(
                 .filter(|argv| {
                     !argv.is_empty()
                         && argv.len()
-                            <= krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS
+                            <= rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS
                 })
                 .ok_or(ModelError::InvalidArguments(
                     "argv must contain 1 to 32 strings",
@@ -75,7 +75,7 @@ pub(crate) fn action_from_call(
                     .filter(|argument| {
                         !argument.is_empty()
                             && argument.len()
-                                <= krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES
+                                <= rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES
                             && !argument.chars().any(char::is_control)
                     })
                     .ok_or(ModelError::InvalidArguments(
@@ -85,7 +85,7 @@ pub(crate) fn action_from_call(
                     .checked_add(argument.len())
                     .filter(|bytes| {
                         *bytes
-                            <= krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_TOTAL_BYTES
+                            <= rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_TOTAL_BYTES
                     })
                     .ok_or(ModelError::InvalidArguments(
                         "argv exceeds the total byte limit",

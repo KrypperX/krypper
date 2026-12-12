@@ -4,11 +4,11 @@ mod agent_quality {
 }
 
 use agent_quality::support::TempRoot;
-use krypper::harness::context::{
+use rejentt::harness::context::{
     collect_repository_context, RepositoryContext, MAX_REPOSITORY_CONTEXT_BYTES,
 };
-use krypper::harness::repository_map::{collect_repository_module_map, RepositoryModuleMap};
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+use rejentt::harness::repository_map::{collect_repository_module_map, RepositoryModuleMap};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
 use ring::digest;
 use std::collections::BTreeMap;
 use std::fs;

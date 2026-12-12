@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 fn temp_dir(tag: &str) -> TempDir {
-    TempDir::with_prefix(&format!("krypper-mcp-tools-{tag}-"))
+    TempDir::with_prefix(&format!("rejentt-mcp-tools-{tag}-"))
 }
 
 fn context(task_id: Uuid, generation: u64) -> CapabilityContext {

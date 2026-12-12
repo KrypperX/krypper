@@ -240,7 +240,7 @@ fn remove_settings_preserves_bulk_state_error_text_and_partial_progress() {
 #[test]
 fn permission_mode_is_per_user_and_defaults_to_ask() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
 
     assert_eq!(load_permission_mode(&path).unwrap(), PermissionMode::Ask);
     save_permission_mode(&path, PermissionMode::RiskBased).unwrap();
@@ -259,7 +259,7 @@ fn permission_mode_is_per_user_and_defaults_to_ask() {
 #[test]
 fn permission_mode_settings_accept_a_valid_file_at_the_size_limit() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     let mut contents = b"risk-based".to_vec();
     contents.resize(MAX_PERMISSION_MODE_BYTES as usize, b' ');
     write_private_file(&path, &contents, "permission settings").unwrap();
@@ -273,7 +273,7 @@ fn permission_mode_settings_accept_a_valid_file_at_the_size_limit() {
 #[test]
 fn permission_mode_settings_reject_oversized_files() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     save_permission_mode(&path, PermissionMode::Ask).unwrap();
 
     let oversized = vec![b'a'; MAX_PERMISSION_MODE_BYTES as usize + 1];
@@ -295,7 +295,7 @@ fn permission_mode_settings_reject_oversized_files() {
 #[test]
 fn permission_mode_settings_reject_invalid_utf8() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     write_private_file(&path, &[0xff], "permission settings").unwrap();
 
     let error = load_permission_mode(&path).unwrap_err();
@@ -315,7 +315,7 @@ fn permission_mode_settings_reject_invalid_utf8() {
 #[test]
 fn permission_mode_settings_reject_unknown_values() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     write_private_file(&path, b"unknown-mode\n", "permission settings").unwrap();
     let expected_reason = PermissionMode::parse("unknown-mode").unwrap_err();
 
@@ -343,7 +343,7 @@ fn permission_mode_settings_reject_insecure_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(PERMISSION_MODE_FILE);
+    let path = directory.path().join("rejentt").join(PERMISSION_MODE_FILE);
     save_permission_mode(&path, PermissionMode::Ask).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -385,7 +385,7 @@ fn permission_mode_settings_reject_symlinks() {
     use std::os::unix::fs::symlink;
 
     let directory = TempDir::new();
-    let settings_directory = directory.path().join("krypper");
+    let settings_directory = directory.path().join("rejentt");
     fs::create_dir_all(&settings_directory).unwrap();
     let path = settings_directory.join(PERMISSION_MODE_FILE);
     let target = directory.path().join("target");
@@ -538,7 +538,7 @@ fn offline_process_settings_reject_overlapping_roots_before_capture() {
 fn offline_process_settings_reject_roots_containing_home_settings_on_save_and_load() {
     let directory = TempDir::new();
     let home = directory.path().join("home");
-    let settings_directory = home.join(".config/krypper");
+    let settings_directory = home.join(".config/rejentt");
     let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
     let registry = directory.path().join("registry");
     fs::create_dir_all(&settings_directory).unwrap();
@@ -568,7 +568,7 @@ fn offline_process_settings_reject_roots_containing_home_settings_on_save_and_lo
 fn offline_process_settings_reject_roots_inside_private_config_on_save_and_load() {
     let directory = TempDir::new();
     let home = directory.path().join("home");
-    let settings_directory = home.join(".config/krypper");
+    let settings_directory = home.join(".config/rejentt");
     let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
     let toolchain = settings_directory.join("toolchain");
     let registry = home.join("registry");
@@ -606,7 +606,7 @@ fn offline_process_settings_resolve_symlinked_roots_and_allow_home_siblings() {
     let home = directory.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let (toolchain, registry) = offline_process_roots(&home);
-    let settings_directory = home.join(".config/krypper");
+    let settings_directory = home.join(".config/rejentt");
     fs::create_dir_all(&settings_directory).unwrap();
     let settings_path = settings_directory.join(OFFLINE_PROCESS_FILE);
     let toolchain_alias = home.join("toolchain-alias");
@@ -621,7 +621,7 @@ fn offline_process_settings_resolve_symlinked_roots_and_allow_home_siblings() {
 
     let config_alias = directory.path().join("config-alias");
     symlink(home.join(".config"), &config_alias).unwrap();
-    let aliased_settings_path = config_alias.join("krypper").join(OFFLINE_PROCESS_FILE);
+    let aliased_settings_path = config_alias.join("rejentt").join(OFFLINE_PROCESS_FILE);
     assert!(save_offline_process_configuration(
         &aliased_settings_path,
         &home,
@@ -691,7 +691,7 @@ fn permission_mode_parent_inspection_errors_preserve_the_source() {
 #[test]
 fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let secret = "test-token-never-print";
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", secret.to_owned());
@@ -712,7 +712,7 @@ fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
     assert_eq!(
         error.to_string(),
         format!(
-            "credential store '{}' is invalid JSON; run `krypper setup` to replace it",
+            "credential store '{}' is invalid JSON; run `rejentt setup` to replace it",
             path.display()
         )
     );
@@ -721,7 +721,7 @@ fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
 #[test]
 fn updates_rotate_the_key_and_removal_revokes_it() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("first-key");
@@ -751,7 +751,7 @@ fn updates_rotate_the_key_and_removal_revokes_it() {
 #[test]
 fn unavailable_or_missing_vault_key_never_falls_back_to_plaintext() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("saved-secret");
@@ -824,7 +824,7 @@ fn encrypted_references_are_scoped_to_the_key_that_created_them() {
 #[test]
 fn tampered_ciphertext_is_rejected_without_secret_disclosure() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("tamper-test-secret");
@@ -865,7 +865,7 @@ fn tampered_ciphertext_is_rejected_without_secret_disclosure() {
 #[test]
 fn interrupted_migration_before_replacement_preserves_plaintext_and_cleans_new_key() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut legacy = BTreeMap::new();
     legacy.insert("OPENAI_API_KEY".to_owned(), "legacy-secret".to_owned());
     let original = serde_json::to_vec(&legacy).unwrap();
@@ -897,7 +897,7 @@ fn interrupted_migration_before_replacement_preserves_plaintext_and_cleans_new_k
 #[test]
 fn next_load_recovers_a_committed_file_after_sync_uncertainty() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let key_store = TestKeyStore::default();
     let private_writer = PrivateCredentialFileWriter;
     let mut credentials = credentials_with_secret("interrupted-rotation");
@@ -929,7 +929,7 @@ fn next_load_recovers_a_committed_file_after_sync_uncertainty() {
 fn saved_credentials_and_parent_directory_have_private_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
     save_credentials(&path, &mut credentials).unwrap();
@@ -951,7 +951,7 @@ fn saved_credentials_and_parent_directory_have_private_permissions() {
 #[test]
 fn model_defaults_are_written_without_secrets() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
     save_model_defaults(&path, "openai", "gpt-4.1").unwrap();
     let contents = fs::read_to_string(path).unwrap();
     assert_eq!(contents, "provider = \"openai\"\nmodel = \"gpt-4.1\"\n");
@@ -961,7 +961,7 @@ fn model_defaults_are_written_without_secrets() {
 #[test]
 fn routing_model_configuration_round_trips_optional_settings() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
 
     save_model_configuration(
         &path,
@@ -986,7 +986,7 @@ fn routing_model_configuration_round_trips_optional_settings() {
 #[test]
 fn model_defaults_round_trip_quotes_and_backslashes() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
     let model = r#"model "quoted" \\ path"#;
 
     save_model_defaults(&path, "openai", model).unwrap();
@@ -1003,7 +1003,7 @@ fn rejects_private_file_metadata_owned_by_another_user() {
     use std::os::unix::fs::MetadataExt;
 
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
     save_credentials(&path, &mut credentials).unwrap();
@@ -1041,7 +1041,7 @@ fn credential_permissions_are_checked_on_the_opened_file() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join(CREDENTIALS_FILE);
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", "test-token".to_owned());
     save_credentials(&path, &mut credentials).unwrap();
@@ -1088,7 +1088,7 @@ fn journal_write_failure_retains_the_private_write_outcome() {
 #[test]
 fn reports_a_directory_sync_failure_after_the_file_was_saved() {
     let directory = TempDir::new();
-    let path = directory.path().join("krypper").join("config.toml");
+    let path = directory.path().join("rejentt").join("config.toml");
     let mut sync_calls = 0;
 
     let error = write_private_file_with_outcome(
@@ -1115,7 +1115,7 @@ fn reports_a_directory_sync_failure_after_the_file_was_saved() {
 fn nvidia_interrupted_save_never_replays_against_shared_credentials() {
     for shared_exists in [false, true] {
         let directory = TempDir::new();
-        let root = directory.path().join("krypper");
+        let root = directory.path().join("rejentt");
         let paths = UserSettingsPaths {
             model: root.join("config.toml"),
             credentials: root.join(CREDENTIALS_FILE),
@@ -1178,7 +1178,7 @@ fn nvidia_interrupted_save_never_replays_against_shared_credentials() {
 #[test]
 fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1234,7 +1234,7 @@ fn nvidia_reset_error_does_not_prevent_unrelated_security_cleanup() {
 #[test]
 fn nvidia_reset_clears_both_vaults_before_removing_permission_settings() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1266,7 +1266,7 @@ fn nvidia_reset_clears_both_vaults_before_removing_permission_settings() {
 #[test]
 fn nvidia_reset_reports_vault_and_settings_cleanup_errors_together() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1298,7 +1298,7 @@ fn nvidia_reset_reports_vault_and_settings_cleanup_errors_together() {
 #[test]
 fn nvidia_reset_reports_unusable_serialization_lock_without_changes() {
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1360,7 +1360,7 @@ fn nvidia_reset_waits_for_the_first_credential_writer() {
     }
 
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),
@@ -1449,7 +1449,7 @@ fn nvidia_reset_serializes_with_the_complete_provider_settings_commit() {
     use std::time::Duration;
 
     let directory = TempDir::new();
-    let root = directory.path().join("krypper");
+    let root = directory.path().join("rejentt");
     let paths = UserSettingsPaths {
         model: root.join("config.toml"),
         credentials: root.join(CREDENTIALS_FILE),

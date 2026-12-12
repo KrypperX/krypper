@@ -5,7 +5,7 @@ use crate::task_lifecycle::{TaskSession, TaskState, TurnState};
 use crate::test_support::TempDir;
 use crate::tools::process::{OfflineReadOnlyExecRequest, ProcessOutcome, SandboxExecutable};
 use crate::ProcessExecutionProfile;
-use krypper_sandbox::{SandboxControl, SandboxEvidenceStatus};
+use rejentt_sandbox::{SandboxControl, SandboxEvidenceStatus};
 use std::fs;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::MetadataExt;
@@ -18,7 +18,7 @@ const DESTINATION: &str = "example.com";
 const DESTINATION_PORT: u16 = 443;
 
 fn workspace(source: &str) -> TempDir {
-    let path = TempDir::with_prefix("krypper-real-managed-connect-");
+    let path = TempDir::with_prefix("rejentt-real-managed-connect-");
     fs::create_dir_all(path.join("src")).unwrap();
     fs::create_dir_all(path.join("tests")).unwrap();
     fs::write(

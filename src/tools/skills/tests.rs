@@ -18,7 +18,7 @@ struct Fixture {
 impl Fixture {
     fn new(label: &str) -> Self {
         let directory =
-            crate::test_support::TempDir::with_prefix(&format!("krypper-skills-{label}-"));
+            crate::test_support::TempDir::with_prefix(&format!("rejentt-skills-{label}-"));
         let path = directory.path().to_path_buf();
         let root = capture_workspace_root_at(&path).unwrap();
         Self {
@@ -52,8 +52,8 @@ fn manifest_json(name: &str) -> String {
 #[test]
 fn loads_project_manifests_in_deterministic_name_order() {
     let fixture = Fixture::new("ordering");
-    fixture.manifest(".krypper/skills/zeta.json", "zeta");
-    fixture.manifest(".krypper/skills/alpha.json", "alpha");
+    fixture.manifest(".rejentt/skills/zeta.json", "zeta");
+    fixture.manifest(".rejentt/skills/alpha.json", "alpha");
 
     let first = load_skills(&fixture.root, &[]).unwrap();
     let second = load_skills(&fixture.root, &[]).unwrap();
@@ -73,15 +73,15 @@ fn loads_project_manifests_in_deterministic_name_order() {
     assert_eq!(first.skills[0].description, "short description");
     assert_eq!(
         first.skills[0].manifest_path,
-        PathBuf::from(".krypper/skills/alpha.json")
+        PathBuf::from(".rejentt/skills/alpha.json")
     );
 }
 
 #[test]
 fn malformed_manifest_does_not_hide_valid_project_manifests() {
     let fixture = Fixture::new("partial-invalid");
-    fixture.manifest(".krypper/skills/alpha.json", "alpha");
-    fixture.write(".krypper/skills/broken.json", "{");
+    fixture.manifest(".rejentt/skills/alpha.json", "alpha");
+    fixture.write(".rejentt/skills/broken.json", "{");
 
     let loaded = load_skills(&fixture.root, &[]).unwrap();
 
@@ -90,7 +90,7 @@ fn malformed_manifest_does_not_hide_valid_project_manifests() {
     assert_eq!(
         loaded.skipped_manifests,
         [SkippedSkillManifest {
-            path: PathBuf::from(".krypper/skills/broken.json"),
+            path: PathBuf::from(".rejentt/skills/broken.json"),
             kind: SkippedSkillManifestKind::MalformedJson,
         }]
     );
@@ -100,7 +100,7 @@ fn malformed_manifest_does_not_hide_valid_project_manifests() {
 fn loads_explicit_paths_and_ignores_non_manifest_files() {
     let fixture = Fixture::new("explicit");
     fixture.manifest("custom/explicit.json", "explicit");
-    fixture.write(".krypper/skills/notes.txt", "not a manifest");
+    fixture.write(".rejentt/skills/notes.txt", "not a manifest");
 
     let skills = load_skills(&fixture.root, &[PathBuf::from("custom/explicit.json")]).unwrap();
     assert_eq!(skills.skills.len(), 1);
@@ -152,9 +152,9 @@ fn rejects_absolute_and_parent_paths() {
 #[cfg(unix)]
 fn rejects_symlinked_manifest() {
     let fixture = Fixture::new("symlink-file");
-    fixture.manifest(".krypper/skills/alpha.json", "alpha");
+    fixture.manifest(".rejentt/skills/alpha.json", "alpha");
     symlink(
-        fixture.path.join(".krypper/skills/alpha.json"),
+        fixture.path.join(".rejentt/skills/alpha.json"),
         fixture.path.join("alias.json"),
     )
     .unwrap();
@@ -174,10 +174,10 @@ fn rejects_symlinked_manifest() {
 fn rejects_symlinked_discovery_directory() {
     let fixture = Fixture::new("symlink-dir");
     fixture.manifest("real/alpha.json", "alpha");
-    fs::create_dir(fixture.path.join(".krypper")).unwrap();
+    fs::create_dir(fixture.path.join(".rejentt")).unwrap();
     symlink(
         fixture.path.join("real"),
-        fixture.path.join(".krypper/skills"),
+        fixture.path.join(".rejentt/skills"),
     )
     .unwrap();
 
@@ -212,7 +212,7 @@ fn rejects_oversize_manifest() {
         "instructions": "x".repeat(MAX_SKILL_MANIFEST_BYTES),
     })
     .to_string();
-    fixture.write(".krypper/skills/alpha.json", &manifest);
+    fixture.write(".rejentt/skills/alpha.json", &manifest);
 
     assert_eq!(
         load_skills(&fixture.root, &[]),
@@ -321,7 +321,7 @@ fn rejects_invalid_manifests() {
 #[test]
 fn rejects_invalid_manifest_filename() {
     let fixture = Fixture::new("bad-filename");
-    fixture.manifest(".krypper/skills/bad.name.json", "bad.name");
+    fixture.manifest(".rejentt/skills/bad.name.json", "bad.name");
     assert_eq!(
         load_skills(&fixture.root, &[]),
         Err(SkillLoadError::InvalidManifest)
@@ -331,7 +331,7 @@ fn rejects_invalid_manifest_filename() {
 #[test]
 fn rejects_conflicting_skill_names() {
     let fixture = Fixture::new("conflict");
-    fixture.manifest(".krypper/skills/alpha.json", "alpha");
+    fixture.manifest(".rejentt/skills/alpha.json", "alpha");
     fixture.manifest("custom/alpha.json", "alpha");
     assert_eq!(
         load_skills(&fixture.root, &[PathBuf::from("custom/alpha.json")]),
@@ -344,7 +344,7 @@ fn enforces_manifest_count_limit() {
     let fixture = Fixture::new("limit");
     for index in 0..MAX_SKILL_MANIFESTS {
         let name = format!("skill{index:03}");
-        fixture.manifest(&format!(".krypper/skills/{name}.json"), &name);
+        fixture.manifest(&format!(".rejentt/skills/{name}.json"), &name);
     }
     assert_eq!(
         load_skills(&fixture.root, &[]).unwrap().skills.len(),
@@ -365,8 +365,8 @@ fn loading_changes_no_registered_tool_or_workspace_file() {
         .iter()
         .map(|operation| operation.name())
         .collect::<Vec<_>>();
-    fixture.manifest(".krypper/skills/alpha.json", "alpha");
-    let contents = fs::read_to_string(fixture.path.join(".krypper/skills/alpha.json")).unwrap();
+    fixture.manifest(".rejentt/skills/alpha.json", "alpha");
+    let contents = fs::read_to_string(fixture.path.join(".rejentt/skills/alpha.json")).unwrap();
 
     let report = load_skills(&fixture.root, &[]).unwrap();
     let after = registry::workspace_operations()
@@ -377,7 +377,7 @@ fn loading_changes_no_registered_tool_or_workspace_file() {
     assert_eq!(before, after);
     assert_eq!(report.skills.len(), 1);
     assert_eq!(
-        fs::read_to_string(fixture.path.join(".krypper/skills/alpha.json")).unwrap(),
+        fs::read_to_string(fixture.path.join(".rejentt/skills/alpha.json")).unwrap(),
         contents
     );
     assert!(!Path::new(report.skills[0].instructions.as_str()).is_absolute());

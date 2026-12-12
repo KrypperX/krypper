@@ -1,10 +1,10 @@
 #[path = "task_lifecycle/checkpoint.rs"]
 mod checkpoint;
 
-use krypper::agent_loop::{
+use rejentt::agent_loop::{
     run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::task_lifecycle::{
+use rejentt::task_lifecycle::{
     Task, TaskEvent, TaskHistoryEvent, TaskHistoryTransition, TaskSession,
     TaskSessionWorkspaceErrorKind, TaskState, TurnActivitySummary, TurnCompletionError, TurnEvent,
     TurnOutcome, TurnState, TurnTransitionError, WorkspaceListError, WorkspaceReadError,

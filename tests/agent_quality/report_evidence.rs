@@ -1,14 +1,14 @@
 //! Deterministic workspace-report evidence, separate from the pinned benchmark runs.
 
 use crate::agent_quality::support::TempRoot;
-use krypper::agent_loop::{
+use rejentt::agent_loop::{
     run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::harness::verification::{
+use rejentt::harness::verification::{
     reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
     CompletionEvidenceSource, CompletionVerificationStatus, RequiredCompletionCheck,
 };
-use krypper::task_lifecycle::{TaskActivityKind, TaskSession, TaskState, TurnState};
+use rejentt::task_lifecycle::{TaskActivityKind, TaskSession, TaskState, TurnState};
 use std::fs;
 use std::path::Path;
 
@@ -447,11 +447,11 @@ fn verified_report_requires_both_human_and_machine_readable_artifacts() {
 
 #[test]
 fn local_report_uses_an_approved_fixture_tool_but_never_runs_a_denied_one() {
-    use krypper::extensions::{
+    use rejentt::extensions::{
         CapabilityContext, CapabilityGrant, ExtensionAuthority, ExtensionDescriptor,
         ExtensionEffect, ExtensionTool, EXTENSION_CONTRACT_VERSION,
     };
-    use krypper::harness::execution::{
+    use rejentt::harness::execution::{
         run_goal_turn_with_budget_and_approved_extensions, ExtensionApprovalGate,
         ExtensionApprovalRequest, GoalTurnError, RegisteredExtensionWithArguments, TurnExtensions,
     };

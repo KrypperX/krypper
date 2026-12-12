@@ -15,7 +15,7 @@ class ModelRoutingEvaluationTests(unittest.TestCase):
     def test_parses_only_the_selected_route_line(self):
         self.assertEqual(
             evaluation.parse_selected_route(
-                "provider warning\nkrypper: selected route cloudflare/@cf/model (lowest_latency)\n"
+                "provider warning\nrejentt: selected route cloudflare/@cf/model (lowest_latency)\n"
             ),
             {
                 "provider": "cloudflare",
@@ -95,13 +95,13 @@ class ModelRoutingEvaluationTests(unittest.TestCase):
             {
                 "OPENAI_API_KEY": "secret",
                 "CLOUDFLARE_API_TOKEN": "secret",
-                "KRYPPER_CONFIG": "/user/config.toml",
+                "REJENTT_CONFIG": "/user/config.toml",
                 "PATH": "/bin",
             }
         )
         self.assertNotIn("OPENAI_API_KEY", environment)
         self.assertNotIn("CLOUDFLARE_API_TOKEN", environment)
-        self.assertNotIn("KRYPPER_CONFIG", environment)
+        self.assertNotIn("REJENTT_CONFIG", environment)
         self.assertEqual(environment["PATH"], "/bin")
 
     def test_live_environment_keeps_only_selected_provider_credentials(self):

@@ -17,23 +17,23 @@ fn workspace_root(path: &Path) -> WorkspaceRoot {
 }
 
 #[test]
-fn mutations_reject_git_and_krypper_metadata_but_preserve_reads_and_normal_paths() {
-    let directory = temp_dir("krypper-mutation-policy-");
+fn mutations_reject_git_and_rejentt_metadata_but_preserve_reads_and_normal_paths() {
+    let directory = temp_dir("rejentt-mutation-policy-");
     let path = directory.path();
     fs::create_dir_all(path.join(".git/hooks")).unwrap();
-    fs::create_dir_all(path.join(".krypper/skills")).unwrap();
+    fs::create_dir_all(path.join(".rejentt/skills")).unwrap();
     fs::create_dir_all(path.join(".gitignore")).unwrap();
     fs::write(path.join(".git/config"), "protected\n").unwrap();
     fs::write(path.join(".git/hooks/pre-commit"), "protected\n").unwrap();
-    fs::write(path.join(".krypper/skills/example.json"), "protected\n").unwrap();
+    fs::write(path.join(".rejentt/skills/example.json"), "protected\n").unwrap();
     symlink(".git", path.join("git-alias")).unwrap();
-    symlink(".krypper", path.join("krypper-alias")).unwrap();
+    symlink(".rejentt", path.join("rejentt-alias")).unwrap();
     let root = workspace_root(path);
 
     let protected_files = [
         ".git/config",
         ".git/hooks/pre-commit",
-        ".krypper/skills/example.json",
+        ".rejentt/skills/example.json",
     ];
     for protected in protected_files {
         let contents = fs::read_to_string(path.join(protected)).unwrap();
@@ -64,7 +64,7 @@ fn mutations_reject_git_and_krypper_metadata_but_preserve_reads_and_normal_paths
     for target in [
         ".git/new.txt",
         ".git/hooks/new.txt",
-        ".krypper/skills/new.json",
+        ".rejentt/skills/new.json",
     ] {
         assert!(create_text_file_at(&root, OsStr::new(target), "new").is_err());
         assert!(create_directory_at(&root, OsStr::new(target)).is_err());
@@ -77,9 +77,9 @@ fn mutations_reject_git_and_krypper_metadata_but_preserve_reads_and_normal_paths
         let patch = format!("--- a/{alias}\n+++ b/{alias}\n@@ -1 +1 @@\n-protected\n+changed\n");
         assert!(apply_patch_file_at(&root, OsStr::new(alias), &patch).is_err());
     }
-    assert!(create_text_file_at(&root, OsStr::new("krypper-alias/new.json"), "new").is_err());
+    assert!(create_text_file_at(&root, OsStr::new("rejentt-alias/new.json"), "new").is_err());
     assert!(create_text_file_at(&root, OsStr::new("git-alias/new.json"), "new").is_err());
-    assert!(create_directory_at(&root, OsStr::new("krypper-alias/new-dir")).is_err());
+    assert!(create_directory_at(&root, OsStr::new("rejentt-alias/new-dir")).is_err());
     assert!(create_directory_at(&root, OsStr::new("git-alias/new-dir")).is_err());
 
     assert_eq!(

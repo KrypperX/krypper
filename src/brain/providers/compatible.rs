@@ -611,8 +611,8 @@ impl OpenAiCompatibleDecisionSource {
             extra_headers,
         } = credentials.into_parts()?;
         let stream_flag = match provider {
-            OpenAiCompatibleProvider::Groq => Some("KRYPPER_GROQ_STREAM"),
-            OpenAiCompatibleProvider::DeepSeek => Some("KRYPPER_DEEPSEEK_STREAM"),
+            OpenAiCompatibleProvider::Groq => Some("REJENTT_GROQ_STREAM"),
+            OpenAiCompatibleProvider::DeepSeek => Some("REJENTT_DEEPSEEK_STREAM"),
             _ => None,
         };
         let native_streaming_enabled = stream_flag

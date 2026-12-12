@@ -7,27 +7,27 @@ use std::fs;
 
 fn landlock_status(
     result: &crate::tools::process::ProcessResult,
-) -> Option<krypper_sandbox::SandboxEvidenceStatus> {
+) -> Option<rejentt_sandbox::SandboxEvidenceStatus> {
     result
         .sandbox_evidence
         .as_ref()
         .and_then(|evidence| {
             evidence.controls().iter().find(|record| {
-                record.control == krypper_sandbox::SandboxControl::LandlockFilesystemWrites
+                record.control == rejentt_sandbox::SandboxControl::LandlockFilesystemWrites
             })
         })
         .map(|record| record.status)
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_landlock_limits_writes_and_reaches_descendants() {
     let Some(host) = gate("real_sandbox_landlock_limits_writes_and_reaches_descendants") else {
         return;
     };
 
     let path = workspace();
-    let shared_tmp_probe = format!("/tmp/krypper-landlock-unlisted-{}", std::process::id());
+    let shared_tmp_probe = format!("/tmp/rejentt-landlock-unlisted-{}", std::process::id());
     fs::write(
         path.join("src/lib.rs"),
         r#"
@@ -67,7 +67,7 @@ fn assert_denies_read_only_or_landlock_write(path: &str) {
 
 #[test]
 fn bubblewrap_only_allows_unlisted_tmp_write() {
-    let path = "__KRYPPER_LANDLOCK_SHARED_TMP_PROBE__";
+    let path = "__REJENTT_LANDLOCK_SHARED_TMP_PROBE__";
     assert!(!std::path::Path::new(&path).exists(), "stale baseline probe: {path}");
     let file = OpenOptions::new()
         .write(true)
@@ -80,7 +80,7 @@ fn bubblewrap_only_allows_unlisted_tmp_write() {
 
 #[test]
 fn landlock_descendant_probe() {
-    let Some(path) = std::env::var_os("KRYPPER_LANDLOCK_DESCENDANT_PATH") else {
+    let Some(path) = std::env::var_os("REJENTT_LANDLOCK_DESCENDANT_PATH") else {
         return;
     };
     assert_denies_write(path.to_str().expect("UTF-8 probe path"));
@@ -139,11 +139,11 @@ fn landlock_allows_profile_scratch_and_denies_unlisted_tmp() {
         std::fs::remove_file(probe).unwrap();
     }
     assert_denies_read_only_or_landlock_write(&format!(
-        "/tmp/home/registry/krypper-landlock-registry-denied-{}",
+        "/tmp/home/registry/rejentt-landlock-registry-denied-{}",
         std::process::id()
     ));
 
-    assert_denies_write("__KRYPPER_LANDLOCK_SHARED_TMP_PROBE__");
+    assert_denies_write("__REJENTT_LANDLOCK_SHARED_TMP_PROBE__");
     let mut null_stdio_child = Command::new("/usr/bin/true")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -156,16 +156,16 @@ fn landlock_allows_profile_scratch_and_denies_unlisted_tmp() {
     );
 
     let process_id = std::process::id();
-    let descendant_path = format!("/tmp/krypper-landlock-descendant-denied-{process_id}");
+    let descendant_path = format!("/tmp/rejentt-landlock-descendant-denied-{process_id}");
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "landlock_descendant_probe"])
-        .env("KRYPPER_LANDLOCK_DESCENDANT_PATH", &descendant_path)
+        .env("REJENTT_LANDLOCK_DESCENDANT_PATH", &descendant_path)
         .status()
         .unwrap();
     assert!(child.success(), "Landlock restriction did not reach the exec descendant: {child}");
 }
 "#
-        .replace("__KRYPPER_LANDLOCK_SHARED_TMP_PROBE__", &shared_tmp_probe),
+        .replace("__REJENTT_LANDLOCK_SHARED_TMP_PROBE__", &shared_tmp_probe),
     )
     .unwrap();
 
@@ -189,7 +189,7 @@ fn landlock_allows_profile_scratch_and_denies_unlisted_tmp() {
     let baseline_landlock_status = landlock_status(&baseline);
     assert_eq!(
         baseline_landlock_status,
-        Some(krypper_sandbox::SandboxEvidenceStatus::Unavailable),
+        Some(rejentt_sandbox::SandboxEvidenceStatus::Unavailable),
         "the baseline must explicitly run with Landlock disabled"
     );
 
@@ -212,7 +212,7 @@ fn landlock_allows_profile_scratch_and_denies_unlisted_tmp() {
     let status = landlock_status(&result);
     assert_eq!(
         status,
-        Some(krypper_sandbox::SandboxEvidenceStatus::Applied),
+        Some(rejentt_sandbox::SandboxEvidenceStatus::Applied),
         "the fixture must observe the Landlock runner handshake before attributing denials to Landlock"
     );
 }

@@ -11,10 +11,10 @@ use zeroize::Zeroize;
 
 const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
-const VAULT_FORMAT: &str = "krypper-credential-vault";
+const VAULT_FORMAT: &str = "rejentt-credential-vault";
 const VAULT_VERSION: u8 = 1;
 #[cfg(not(test))]
-const KEYRING_SERVICE: &str = "com.krypper.credential-vault";
+const KEYRING_SERVICE: &str = "com.rejentt.credential-vault";
 
 #[derive(Debug)]
 pub(super) enum VaultError {
@@ -121,7 +121,7 @@ pub(super) fn encrypt(
     let key = LessSafeKey::new(unbound);
     let nonce_encoded = BASE64.encode(nonce);
     let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| VaultError::InvalidEnvelope)?;
-    let associated_data = associated_data(key_reference);
+    let associated_data = associated_data(VAULT_FORMAT, key_reference);
     key.seal_in_place_append_tag(
         nonce,
         Aad::from(associated_data.as_slice()),
@@ -149,7 +149,7 @@ pub(super) fn decrypt(
         Nonce::try_assume_unique_for_key(&nonce_bytes).map_err(|_| VaultError::InvalidEnvelope)?;
     let unbound = UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| VaultError::InvalidKey)?;
     let key = LessSafeKey::new(unbound);
-    let associated_data = associated_data(envelope.key_reference());
+    let associated_data = associated_data(&envelope.format, envelope.key_reference());
     let mut plaintext = ciphertext;
     let plaintext_len = {
         let opened = key
@@ -165,9 +165,9 @@ pub(super) fn serialize_envelope(envelope: &CredentialsEnvelope) -> Result<Vec<u
     serde_json::to_vec(envelope).map_err(|_| VaultError::InvalidEnvelope)
 }
 
-fn associated_data(key_reference: &str) -> Vec<u8> {
-    let mut data = Vec::with_capacity(VAULT_FORMAT.len() + key_reference.len() + 8);
-    data.extend_from_slice(VAULT_FORMAT.as_bytes());
+fn associated_data(format: &str, key_reference: &str) -> Vec<u8> {
+    let mut data = Vec::with_capacity(format.len() + key_reference.len() + 8);
+    data.extend_from_slice(format.as_bytes());
     data.extend_from_slice(b":v1:");
     data.extend_from_slice(key_reference.as_bytes());
     data

@@ -23,7 +23,7 @@ pub(super) fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -
             "-h" | "--help" => {
                 writeln!(
                     out,
-                    "usage: krypper models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]"
+                    "usage: rejentt models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]"
                 )?;
                 writeln!(
                     out,
@@ -78,13 +78,13 @@ pub(super) fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -
         };
         let result = refresh_user_catalog(cache_path).map_err(io::Error::other)?;
         if result.updated {
-            writeln!(err, "krypper: refreshed the public model catalog cache")?;
+            writeln!(err, "rejentt: refreshed the public model catalog cache")?;
         } else if let (Some(source), Some(cause)) =
             (result.failed_source.as_ref(), result.source_error.as_ref())
         {
             writeln!(
                 err,
-                "krypper: refresh failed for {}; using last-known-good catalog{} ({cause})",
+                "rejentt: refresh failed for {}; using last-known-good catalog{} ({cause})",
                 source.as_str(),
                 if result.cache_is_stale {
                     " (stale)"
@@ -409,9 +409,9 @@ fn origin_name(origin: CatalogOrigin) -> &'static str {
 fn usage(err: &mut dyn Write, message: &str) -> io::Result<i32> {
     writeln!(
         err,
-        "usage: krypper models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]"
+        "usage: rejentt models [--provider NAME] [--id MODEL_ID] [--json] [--provenance] [--refresh]"
     )?;
-    writeln!(err, "krypper models: error: {message}")?;
+    writeln!(err, "rejentt models: error: {message}")?;
     Ok(2)
 }
 

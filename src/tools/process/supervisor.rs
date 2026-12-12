@@ -5,8 +5,8 @@ use super::policy::{validate_test_filter, OfflineCargoPolicy};
 use super::result::ProcessResult;
 use crate::tools::WorkspaceRoot;
 use crate::ProcessExecutionProfile;
-use krypper_sandbox::run_process_with_output_observer;
-use krypper_sandbox::{
+use rejentt_sandbox::run_process_with_output_observer;
+use rejentt_sandbox::{
     DirectoryDescriptors, LandlockRequirement, ProcessOutputObserver, RunLimits, SandboxOutcome,
     SandboxResource, SandboxRunRequest, SandboxRunResult, SpawnAuthorizationGate,
     ValidatedExecutionRequirements,
@@ -100,7 +100,7 @@ pub(crate) fn run_sandbox_direct_exec_observed(
         }
         // The disposable profile pins its cwd in the completed copy, not the original tree.
         let host_cwd =
-            if requirements.workspace() == krypper_sandbox::WorkspaceRequirement::ReadOnly {
+            if requirements.workspace() == rejentt_sandbox::WorkspaceRequirement::ReadOnly {
                 requirements.working_directory()
             } else {
                 "."
@@ -402,7 +402,7 @@ fn execute(
 fn execute_direct_exec(
     policy: &OfflineCargoPolicy,
     process_profile: ProcessExecutionProfile,
-    requirements: krypper_sandbox::ValidatedExecutionRequirements,
+    requirements: rejentt_sandbox::ValidatedExecutionRequirements,
     limits: RunLimits,
     directories: DirectoryDescriptors,
     spawn_gate: SpawnAuthorizationGate,
@@ -425,7 +425,7 @@ fn execute_direct_exec(
         request
     };
     from_runner(
-        krypper_sandbox::run_process_with_output_observer(request, observer),
+        rejentt_sandbox::run_process_with_output_observer(request, observer),
         None,
         process_profile,
     )
@@ -541,7 +541,7 @@ mod isolation_evidence_tests {
     use super::from_runner;
     use crate::tools::process::outcome::{ProcessOutcome, ProcessResource};
     use crate::ProcessExecutionProfile;
-    use krypper_sandbox::{
+    use rejentt_sandbox::{
         SandboxBackend, SandboxIsolationEvidence, SandboxOutcome, SandboxResource, SandboxRunResult,
     };
     use uuid::Uuid;
@@ -608,8 +608,8 @@ mod isolation_evidence_tests {
     #[test]
     fn adapter_preserves_memory_event_scope_and_per_run_deltas() {
         let mut raw = runner_result(None);
-        raw.memory_event_evidence = Some(krypper_sandbox::CgroupMemoryEventEvidence {
-            source: krypper_sandbox::CgroupMemoryEventSource::Local,
+        raw.memory_event_evidence = Some(rejentt_sandbox::CgroupMemoryEventEvidence {
+            source: rejentt_sandbox::CgroupMemoryEventSource::Local,
             max_delta: Some(2),
             oom_delta: Some(1),
             oom_kill_delta: Some(0),
@@ -623,7 +623,7 @@ mod isolation_evidence_tests {
             .expect("typed memory counter evidence");
         assert_eq!(
             evidence.source,
-            krypper_sandbox::CgroupMemoryEventSource::Local
+            rejentt_sandbox::CgroupMemoryEventSource::Local
         );
         assert_eq!(evidence.max_delta, Some(2));
         assert_eq!(evidence.oom_delta, Some(1));
@@ -648,8 +648,8 @@ mod directory_descriptor_error_tests {
 
     #[test]
     fn read_only_exec_preserves_invalid_workspace_directory_error_kind() {
-        let workspace = TempDir::with_prefix("krypper-supervisor-workspace-");
-        let runtime = TempDir::with_prefix("krypper-supervisor-runtime-");
+        let workspace = TempDir::with_prefix("rejentt-supervisor-workspace-");
+        let runtime = TempDir::with_prefix("rejentt-supervisor-runtime-");
         fs::create_dir_all(runtime.join("bin")).unwrap();
         for binary in ["cargo", "rustc"] {
             fs::write(runtime.join("bin").join(binary), b"\x7fELF").unwrap();

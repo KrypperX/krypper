@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn workspace_safety_operations_keep_changes_inside_the_captured_root() {
-        let directory = TempDir::with_prefix("krypper-tools-workspace-safety-");
+        let directory = TempDir::with_prefix("rejentt-tools-workspace-safety-");
         let workspace = directory.path().join("workspace");
         let outside = directory.path().join("outside.txt");
         fs::create_dir(&workspace).unwrap();

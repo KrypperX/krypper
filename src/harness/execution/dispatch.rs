@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const EXTENSION_INTENT_VERSION: u32 = 1;
-const EXTENSION_INTENT_DOMAIN: &[u8] = b"Krypper.ExtensionIntent\0";
-const EXTENSION_WORKSPACE_DOMAIN: &[u8] = b"Krypper.ExtensionWorkspace\0";
+const EXTENSION_INTENT_DOMAIN: &[u8] = b"Rejentt.ExtensionIntent\0";
+const EXTENSION_WORKSPACE_DOMAIN: &[u8] = b"Rejentt.ExtensionWorkspace\0";
 const EXTENSION_APPROVAL_LIFETIME: Duration = Duration::from_secs(30);
 
 /// Immutable details a host prompt can show for one proposed extension effect.

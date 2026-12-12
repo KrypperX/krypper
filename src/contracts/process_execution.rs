@@ -4,7 +4,7 @@
 //! to Core, Brain, Harness, Streaming, and public API consumers without making the data contract
 //! depend on the Tools implementation module.
 
-use krypper_sandbox::{CgroupMemoryEventEvidence, SandboxIsolationEvidence};
+use rejentt_sandbox::{CgroupMemoryEventEvidence, SandboxIsolationEvidence};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -203,13 +203,13 @@ impl ProcessResult {
 }
 
 pub(crate) fn read_only_profile_for_network(
-    network: krypper_sandbox::NetworkRequirement,
+    network: rejentt_sandbox::NetworkRequirement,
 ) -> ProcessExecutionProfile {
     match network {
-        krypper_sandbox::NetworkRequirement::IsolatedLoopback => {
+        rejentt_sandbox::NetworkRequirement::IsolatedLoopback => {
             ProcessExecutionProfile::IsolatedLoopbackReadOnlyExecV1
         }
-        krypper_sandbox::NetworkRequirement::RestrictedEgress => {
+        rejentt_sandbox::NetworkRequirement::RestrictedEgress => {
             ProcessExecutionProfile::RestrictedEgressReadOnlyExecV1
         }
         _ => ProcessExecutionProfile::OfflineReadOnlyExecV1,
@@ -217,9 +217,9 @@ pub(crate) fn read_only_profile_for_network(
 }
 
 pub(crate) fn direct_exec_profile(
-    requirements: &krypper_sandbox::ValidatedExecutionRequirements,
+    requirements: &rejentt_sandbox::ValidatedExecutionRequirements,
 ) -> ProcessExecutionProfile {
-    if requirements.workspace() == krypper_sandbox::WorkspaceRequirement::BoundedCopyV1 {
+    if requirements.workspace() == rejentt_sandbox::WorkspaceRequirement::BoundedCopyV1 {
         ProcessExecutionProfile::OfflineBoundedWorkspaceExecV1
     } else {
         read_only_profile_for_network(requirements.network())

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 fn exchange(input: &[u8], close_stdin: bool) -> Vec<u8> {
     app_server_support::exchange(
-        env!("CARGO_BIN_EXE_krypper-app-server"),
+        env!("CARGO_BIN_EXE_rejentt-app-server"),
         &[],
         input,
         close_stdin,
@@ -26,7 +26,7 @@ fn decode_reply(output: &[u8]) -> Value {
 
 #[test]
 fn a_valid_initialize_is_correlated_without_advertising_task_access() {
-    let request = br#"{"version":1,"request_id":42,"method":"initialize","optional_capabilities":["krypper.task-history.v1","future.private-marker"]}"#;
+    let request = br#"{"version":1,"request_id":42,"method":"initialize","optional_capabilities":["rejentt.task-history.v1","future.private-marker"]}"#;
     let mut framed = request.to_vec();
     framed.extend_from_slice(b"\n");
     assert_eq!(
@@ -40,7 +40,7 @@ fn invalid_versions_methods_and_required_capabilities_fail_without_echo() {
     for (input, code) in [
         ("{\"version\":2,\"request_id\":7,\"method\":\"initialize\"}\n", "unsupported_version"),
         ("{\"version\":1,\"request_id\":7,\"method\":\"private-marker\"}\n", "method_not_supported"),
-        ("{\"version\":1,\"request_id\":7,\"method\":\"initialize\",\"required_capabilities\":[\"krypper.task-snapshot.v1\"]}\n", "unsupported_required_capability"),
+        ("{\"version\":1,\"request_id\":7,\"method\":\"initialize\",\"required_capabilities\":[\"rejentt.task-snapshot.v1\"]}\n", "unsupported_required_capability"),
     ] {
         assert_eq!(reply(input.as_bytes()), json!({"request_id":7,"status":"error","code":code}));
     }
@@ -77,7 +77,7 @@ fn typed_client_checks_a_real_one_shot_initialize_exchange() {
         request_id: 42,
         version: 1,
         method: "initialize",
-        optional_capabilities: &["krypper.task-history.v1"],
+        optional_capabilities: &["rejentt.task-history.v1"],
     };
     let mut two_frames = request.encode();
     two_frames.extend_from_slice(&request.encode());
@@ -110,7 +110,7 @@ fn typed_client_rejects_uncorrelated_or_incompatible_replies() {
             HandshakeError::WrongVersion,
         ),
         (
-            r#"{"request_id":42,"status":"ok","version":1,"capabilities":["krypper.task-history.v1"]}"#,
+            r#"{"request_id":42,"status":"ok","version":1,"capabilities":["rejentt.task-history.v1"]}"#,
             HandshakeError::InvalidReply,
         ),
         (

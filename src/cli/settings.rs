@@ -1,4 +1,4 @@
-//! Per-user model defaults and provider credentials used by `krypper setup`.
+//! Per-user model defaults and provider credentials used by `rejentt setup`.
 
 mod credential_transaction;
 mod offline_process;
@@ -179,7 +179,7 @@ impl fmt::Display for CredentialStoreError {
             ),
             Self::InvalidJson(path) => write!(
                 formatter,
-                "credential store '{}' is invalid JSON; run `krypper setup` to replace it",
+                "credential store '{}' is invalid JSON; run `rejentt setup` to replace it",
                 path.display()
             ),
             Self::InvalidValue(path) => write!(
@@ -189,7 +189,7 @@ impl fmt::Display for CredentialStoreError {
             ),
             Self::LegacyPlaintext(path) => write!(
                 formatter,
-                "credential store '{}' contains legacy plaintext values; run `krypper setup` and approve migration to the system credential vault",
+                "credential store '{}' contains legacy plaintext values; run `rejentt setup` and approve migration to the system credential vault",
                 path.display()
             ),
             Self::UnsupportedVersion(path) => write!(
@@ -220,7 +220,7 @@ impl fmt::Display for CredentialStoreError {
             ),
             Self::TransactionInterrupted(path) | Self::JournalWrite(path, _) => write!(
                 formatter,
-                "credential storage at '{}' has an interrupted update; retry `krypper setup` when the system credential vault is available",
+                "credential storage at '{}' has an interrupted update; retry `rejentt setup` when the system credential vault is available",
                 path.display()
             ),
             Self::StaleStore(path) => write!(
@@ -440,8 +440,7 @@ pub(super) struct UserSettingsPaths {
 }
 
 /// Returns the ordinary per-user paths. This deliberately ignores
-/// `KRYPPER_CONFIG`, which can point inside a project and is only a read
-/// override for task defaults.
+/// `REJENTT_CONFIG`, which can point inside a project and is only a read override for task defaults.
 pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let model = ordinary_config_path(std::env::var_os("XDG_CONFIG_HOME"), home)?;
@@ -456,8 +455,7 @@ pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     })
 }
 
-// Keep newer NVIDIA credentials separate so older builds released under the
-// Krypper name can still decrypt, validate, use and reset their original file.
+// Keep newer NVIDIA credentials separate from the shared provider credential file.
 pub(super) const NVIDIA_NIM_API_KEY: &str = "NVIDIA_API_KEY";
 
 impl UserSettingsPaths {
@@ -1353,7 +1351,7 @@ fn ensure_private_metadata_for_user(
     }
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(PrivatePermissionsError::Message(format!(
-            "{description} '{}' is accessible by other users; restrict its permissions or run `krypper setup --reset`",
+            "{description} '{}' is accessible by other users; restrict its permissions or run `rejentt setup --reset`",
             path.display()
         )));
     }

@@ -77,7 +77,7 @@ class SourceArchiveTest(unittest.TestCase):
         self.assertEqual(initial.stdout, explicit.stdout)
         self.assertEqual(initial.stdout, default.stdout)
 
-        prefix = f"krypper-{self.commit}/"
+        prefix = f"rejentt-{self.commit}/"
         with tarfile.open(fileobj=io.BytesIO(explicit.stdout), mode="r:gz") as archive:
             self.assertEqual(
                 {entry.name for entry in archive if entry.isfile()},
@@ -108,7 +108,7 @@ class SourceArchiveTest(unittest.TestCase):
 
         result = self.archive(commit)
         self.assertEqual(result.returncode, 0, result.stderr)
-        prefix = f"krypper-{commit}/"
+        prefix = f"rejentt-{commit}/"
         with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:gz") as archive:
             executable = archive.getmember(prefix + "run-example.sh")
             regular = archive.getmember(prefix + "Cargo.lock")
@@ -144,7 +144,7 @@ class SourceArchiveTest(unittest.TestCase):
         self.assertEqual(by_tag.stdout, pinned.stdout)
         self.assertNotEqual(by_tag.stdout, by_head.stdout)
         with tarfile.open(fileobj=io.BytesIO(by_tag.stdout), mode="r:gz") as archive:
-            with archive.extractfile(f"krypper-{self.commit}/Cargo.lock") as lockfile:
+            with archive.extractfile(f"rejentt-{self.commit}/Cargo.lock") as lockfile:
                 self.assertEqual(lockfile.read(), b"synthetic lockfile\n")
 
     def test_archive_bytes_ignore_ambient_gzip_options(self):

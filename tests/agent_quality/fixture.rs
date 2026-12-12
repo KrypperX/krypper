@@ -6,23 +6,23 @@ use super::harness::{
     VerificationObservation,
 };
 use super::support::{SupportError, TempRoot};
-use krypper::agent_loop::{
+use rejentt::agent_loop::{
     run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::harness::execution::{
+use rejentt::harness::execution::{
     run_goal_turn_with_completion_correction, run_goal_turn_with_plan, CompletionCorrectionError,
     CompletionCorrectionResult, GoalTurnError, GoalTurnResult,
 };
-use krypper::harness::verification::{
+use rejentt::harness::verification::{
     reconcile_task_state_with_checks, CompletionCheckEvidence, CompletionCheckEvidenceStatus,
     CompletionEvidenceSource, CompletionVerificationStatus, RequiredCompletionCheck,
     MAX_COMPLETION_CHECKS,
 };
-use krypper::task_lifecycle::{
+use rejentt::task_lifecycle::{
     TaskSession, TaskSessionCheckpointError, TaskSessionWorkspaceError, TaskState, TransitionError,
     TurnCreationError, TurnState, TurnTransitionError,
 };
-use krypper::{WorkspacePlan, WorkspacePlanError};
+use rejentt::{WorkspacePlan, WorkspacePlanError};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;

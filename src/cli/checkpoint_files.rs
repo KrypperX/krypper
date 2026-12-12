@@ -84,7 +84,7 @@ fn write_new_checkpoint(
     // Stage in the destination directory for same-filesystem publication.
     // A failed write never exposes a partial checkpoint at the requested path.
     let mut temporary = tempfile::Builder::new()
-        .prefix(".krypper-checkpoint-")
+        .prefix(".rejentt-checkpoint-")
         .tempfile_in(checkpoint_parent(path))?;
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all()?;
@@ -110,7 +110,7 @@ mod tests {
 
     impl FixtureDirectory {
         fn new() -> Self {
-            Self(TempDir::with_prefix("krypper-checkpoint-files-"))
+            Self(TempDir::with_prefix("rejentt-checkpoint-files-"))
         }
 
         fn path(&self) -> &Path {

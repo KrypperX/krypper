@@ -1,6 +1,6 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use krypper::task_lifecycle::{TaskSession, TaskState};
+use rejentt::task_lifecycle::{TaskSession, TaskState};
 #[path = "cli/task_history.rs"]
 mod task_history;
 #[path = "../src/test_support.rs"]
@@ -38,15 +38,15 @@ impl DerefMut for TestCommand {
 }
 
 fn command(cwd: Option<&Path>, args: &[&str]) -> TestCommand {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_krypper"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rejentt"));
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
     // Keep every test independent of a configuration file on the machine that
     // runs it; tests that exercise configuration set their own path afterward.
-    let isolated_config_root = TempDir::with_prefix("krypper-cli-test-config-");
+    let isolated_config_root = TempDir::with_prefix("rejentt-cli-test-config-");
     command.env(
-        "KRYPPER_CONFIG",
+        "REJENTT_CONFIG",
         isolated_config_root.path().join("config.toml"),
     );
     command.env(
@@ -276,11 +276,11 @@ fn help_prints_usage_and_succeeds() {
     let output = run(Some(directory.path()), &["--help"]);
     assert!(output.status.success());
     let text = stdout(&output);
-    assert!(text.contains("usage: krypper"));
+    assert!(text.contains("usage: rejentt"));
     assert!(text.contains("{show,list,write,task,task-history,models,providers,context,setup}"));
     assert!(text.contains("--version"));
-    assert!(text.contains("If you installed the separate, optional krypper-tui binary"));
-    assert!(text.lines().any(|line| line == "  krypper-tui --help"));
+    assert!(text.contains("If you installed the separate, optional rejentt-tui binary"));
+    assert!(text.lines().any(|line| line == "  rejentt-tui --help"));
     assert!(output.stderr.is_empty());
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
 }
@@ -292,7 +292,7 @@ fn version_prints_the_build_package_version_without_running_a_command() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         stdout(&output),
-        concat!("krypper ", env!("CARGO_PKG_VERSION"), "\n")
+        concat!("rejentt ", env!("CARGO_PKG_VERSION"), "\n")
     );
     assert!(stderr(&output).is_empty());
 
@@ -307,7 +307,7 @@ fn version_prints_the_build_package_version_without_running_a_command() {
 fn missing_command_prints_usage_and_fails() {
     let output = run(None, &[]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("usage: krypper"));
+    assert!(stderr(&output).contains("usage: rejentt"));
     assert!(stderr(&output)
         .contains("{show,list,write,task,task-history,models,providers,context,setup}"));
 }
@@ -321,7 +321,7 @@ fn providers_browse_offline_without_using_account_settings() {
     let invalid_config = b"synthetic-private-value = [invalid";
     fs::write(&config_path, invalid_config).unwrap();
     let mut cmd = command(Some(workspace.path()), &["providers", "--json"]);
-    cmd.env("KRYPPER_CONFIG", &config_path);
+    cmd.env("REJENTT_CONFIG", &config_path);
     cmd.env("OPENAI_API_KEY", "example-sensitive-value-never-print");
     let output = cmd.output().expect("browse providers");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -337,7 +337,7 @@ fn providers_browse_offline_without_using_account_settings() {
         .flat_map(|row| row["catalog_ids"].as_array().unwrap())
         .map(|id| id.as_str().unwrap())
         .collect();
-    for model in krypper::catalog_data::models().unwrap() {
+    for model in rejentt::catalog_data::models().unwrap() {
         assert!(
             represented.contains(model.provider.as_str()),
             "{}",
@@ -382,7 +382,7 @@ fn providers_filter_by_catalog_id_and_reject_unknown_or_duplicate_options() {
         let output = run(None, args);
         assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
         assert!(output.stdout.is_empty());
-        assert!(stderr(&output).contains("usage: krypper providers"));
+        assert!(stderr(&output).contains("usage: rejentt providers"));
     }
 }
 
@@ -393,7 +393,7 @@ fn setup_help_describes_local_configuration_and_masked_credentials() {
     let help = stdout(&output);
     assert!(help.contains("offline model catalog"), "{help}");
     assert!(
-        help.contains("encrypted in the user's legacy `krypper` config directory"),
+        help.contains("encrypted under the canonical per-user `rejentt` config directory"),
         "{help}"
     );
     assert!(help.contains("may incur provider charges"), "{help}");
@@ -407,7 +407,7 @@ fn setup_requires_a_terminal_for_interactive_changes() {
     assert!(stderr(&output).contains("requires an interactive terminal"));
     assert!(!directory
         .path()
-        .join(".config/krypper/config.toml")
+        .join(".config/rejentt/config.toml")
         .exists());
 }
 
@@ -415,7 +415,7 @@ fn setup_requires_a_terminal_for_interactive_changes() {
 fn setup_status_redacts_saved_credentials_and_writes_nothing_to_the_workspace() {
     let workspace = TempDir::new();
     let xdg = TempDir::new();
-    let config_directory = xdg.path().join("krypper");
+    let config_directory = xdg.path().join("rejentt");
     fs::create_dir_all(&config_directory).unwrap();
     let model_config = config_directory.join("config.toml");
     fs::write(
@@ -443,7 +443,7 @@ fn setup_status_redacts_saved_credentials_and_writes_nothing_to_the_workspace() 
     assert!(!visible.contains(secret), "{visible}");
     assert!(!workspace
         .path()
-        .join(".config/krypper/config.toml")
+        .join(".config/rejentt/config.toml")
         .exists());
 
     let json = command(Some(workspace.path()), &["setup", "--status", "--json"])
@@ -459,7 +459,7 @@ fn setup_status_redacts_saved_credentials_and_writes_nothing_to_the_workspace() 
 fn setup_status_json_matches_manual_routing_snapshot() {
     let workspace = TempDir::new();
     let xdg = TempDir::new();
-    let config_directory = xdg.path().join("krypper");
+    let config_directory = xdg.path().join("rejentt");
     fs::create_dir_all(&config_directory).unwrap();
     fs::write(
         config_directory.join("config.toml"),
@@ -469,7 +469,7 @@ fn setup_status_json_matches_manual_routing_snapshot() {
 
     let output = command(Some(workspace.path()), &["setup", "--status", "--json"])
         .env("XDG_CONFIG_HOME", xdg.path())
-        .env_remove("KRYPPER_CONFIG")
+        .env_remove("REJENTT_CONFIG")
         .env_remove("OPENAI_API_KEY")
         .output()
         .expect("show status JSON for the saved manual route");
@@ -492,7 +492,7 @@ fn setup_status_json_matches_manual_routing_snapshot() {
 fn setup_status_reports_readiness_for_a_saved_provider_profile() {
     let workspace = TempDir::new();
     let xdg = TempDir::new();
-    let config_directory = xdg.path().join("krypper");
+    let config_directory = xdg.path().join("rejentt");
     fs::create_dir_all(&config_directory).unwrap();
     let config_path = config_directory.join("config.toml");
     let profiles_path = config_directory.join("provider-profiles.json");
@@ -515,9 +515,9 @@ fn setup_status_reports_readiness_for_a_saved_provider_profile() {
 
     let output = command(Some(workspace.path()), &["setup", "--status", "--json"])
         .env("XDG_CONFIG_HOME", xdg.path())
-        .env_remove("KRYPPER_CONFIG")
+        .env_remove("REJENTT_CONFIG")
         .env(
-            "KRYPPER_PROVIDER_MY_WORKER_API_KEY",
+            "REJENTT_PROVIDER_MY_WORKER_API_KEY",
             "private-profile-secret",
         )
         .output()
@@ -537,7 +537,7 @@ fn setup_status_reports_readiness_for_a_saved_provider_profile() {
 fn setup_routing_mode_is_per_user_and_automatic_task_fails_before_provider_access_without_probe() {
     let workspace = TempDir::new();
     let xdg = TempDir::new();
-    let config_directory = xdg.path().join("krypper");
+    let config_directory = xdg.path().join("rejentt");
     fs::create_dir_all(&config_directory).unwrap();
     let model_config = config_directory.join("config.toml");
     fs::write(
@@ -579,7 +579,7 @@ fn setup_routing_mode_is_per_user_and_automatic_task_fails_before_provider_acces
             workspace.path().to_str().unwrap(),
         ],
     )
-    .env("KRYPPER_CONFIG", &model_config)
+    .env("REJENTT_CONFIG", &model_config)
     .env("XDG_CONFIG_HOME", xdg.path())
     .output()
     .expect("reject automatic routing without current probe evidence");
@@ -606,7 +606,7 @@ fn setup_routing_mode_is_per_user_and_automatic_task_fails_before_provider_acces
 fn unsupported_argument_prints_error_and_usage() {
     let output = run(None, &["--unsupported"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("usage: krypper"));
+    assert!(stderr(&output).contains("usage: rejentt"));
     assert!(stderr(&output).contains("error: unrecognized arguments: --unsupported"));
 }
 
@@ -625,7 +625,7 @@ fn help_and_option_terminators_follow_the_command_parser_rules() {
     assert!(show.status.success());
     assert_eq!(stdout(&show), "leading option\n");
     assert!(help.status.success());
-    assert!(stdout(&help).contains("usage: krypper write"));
+    assert!(stdout(&help).contains("usage: rejentt write"));
     assert!(help.stderr.is_empty());
     assert!(write.status.success());
     assert_eq!(
@@ -687,10 +687,10 @@ fn write_missing_path_and_text_errors_print_usage_and_exit_two() {
     let missing_text = run(Some(directory.path()), &["write", "note.txt"]);
 
     assert_eq!(missing_path.status.code(), Some(2));
-    assert!(stderr(&missing_path).contains("usage: krypper write"));
+    assert!(stderr(&missing_path).contains("usage: rejentt write"));
     assert!(stderr(&missing_path).contains("the following arguments are required: path"));
     assert_eq!(missing_text.status.code(), Some(2));
-    assert!(stderr(&missing_text).contains("usage: krypper write"));
+    assert!(stderr(&missing_text).contains("usage: rejentt write"));
     assert!(stderr(&missing_text).contains("text is required"));
     assert!(!directory.path().join("note.txt").exists());
 }
@@ -775,7 +775,7 @@ fn show_rejects_missing_directories_invalid_utf8_and_oversized_files() {
     assert!(stderr(&large).contains("file exceeds 1 MiB"));
     for result in [&missing, &not_file, &invalid, &large] {
         assert_eq!(result.status.code(), Some(2));
-        assert!(stderr(result).contains("usage: krypper show"));
+        assert!(stderr(result).contains("usage: rejentt show"));
     }
 }
 
@@ -954,7 +954,7 @@ fn write_stdin_rejects_oversize_invalid_utf8_and_extra_text_before_creation() {
     assert!(stderr(&extra).contains("extra text is not allowed with --stdin"));
     for result in [&too_large, &invalid, &extra] {
         assert_eq!(result.status.code(), Some(2));
-        assert!(stderr(result).contains("usage: krypper write"));
+        assert!(stderr(result).contains("usage: rejentt write"));
     }
     for name in ["large.txt", "invalid.txt", "extra.txt"] {
         assert!(!directory.path().join(name).exists());
@@ -3647,7 +3647,7 @@ fn write_user_config(directory: &TempDir, text: &str) -> PathBuf {
 
 fn task_command_with_config(directory: &TempDir, config: &Path, args: &[&str]) -> TestCommand {
     let mut task = command(Some(directory.path()), args);
-    task.env("KRYPPER_CONFIG", config);
+    task.env("REJENTT_CONFIG", config);
     for name in ["OPENAI_API_KEY", "GEMINI_API_KEY"] {
         task.env_remove(name);
     }
@@ -3990,7 +3990,7 @@ fn context_command_can_print_a_bounded_opt_in_rust_module_map() {
 fn context_command_help_and_missing_goal_are_bounded() {
     let help = run(None, &["context", "--help"]);
     assert!(help.status.success());
-    assert!(stdout(&help).contains("usage: krypper context [-h] --goal GOAL"));
+    assert!(stdout(&help).contains("usage: rejentt context [-h] --goal GOAL"));
     assert!(stdout(&help).contains("--repository-map"));
     assert!(stdout(&help).contains("makes no model request"));
 
@@ -4272,7 +4272,7 @@ fn task_history_recovers_disconnected_stdout_from_saved_pause_without_replay() {
         "{}",
         stderr(&disconnected)
     );
-    assert!(stderr(&disconnected).contains("krypper: error:"));
+    assert!(stderr(&disconnected).contains("rejentt: error:"));
     assert!(disconnected.stdout.is_empty());
     let saved_bytes = fs::read(&checkpoint).expect("pause survived the disconnected stdout");
     let first = workspace.join("first.txt");

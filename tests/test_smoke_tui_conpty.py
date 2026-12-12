@@ -179,10 +179,10 @@ class ConptySmokeHarness(TestCase):
             patch.object(SMOKE, "input_mode", return_value=7),
             patch.object(SMOKE.subprocess, "run", return_value=Mock(returncode=41)) as run,
         ):
-            self.assertEqual(SMOKE.run_console_child(Path("krypper-tui.exe")), 41)
+            self.assertEqual(SMOKE.run_console_child(Path("rejentt-tui.exe")), 41)
         self.assertEqual(open_device.call_args_list, [call("CONIN$", flags), call("CONOUT$", flags)])
         run.assert_called_once_with(
-            ["krypper-tui.exe", "--take-terminal"], stdin=7, stdout=8, stderr=8,
+            ["rejentt-tui.exe", "--take-terminal"], stdin=7, stdout=8, stderr=8,
             timeout=55, check=False,
         )
         self.assertEqual(close_device.call_args_list, [call(8), call(7)])
@@ -198,5 +198,5 @@ class ConptySmokeHarness(TestCase):
             patch.object(SMOKE.subprocess, "run", return_value=Mock(returncode=0)),
         ):
             with self.assertRaisesRegex(AssertionError, "expected 0x13, got 0x17"):
-                SMOKE.run_console_child(Path("krypper-tui.exe"), no_echo=True)
+                SMOKE.run_console_child(Path("rejentt-tui.exe"), no_echo=True)
         self.assertEqual(kernel.SetConsoleMode.call_args_list, [call(73, 0x13), call(73, 0x17)])

@@ -35,7 +35,7 @@ impl std::fmt::Display for ConfiguredModelSelectionError {
         match self {
             Self::Config(cause) => std::fmt::Display::fmt(cause, formatter),
             Self::ProfileFromOverride => formatter.write_str(
-                "custom provider profiles can be selected from the per-user model config or with explicit --provider, not from KRYPPER_CONFIG",
+                "custom provider profiles can be selected from the per-user model config or with explicit --provider, not from REJENTT_CONFIG",
             ),
         }
     }
@@ -54,7 +54,7 @@ pub(super) fn configured_model_defaults(
     error: &mut dyn Write,
 ) -> Result<Option<ModelDefaults>, ConfiguredModelSelectionError> {
     let Some(path) = config_path(
-        std::env::var_os("KRYPPER_CONFIG"),
+        std::env::var_os("REJENTT_CONFIG"),
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
     )
@@ -79,7 +79,7 @@ pub(super) fn configured_model_defaults(
     }
     let _ = writeln!(
         error,
-        "krypper: using model '{}' (provider: {}) from {}; pass --no-config to ignore it",
+        "rejentt: using model '{}' (provider: {}) from {}; pass --no-config to ignore it",
         defaults.model,
         defaults.provider.as_deref().unwrap_or("ollama"),
         defaults.path.display()
@@ -409,7 +409,7 @@ impl CredentialResolver {
                     .map(|paths| load_credentials(&paths.nvidia_nim_credentials()))
                     .transpose()
                     .map_err(|_| {
-                        "cannot read saved credentials; run `krypper setup --status` to inspect"
+                        "cannot read saved credentials; run `rejentt setup --status` to inspect"
                     })?
                     .flatten();
                 configured_value_from_sources(
@@ -453,7 +453,7 @@ impl CredentialResolver {
     fn load(&mut self) -> Result<(), &'static str> {
         if self.loaded {
             return if self.load_failed {
-                Err("cannot read saved credentials; run `krypper setup --status` to inspect")
+                Err("cannot read saved credentials; run `rejentt setup --status` to inspect")
             } else {
                 Ok(())
             };
@@ -470,7 +470,7 @@ impl CredentialResolver {
             }
             Err(_) => {
                 self.load_failed = true;
-                Err("cannot read saved credentials; run `krypper setup --status` to inspect")
+                Err("cannot read saved credentials; run `rejentt setup --status` to inspect")
             }
         }
     }
@@ -536,11 +536,11 @@ mod credential_precedence_tests {
         let directory = TempDir::new();
         let _config_home = RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", directory.path());
         let _without_nvidia = RestoreEnvironmentVariable::remove(NVIDIA_NIM_API_KEY);
-        let _without_custom = RestoreEnvironmentVariable::remove("KRYPPER_PROVIDER_NVIDIA_API_KEY");
+        let _without_custom = RestoreEnvironmentVariable::remove("REJENTT_PROVIDER_NVIDIA_API_KEY");
         let paths = user_settings_paths().unwrap();
         let mut other = CredentialStore::empty();
         other.insert(
-            "KRYPPER_PROVIDER_NVIDIA_API_KEY",
+            "REJENTT_PROVIDER_NVIDIA_API_KEY",
             "synthetic-custom-key".to_owned(),
         );
         save_credentials(&paths.credentials, &mut other).unwrap();
@@ -561,7 +561,7 @@ mod credential_precedence_tests {
         );
         assert_eq!(
             resolver
-                .required("KRYPPER_PROVIDER_NVIDIA_API_KEY", "missing")
+                .required("REJENTT_PROVIDER_NVIDIA_API_KEY", "missing")
                 .unwrap(),
             "synthetic-custom-key"
         );
@@ -579,7 +579,7 @@ mod credential_precedence_tests {
         let directory = TempDir::new();
         let _config_home = RestoreEnvironmentVariable::set("XDG_CONFIG_HOME", directory.path());
         let _gateway_id = RestoreEnvironmentVariable::remove("CLOUDFLARE_AI_GATEWAY_ID");
-        let path = directory.path().join("krypper/credentials.json");
+        let path = directory.path().join("rejentt/credentials.json");
         let legacy = serde_json::to_vec(&std::collections::BTreeMap::from([(
             "CLOUDFLARE_AI_GATEWAY_ID",
             "legacy-gateway-id",
@@ -590,7 +590,7 @@ mod credential_precedence_tests {
         let mut resolver = CredentialResolver::new(true);
         assert_eq!(
             resolver.optional("CLOUDFLARE_AI_GATEWAY_ID", "gateway ID must be valid UTF-8"),
-            Err("cannot read saved credentials; run `krypper setup --status` to inspect")
+            Err("cannot read saved credentials; run `rejentt setup --status` to inspect")
         );
     }
 }

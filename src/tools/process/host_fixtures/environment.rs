@@ -10,7 +10,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_environment_and_network_carry_no_host_secrets() {
     let Some(host) = gate("real_sandbox_environment_and_network_carry_no_host_secrets") else {
         return;
@@ -19,7 +19,7 @@ fn real_sandbox_environment_and_network_carry_no_host_secrets() {
     let _environment_lock = lock_environment();
     let secret = format!("secret-canary-{}", Uuid::new_v4());
     let _github_token = RestoreEnvironmentVariable::set("GITHUB_TOKEN", &secret);
-    let _secret_canary = RestoreEnvironmentVariable::set("KRYPPER_TEST_SECRET_CANARY", &secret);
+    let _secret_canary = RestoreEnvironmentVariable::set("REJENTT_TEST_SECRET_CANARY", &secret);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let canary_address = listener.local_addr().unwrap();
     assert!(
@@ -33,7 +33,7 @@ fn real_sandbox_environment_and_network_carry_no_host_secrets() {
     assert_eq!(std::env::var("CARGO_PROFILE_DEV_DEBUG").unwrap(), "0");
     assert_eq!(std::env::var("CARGO_PROFILE_TEST_DEBUG").unwrap(), "0");
     assert_eq!(std::env::var("CARGO_INCREMENTAL").unwrap(), "0");
-    for name in ["GITHUB_TOKEN", "KRYPPER_TEST_SECRET_CANARY", "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS"] {
+    for name in ["GITHUB_TOKEN", "REJENTT_TEST_SECRET_CANARY", "SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS"] {
         assert!(std::env::var(name).is_err(), "{name} leaked into the sandbox");
     }
     assert!(std::net::TcpStream::connect_timeout(
@@ -59,7 +59,7 @@ fn real_sandbox_environment_and_network_carry_no_host_secrets() {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_sandbox_cleanup_releases_state_for_the_next_run() {
     let Some(host) = gate("real_sandbox_cleanup_releases_state_for_the_next_run") else {
         return;

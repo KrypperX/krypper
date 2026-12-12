@@ -447,7 +447,7 @@ mod offline_read_only_exec_action_tests {
     #[test]
     fn argv_bounds_are_checked_before_cloning_into_the_typed_request() {
         let too_many_arguments =
-            vec!["x"; krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS + 1];
+            vec!["x"; rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENTS + 1];
         assert!(matches!(
             parse(
                 json!({"executable":"cargo", "argv":too_many_arguments, "working_directory":"."})
@@ -456,7 +456,7 @@ mod offline_read_only_exec_action_tests {
         ));
 
         let too_long =
-            "x".repeat(krypper_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES + 1);
+            "x".repeat(rejentt_sandbox::runner_contract::MAX_READ_ONLY_EXEC_ARGUMENT_BYTES + 1);
         assert!(matches!(
             parse(json!({"executable":"cargo", "argv":[too_long], "working_directory":"."})),
             Err(ModelError::InvalidArguments(_))

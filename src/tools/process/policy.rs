@@ -4,8 +4,8 @@ use crate::tools::process_profile::ProcessProfile;
 use crate::tools::FileIdentity;
 #[cfg(target_os = "linux")]
 use crate::tools::{capture_workspace_root_at, WorkspaceRoot};
-use krypper_sandbox::OfflineReadOnlyExecRequest;
-use krypper_sandbox::{ProfileLimits, RunLimits, ValidatedExecutionRequirements};
+use rejentt_sandbox::OfflineReadOnlyExecRequest;
+use rejentt_sandbox::{ProfileLimits, RunLimits, ValidatedExecutionRequirements};
 #[cfg(all(test, target_os = "linux"))]
 use std::ffi::OsString;
 #[cfg(target_os = "linux")]
@@ -254,7 +254,7 @@ impl OfflineCargoPolicy {
             .execution_requirements()
             .cloned()
             .ok_or("process profile has no validated requirements")?;
-        let environment = krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
+        let environment = rejentt_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
@@ -273,9 +273,9 @@ impl OfflineCargoPolicy {
         requirements: ValidatedExecutionRequirements,
     ) -> Result<ProcessPolicyFacts, &'static str> {
         let workspace_cwd =
-            krypper_sandbox::runner_contract::workspace_cwd_path(requirements.working_directory())
+            rejentt_sandbox::runner_contract::workspace_cwd_path(requirements.working_directory())
                 .ok_or("process working directory is invalid")?;
-        let environment = krypper_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
+        let environment = rejentt_sandbox::OFFLINE_CARGO_TEST_ENVIRONMENT
             .iter()
             .map(|(name, value)| {
                 (
@@ -297,10 +297,10 @@ impl OfflineCargoPolicy {
         environment: Vec<(String, String)>,
     ) -> Result<ProcessPolicyFacts, &'static str> {
         let profile_limits = self.profile.limits();
-        let profile_limits = if krypper_sandbox::runner_contract::is_read_only_exec_profile_id(
+        let profile_limits = if rejentt_sandbox::runner_contract::is_read_only_exec_profile_id(
             requirements.profile_id(),
         ) || requirements.workspace()
-            == krypper_sandbox::WorkspaceRequirement::BoundedCopyV1
+            == rejentt_sandbox::WorkspaceRequirement::BoundedCopyV1
         {
             requirements.profile_limits()
         } else {
@@ -323,8 +323,8 @@ impl OfflineCargoPolicy {
         #[cfg(not(target_os = "linux"))]
         let (toolchain_identity, registry_identity) = (None, None);
         let executable = match requirements.executable() {
-            krypper_sandbox::SandboxExecutable::Cargo => "/toolchain/bin/cargo",
-            krypper_sandbox::SandboxExecutable::Rustc => "/toolchain/bin/rustc",
+            rejentt_sandbox::SandboxExecutable::Cargo => "/toolchain/bin/cargo",
+            rejentt_sandbox::SandboxExecutable::Rustc => "/toolchain/bin/rustc",
         };
         Ok(ProcessPolicyFacts {
             profile_version: requirements.version(),

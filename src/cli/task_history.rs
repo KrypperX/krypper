@@ -18,7 +18,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub(super) const USAGE: &str =
-    "usage: krypper task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR] [--cursor-errors json]";
+    "usage: rejentt task-history [-h] CHECKPOINT [--format snapshot|events] [--limit N] [--after CURSOR] [--cursor-errors json]";
 
 // V1 binds a checkpoint digest and positions; v2 binds session/task IDs,
 // independent positions, and an acknowledged projected-history digest.
@@ -383,7 +383,7 @@ fn history_prefix_digest(
     let activity = task.activity_history().get(..activity_count)?;
 
     let mut lifecycle_context = Context::new(&SHA256);
-    lifecycle_context.update(b"krypper:task-history-cursor:v2:lifecycle\0");
+    lifecycle_context.update(b"rejentt:task-history-cursor:v2:lifecycle\0");
     lifecycle_context.update(&[PAGE_VERSION]);
     lifecycle_context.update(session.id().as_bytes());
     lifecycle_context.update(task_id.as_bytes());
@@ -395,7 +395,7 @@ fn history_prefix_digest(
     )?;
 
     let mut activity_context = Context::new(&SHA256);
-    activity_context.update(b"krypper:task-history-cursor:v2:activity\0");
+    activity_context.update(b"rejentt:task-history-cursor:v2:activity\0");
     activity_context.update(&[PAGE_VERSION]);
     activity_context.update(session.id().as_bytes());
     activity_context.update(task_id.as_bytes());
@@ -409,7 +409,7 @@ fn history_prefix_digest(
     let lifecycle_digest = lifecycle_context.finish();
     let activity_digest = activity_context.finish();
     let mut combined = Context::new(&SHA256);
-    combined.update(b"krypper:task-history-cursor:v2\0");
+    combined.update(b"rejentt:task-history-cursor:v2\0");
     combined.update(session.id().as_bytes());
     combined.update(task_id.as_bytes());
     combined.update(&positions.0.to_be_bytes());

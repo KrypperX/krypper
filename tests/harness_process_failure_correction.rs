@@ -1,14 +1,14 @@
-use krypper::harness::execution::{
+use rejentt::harness::execution::{
     run_goal_turn_with_process_failure_correction, GoalTurnStopReason,
     ProcessFailureCorrectionError, ProcessFailureCorrectionResult, WorkspaceAction,
     WorkspaceObservation,
 };
-use krypper::harness::verification::{
+use rejentt::harness::verification::{
     CompletionCheckEvidence, CompletionCheckEvidenceStatus, CompletionEvidenceSource,
     RequiredCompletionCheck,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
-use krypper::WorkspacePlanError;
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
+use rejentt::WorkspacePlanError;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -23,7 +23,7 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn new() -> Self {
-        let root = test_support::TempDir::with_prefix("krypper-process-failure-correction-");
+        let root = test_support::TempDir::with_prefix("rejentt-process-failure-correction-");
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).expect("create fixture workspace");
         Self {

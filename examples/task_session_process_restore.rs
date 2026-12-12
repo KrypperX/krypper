@@ -1,4 +1,4 @@
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};

@@ -534,7 +534,7 @@ pub(crate) fn is_credential_name(name: &str) -> bool {
 
 fn profile_credential_name_is_valid(name: &str) -> bool {
     let Some(profile_id) = name
-        .strip_prefix("KRYPPER_PROVIDER_")
+        .strip_prefix("REJENTT_PROVIDER_")
         .and_then(|name| name.strip_suffix("_API_KEY"))
     else {
         return false;
@@ -638,9 +638,9 @@ mod tests {
             }
         }
         assert!(!is_credential_name("UNKNOWN_PROVIDER_API_KEY"));
-        assert!(is_credential_name("KRYPPER_PROVIDER_MY_WORKER_API_KEY"));
-        assert!(!is_credential_name("KRYPPER_PROVIDER_1WORKER_API_KEY"));
-        assert!(!is_credential_name("KRYPPER_PROVIDER_MY__WORKER_API_KEY"));
-        assert!(!is_credential_name("KRYPPER_PROVIDER_MY_WORKER_SECRET"));
+        assert!(is_credential_name("REJENTT_PROVIDER_MY_WORKER_API_KEY"));
+        assert!(!is_credential_name("REJENTT_PROVIDER_1WORKER_API_KEY"));
+        assert!(!is_credential_name("REJENTT_PROVIDER_MY__WORKER_API_KEY"));
+        assert!(!is_credential_name("REJENTT_PROVIDER_MY_WORKER_SECRET"));
     }
 }

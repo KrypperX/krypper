@@ -51,7 +51,7 @@ fn process_output_delta_round_trips_correlation_stream_and_raw_bytes() {
 
 #[test]
 fn process_output_observer_maps_supervisor_chunks_and_preserves_run_correlation() {
-    use krypper_sandbox::ProcessOutputObserver;
+    use rejentt_sandbox::ProcessOutputObserver;
     use std::ops::ControlFlow;
     use uuid::Uuid;
 
@@ -62,7 +62,7 @@ fn process_output_observer_maps_supervisor_chunks_and_preserves_run_correlation(
     let mut observer =
         ProcessOutputEventObserver::new(&mut emitter, "item", task_id, turn_id).unwrap();
     assert_eq!(
-        observer.on_output(krypper_sandbox::ProcessOutputChunk {
+        observer.on_output(rejentt_sandbox::ProcessOutputChunk {
             run_id,
             sequence: 7,
             stream: ProcessOutputStream::Stderr,
@@ -91,7 +91,7 @@ fn process_output_observer_maps_supervisor_chunks_and_preserves_run_correlation(
 
 #[test]
 fn failed_process_output_delivery_is_saved_and_stops_observation() {
-    use krypper_sandbox::ProcessOutputObserver;
+    use rejentt_sandbox::ProcessOutputObserver;
     use std::ops::ControlFlow;
     use uuid::Uuid;
 
@@ -100,7 +100,7 @@ fn failed_process_output_delivery_is_saved_and_stops_observation() {
         ProcessOutputEventObserver::new(&mut emitter, "item", Uuid::new_v4(), Uuid::new_v4())
             .unwrap();
     assert_eq!(
-        observer.on_output(krypper_sandbox::ProcessOutputChunk {
+        observer.on_output(rejentt_sandbox::ProcessOutputChunk {
             run_id: Uuid::new_v4(),
             sequence: 1,
             stream: ProcessOutputStream::Stdout,

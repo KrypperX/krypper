@@ -326,7 +326,7 @@ pub(super) fn run_task_turns(
                                 });
                                 if let Err(cause) = writeln!(
                                     writers.diagnostic(),
-                                    "KRYPPER_CONTEXT_COMPACTION {event}"
+                                    "REJENTT_CONTEXT_COMPACTION {event}"
                                 )
                                 .and_then(|()| writers.diagnostic().flush())
                                 {
@@ -341,7 +341,7 @@ pub(super) fn run_task_turns(
                                 if last_reported_selection.as_ref() != Some(&selection) {
                                     let _ = writeln!(
                                         writers.diagnostic(),
-                                        "krypper: selected route {}/{} ({})",
+                                        "rejentt: selected route {}/{} ({})",
                                         selection.provider.as_deref().unwrap_or("unknown"),
                                         selection.model,
                                         selection.reason.as_str()
@@ -352,7 +352,7 @@ pub(super) fn run_task_turns(
                             if let Some(elapsed_ms) = usage_elapsed_ms {
                                 let event = model_usage_diagnostic(decisions, elapsed_ms, usage);
                                 if let Err(cause) =
-                                    writeln!(writers.diagnostic(), "KRYPPER_MODEL_USAGE {event}")
+                                    writeln!(writers.diagnostic(), "REJENTT_MODEL_USAGE {event}")
                                         .and_then(|()| writers.diagnostic().flush())
                                 {
                                     record_output_error(&mut output_error, cause);
@@ -1080,7 +1080,7 @@ mod text_stream_tests {
         uuid::Uuid,
         crate::test_support::TempDir,
     ) {
-        let workspace = crate::test_support::TempDir::with_prefix("krypper-cli-text-stream-");
+        let workspace = crate::test_support::TempDir::with_prefix("rejentt-cli-text-stream-");
         let mut session = TaskSession::new_in_workspace(workspace.path()).expect("bind workspace");
         let (task_id, turn_id) = {
             let task = session.create_task("render the provider preview");
@@ -1491,7 +1491,7 @@ mod text_stream_tests {
             let stderr = String::from_utf8(stderr).unwrap();
             let lines: Vec<_> = stderr
                 .lines()
-                .filter_map(|s| s.strip_prefix("KRYPPER_MODEL_USAGE "))
+                .filter_map(|s| s.strip_prefix("REJENTT_MODEL_USAGE "))
                 .collect();
             assert_eq!(lines.len(), usize::from(diagnostic));
             if let Some(line) = lines.first() {
@@ -1619,7 +1619,7 @@ mod text_stream_tests {
         );
         assert!(!String::from_utf8(stderr)
             .unwrap()
-            .contains("KRYPPER_MODEL_USAGE "));
+            .contains("REJENTT_MODEL_USAGE "));
     }
 
     #[derive(Default)]
@@ -1805,7 +1805,7 @@ mod text_stream_tests {
 
     #[test]
     fn task_model_usage_failure_retains_the_normal_pause_confirmation() {
-        let root = crate::test_support::TempDir::with_prefix("krypper-usage-report-");
+        let root = crate::test_support::TempDir::with_prefix("rejentt-usage-report-");
         let checkpoint = root.path().join("paused.json");
         let source = ModelDecisionSource::from_source_for_test(
             AdapterId::new("usage-pause-report"),
@@ -1863,7 +1863,7 @@ mod text_stream_tests {
     #[test]
     fn task_model_usage_delivery_failure_preserves_success_and_pause_checkpoint() {
         for accepted_pause in [false, true] {
-            let root = crate::test_support::TempDir::with_prefix("krypper-usage-checkpoint-");
+            let root = crate::test_support::TempDir::with_prefix("rejentt-usage-checkpoint-");
             let checkpoint = root.path().join("paused.json");
             let mut stdout = BrokenJsonlWriter { writes: 0 };
             let mut stderr = Vec::new();
@@ -1900,7 +1900,7 @@ mod text_stream_tests {
                 .expect("usage output failure remains visible to the caller");
             assert!(error.to_string().contains("JSONL consumer disconnected"));
             let diagnostic = String::from_utf8(stderr).unwrap();
-            assert_eq!(diagnostic.matches("KRYPPER_MODEL_USAGE ").count(), 1);
+            assert_eq!(diagnostic.matches("REJENTT_MODEL_USAGE ").count(), 1);
             assert!(stdout.writes >= 1);
             let state = session.get_task(task).unwrap().state();
             if accepted_pause {
@@ -1945,7 +1945,7 @@ mod text_stream_tests {
     #[test]
     fn cli_text_stream_saves_pause_checkpoint_before_returning_writer_failure() {
         let checkpoint_dir =
-            crate::test_support::TempDir::with_prefix("krypper-cli-text-checkpoint-");
+            crate::test_support::TempDir::with_prefix("rejentt-cli-text-checkpoint-");
         let checkpoint_path = checkpoint_dir.path().join("paused-task.json");
         let mut stdout = BrokenJsonlWriter { writes: 0 };
         let (run, session, task_id, calls, workspace) =

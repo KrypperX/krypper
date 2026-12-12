@@ -94,7 +94,7 @@ impl std::error::Error for PermissionModeSettingsError {
 
 /// Load the permission preference from its dedicated per-user file.
 ///
-/// This deliberately does not use `KRYPPER_CONFIG`, which may point into a
+/// This deliberately does not use `REJENTT_CONFIG`, which may point into a
 /// project. A missing file means the conservative Ask mode.
 pub(in crate::cli) fn load_permission_mode(
     path: &Path,

@@ -1,4 +1,4 @@
-//! Optional user-level defaults for `krypper task`.
+//! Optional user-level defaults for `rejentt task`.
 //!
 //! The file accepts top-level string assignments and TOML comments. Credentials
 //! are kept in a separate per-user credential store; environment variables
@@ -16,7 +16,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
-const CONFIG_DIRECTORY: &str = "krypper";
+const CONFIG_DIRECTORY: &str = "rejentt";
 const CONFIG_FILE: &str = "config.toml";
 
 /// Configuration failures retain I/O causes, but never retain TOML input or values.
@@ -45,7 +45,7 @@ pub(super) enum ConfigLoadError {
 impl std::fmt::Display for ConfigLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RelativeExplicitPath => f.write_str("KRYPPER_CONFIG must be an absolute path"),
+            Self::RelativeExplicitPath => f.write_str("REJENTT_CONFIG must be an absolute path"),
             Self::Io { path, source } => write!(
                 f,
                 "cannot read config file '{}': {}",
@@ -176,10 +176,10 @@ struct ParsedConfig {
 
 /// Chooses the configuration file location.
 ///
-/// `KRYPPER_CONFIG` wins, then `XDG_CONFIG_HOME`, then `HOME/.config`. Every
+/// `REJENTT_CONFIG` wins, then `XDG_CONFIG_HOME`, then `HOME/.config`. Every
 /// location must be an absolute path; empty values are treated as unset, and a
 /// relative `XDG_CONFIG_HOME` or `HOME` is ignored as the XDG specification
-/// requires. A relative `KRYPPER_CONFIG` is rejected so a typo cannot silently
+/// requires. A relative explicit config path is rejected so a typo cannot silently
 /// select a different file.
 pub(super) fn config_path(
     explicit: Option<OsString>,
@@ -506,7 +506,7 @@ mod tests {
         assert!(matches!(actual, ConfigLoadError::RelativeExplicitPath));
         assert_eq!(
             actual.to_string(),
-            "KRYPPER_CONFIG must be an absolute path"
+            "REJENTT_CONFIG must be an absolute path"
         );
     }
 
@@ -572,11 +572,11 @@ mod tests {
         );
         assert_eq!(
             config_path(None, os("/xdg"), os("/home/u")).unwrap(),
-            Some(PathBuf::from("/xdg/krypper/config.toml"))
+            Some(PathBuf::from("/xdg/rejentt/config.toml"))
         );
         assert_eq!(
             config_path(None, None, os("/home/u")).unwrap(),
-            Some(PathBuf::from("/home/u/.config/krypper/config.toml"))
+            Some(PathBuf::from("/home/u/.config/rejentt/config.toml"))
         );
     }
 
@@ -584,11 +584,11 @@ mod tests {
     fn path_ignores_empty_and_relative_base_directories() {
         assert_eq!(
             config_path(os(""), os(""), os("/home/u")).unwrap(),
-            Some(PathBuf::from("/home/u/.config/krypper/config.toml"))
+            Some(PathBuf::from("/home/u/.config/rejentt/config.toml"))
         );
         assert_eq!(
             config_path(None, os("relative"), os("/home/u")).unwrap(),
-            Some(PathBuf::from("/home/u/.config/krypper/config.toml"))
+            Some(PathBuf::from("/home/u/.config/rejentt/config.toml"))
         );
         assert_eq!(
             config_path(None, os("relative"), os("also/relative")).unwrap(),

@@ -4,7 +4,7 @@
 #[path = "app_server_probe/client.rs"]
 mod client;
 
-use krypper::frontend::FRONTEND_PROTOCOL_VERSION;
+use rejentt::frontend::FRONTEND_PROTOCOL_VERSION;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
@@ -24,7 +24,7 @@ fn sibling_probe() -> Option<PathBuf> {
         return None;
     }
     Some(directory.parent()?.join(format!(
-        "krypper-app-server{}",
+        "rejentt-app-server{}",
         std::env::consts::EXE_SUFFIX
     )))
 }

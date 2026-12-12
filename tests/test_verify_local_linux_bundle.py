@@ -19,11 +19,11 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/verify-local-linux-bundle.py"
 DIRECTORIES = ["bin", "notices", "notices/crossterm", "notices/models-dev"]
 FILES = {
-    "bin/krypper": b"fixture",
-    "bin/krypper-tui": b"fixture",
-    "bin/krypper-sandbox-runner": b"fixture",
+    "bin/rejentt": b"fixture",
+    "bin/rejentt-tui": b"fixture",
+    "bin/rejentt-sandbox-runner": b"fixture",
     "LICENSE": b"fixture",
-    "VERSION": b"krypper 0.1.0\n",
+    "VERSION": b"rejentt 0.1.0\n",
     "SOURCE_COMMIT": b"a" * 40 + b"\n",
     "notices/crossterm/LICENSE": b"fixture",
     "notices/models-dev/LICENSE": b"fixture",
@@ -34,7 +34,7 @@ FILES = {
 @unittest.skipUnless(sys.platform == "linux", "local Linux bundle verifier")
 class LocalLinuxBundleTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="krypper verify bundle ")
+        temporary = tempfile.TemporaryDirectory(prefix="rejentt verify bundle ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.archive = self.root / "local.tar.gz"
@@ -93,7 +93,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
 
     def test_rejects_missing_duplicate_and_unexpected_members(self):
         for mode, options, expected in (
-            ("missing", {"missing": "bin/krypper-tui"}, "required bundle members are missing"),
+            ("missing", {"missing": "bin/rejentt-tui"}, "required bundle members are missing"),
             ("duplicate", {"extra": tarfile.TarInfo("VERSION")}, "duplicate bundle member"),
             ("unknown", {"extra": tarfile.TarInfo("other.txt")}, "unexpected bundle member"),
         ):
@@ -104,7 +104,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
                 self.assertIn(expected, result.stderr)
 
     def test_rejects_link_in_place_of_known_member(self):
-        link = tarfile.TarInfo("bin/krypper")
+        link = tarfile.TarInfo("bin/rejentt")
         link.type = tarfile.SYMTYPE
         link.linkname = "other"
         self.write_archive(missing=link.name, extra=link)
@@ -222,7 +222,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
         spec.loader.exec_module(verifier)
 
         def fail_after_writing(stream, staging):
-            (staging / "bin" / "krypper").write_bytes(b"partial")
+            (staging / "bin" / "rejentt").write_bytes(b"partial")
             raise OSError("simulated temporary storage error")
 
         with patch.object(verifier, "scan_bundle", side_effect=fail_after_writing):
@@ -255,7 +255,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
         staged = Path(result.stdout.rstrip("\n"))
         for directory in [staged, *(staged / name for name in DIRECTORIES)]:
             self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
-        self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])
+        self.assertEqual((staged / "bin" / "rejentt").read_bytes(), FILES["bin/rejentt"])
 
     @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
     def test_stage_cleanup_with_umask_that_masks_owner_read(self):
@@ -287,7 +287,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
         self.assertTrue(result.stdout.endswith(b"\n"))
         staged = Path(os.fsdecode(result.stdout[:-1]))
         self.assertEqual(staged.parent, parent)
-        self.assertEqual((staged / "bin" / "krypper").read_bytes(), FILES["bin/krypper"])
+        self.assertEqual((staged / "bin" / "rejentt").read_bytes(), FILES["bin/rejentt"])
 
 
     def test_stage_cleanup_when_unbuffered_output_accepts_only_a_partial_path(self):
@@ -319,7 +319,9 @@ class LocalLinuxBundleTest(unittest.TestCase):
         if not native or os.geteuid() == 0:
             self.skipTest("requires an unprivileged native Linux package host")
         files = FILES.copy()
-        for name in ("bin/krypper", "bin/krypper-tui", "bin/krypper-sandbox-runner"):
+        for name in (
+            "bin/rejentt", "bin/rejentt-tui", "bin/rejentt-sandbox-runner",
+        ):
             machine = (183 if native == 62 else 62) if wrong_target else native
             files[name] = struct.pack(
                 "<16sHHIQQQIHHHHHH",
@@ -398,7 +400,7 @@ class LocalLinuxBundleTest(unittest.TestCase):
             with patch.object(verifier.shutil, "rmtree", wraps=verifier.shutil.rmtree) as cleanup:
                 verifier.install_bundle(snapshot, prefix)
             cleanup.assert_not_called()
-        self.assertTrue((prefix / "bin" / "krypper").is_file())
+        self.assertTrue((prefix / "bin" / "rejentt").is_file())
         self.assertEqual(set(self.root.iterdir()), {self.archive, prefix})
 
 

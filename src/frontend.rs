@@ -17,13 +17,13 @@ use uuid::Uuid;
 pub const FRONTEND_PROTOCOL_VERSION: u16 = 1;
 
 /// Capability for bounded, metadata-only TaskSession history pages.
-pub const TASK_HISTORY_CAPABILITY: &str = "krypper.task-history.v1";
+pub const TASK_HISTORY_CAPABILITY: &str = "rejentt.task-history.v1";
 
 /// Capability for a metadata-only point-in-time task snapshot.
-pub const TASK_SNAPSHOT_CAPABILITY: &str = "krypper.task-snapshot.v1";
+pub const TASK_SNAPSHOT_CAPABILITY: &str = "rejentt.task-snapshot.v1";
 
 /// Capability for metadata-only terminal task outcomes, not saved pauses.
-pub const TASK_TERMINAL_OUTCOME_CAPABILITY: &str = "krypper.task-terminal-outcome.v1";
+pub const TASK_TERMINAL_OUTCOME_CAPABILITY: &str = "rejentt.task-terminal-outcome.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -249,10 +249,10 @@ impl FrontendProtocol {
     /// earlier running turn stopped, or that the task was saved.
     ///
     /// ```
-    /// use krypper::frontend::{
+    /// use rejentt::frontend::{
     ///     FrontendProtocol, FRONTEND_PROTOCOL_VERSION, TASK_SNAPSHOT_CAPABILITY,
     /// };
-    /// use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    /// use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
     ///
     /// let client = FrontendProtocol::negotiate(
     ///     FRONTEND_PROTOCOL_VERSION, &[TASK_SNAPSHOT_CAPABILITY], &[],

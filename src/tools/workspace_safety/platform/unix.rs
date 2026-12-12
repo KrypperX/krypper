@@ -469,7 +469,7 @@ mod rename_tests {
 
     #[test]
     fn reports_committed_when_directory_sync_fails_after_rename() {
-        let directory = TempDir::with_prefix("krypper-rename-sync-");
+        let directory = TempDir::with_prefix("rejentt-rename-sync-");
         let staged = directory.join(".staged");
         let target = directory.join("target");
         fs::write(&staged, b"new").unwrap();

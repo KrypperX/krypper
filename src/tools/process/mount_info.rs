@@ -247,12 +247,12 @@ mod tests {
     #[test]
     fn nested_bind_mount_alias_to_private_settings_overlaps_workspace() {
         let input = format!(
-            "{ROOT_MOUNT}2 1 8:1 /home/alice/.config/krypper /work/private rw - ext4 /dev/root rw\n"
+            "{ROOT_MOUNT}2 1 8:1 /home/alice/.config/rejentt /work/private rw - ext4 /dev/root rw\n"
         );
         assert!(paths_overlap_with_mounts_from(
             &input,
             "/work",
-            "/home/alice/.config/krypper/offline-process.json"
+            "/home/alice/.config/rejentt/offline-process.json"
         )
         .unwrap());
     }
@@ -260,12 +260,12 @@ mod tests {
     #[test]
     fn bind_mounted_workspace_root_aliases_its_source_tree() {
         let input = format!(
-            "{ROOT_MOUNT}2 1 8:1 /home/alice/.config/krypper /work/project rw - ext4 /dev/root rw\n"
+            "{ROOT_MOUNT}2 1 8:1 /home/alice/.config/rejentt /work/project rw - ext4 /dev/root rw\n"
         );
         assert!(paths_overlap_with_mounts_from(
             &input,
             "/work/project",
-            "/home/alice/.config/krypper/offline-process.json"
+            "/home/alice/.config/rejentt/offline-process.json"
         )
         .unwrap());
     }

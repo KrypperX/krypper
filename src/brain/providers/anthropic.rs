@@ -287,7 +287,7 @@ impl AnthropicDecisionSource {
             ModelProvider::Anthropic
                 .capabilities()
                 .native_decision_streaming
-                && stream_flag_enabled(std::env::var_os("KRYPPER_ANTHROPIC_STREAM").as_deref()),
+                && stream_flag_enabled(std::env::var_os("REJENTT_ANTHROPIC_STREAM").as_deref()),
         )
     }
 
@@ -310,7 +310,7 @@ impl AnthropicDecisionSource {
         let streaming = ModelProvider::Anthropic
             .capabilities()
             .native_decision_streaming
-            && stream_flag_enabled(std::env::var_os("KRYPPER_ANTHROPIC_STREAM").as_deref());
+            && stream_flag_enabled(std::env::var_os("REJENTT_ANTHROPIC_STREAM").as_deref());
         if streaming {
             self.stream_validated_action(goal, observations, project_guidance, cancellation)
         } else {

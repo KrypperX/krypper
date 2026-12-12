@@ -4,7 +4,7 @@ use super::{gate, grant_policy, policy, workspace};
 use std::fs;
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on a provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on a provisioned Linux host"]
 fn real_offline_cargo_behavior_is_preserved_through_the_harness() {
     let Some(host) = gate("real_offline_cargo_behavior_is_preserved_through_the_harness") else {
         return;

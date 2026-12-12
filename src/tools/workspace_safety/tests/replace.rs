@@ -7,7 +7,7 @@ use super::temp_dir;
 
 #[test]
 fn replacement_changes_only_one_exact_match_in_an_existing_file() {
-    let directory = temp_dir("krypper-replace-");
+    let directory = temp_dir("rejentt-replace-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "before exact match after").unwrap();
     let root = WorkspaceRoot {
@@ -34,7 +34,7 @@ fn replacement_changes_only_one_exact_match_in_an_existing_file() {
 fn replacement_preserves_permission_bits_and_replaces_only_the_named_hardlink() {
     use std::os::unix::fs::PermissionsExt;
 
-    let directory = temp_dir("krypper-replace-metadata-");
+    let directory = temp_dir("rejentt-replace-metadata-");
     let path = directory.path();
     let target = path.join("note.txt");
     let other_link = path.join("note-link.txt");
@@ -70,7 +70,7 @@ fn staged_replacement_stays_private_until_it_is_committed() {
     };
     use super::super::types::OriginalFileState;
 
-    let directory = temp_dir("krypper-replace-private-stage-");
+    let directory = temp_dir("rejentt-replace-private-stage-");
     let path = directory.path();
     let target = path.join("note.txt");
     fs::write(&target, "original").unwrap();
@@ -120,7 +120,7 @@ fn staged_replacement_stays_private_until_it_is_committed() {
 fn replacement_rejects_an_existing_advisory_lock() {
     use super::super::syscalls::try_lock_file_exclusive;
 
-    let directory = temp_dir("krypper-replace-locked-");
+    let directory = temp_dir("rejentt-replace-locked-");
     let path = directory.path();
     let target = path.join("note.txt");
     fs::write(&target, "original contents").unwrap();
@@ -151,7 +151,7 @@ fn replacement_rejects_in_process_concurrent_mutation_of_the_same_file() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let directory = temp_dir("krypper-replace-in-process-lock-");
+    let directory = temp_dir("rejentt-replace-in-process-lock-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "first|second").unwrap();
 
@@ -204,10 +204,10 @@ fn replacement_rejects_in_process_concurrent_mutation_of_the_same_file() {
 
 #[test]
 fn replacement_does_not_sweep_unowned_lookalike_temporary_files() {
-    let directory = temp_dir("krypper-replace-stale-temp-");
+    let directory = temp_dir("rejentt-replace-stale-temp-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "before old after").unwrap();
-    let stale_name = ".krypper-replace-00000000-0000-4000-8000-000000000000";
+    let stale_name = ".rejentt-replace-00000000-0000-4000-8000-000000000000";
     fs::write(path.join(stale_name), "leave this file for inspection").unwrap();
     let root = WorkspaceRoot {
         descriptor: DirHandle::from_file(fs::File::open(path).unwrap()),
@@ -230,10 +230,10 @@ fn replacement_does_not_sweep_unowned_lookalike_temporary_files() {
 fn staged_file_cleanup_refuses_to_remove_a_replaced_name() {
     use super::super::syscalls::{stat_at, unlink_created_file};
 
-    let directory = temp_dir("krypper-replace-cleanup-identity-");
+    let directory = temp_dir("rejentt-replace-cleanup-identity-");
     let path = directory.path();
     let parent = DirHandle::from_file(fs::File::open(path).unwrap());
-    let temporary_name = std::ffi::OsStr::new(".krypper-replace-test-id");
+    let temporary_name = std::ffi::OsStr::new(".rejentt-replace-test-id");
     fs::write(path.join(temporary_name), "staged").unwrap();
     let staged = stat_at(&parent, temporary_name).unwrap();
     fs::rename(path.join(temporary_name), path.join("held-staged-inode")).unwrap();
@@ -250,7 +250,7 @@ fn staged_file_cleanup_refuses_to_remove_a_replaced_name() {
 
 #[test]
 fn replacement_accepts_a_result_at_the_one_mib_limit() {
-    let directory = temp_dir("krypper-replace-limit-");
+    let directory = temp_dir("rejentt-replace-limit-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "old").unwrap();
     let root = WorkspaceRoot {
@@ -270,7 +270,7 @@ fn replacement_accepts_a_result_at_the_one_mib_limit() {
 
 #[test]
 fn replacement_rejects_empty_missing_and_ambiguous_matches_without_changes() {
-    let directory = temp_dir("krypper-replace-matches-");
+    let directory = temp_dir("rejentt-replace-matches-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "aaaa").unwrap();
     let root = WorkspaceRoot {
@@ -297,7 +297,7 @@ fn replacement_rejects_empty_missing_and_ambiguous_matches_without_changes() {
 
 #[test]
 fn failed_replacement_keeps_the_original_and_removes_its_partial_stage() {
-    let directory = temp_dir("krypper-replace-write-failure-");
+    let directory = temp_dir("rejentt-replace-write-failure-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "before exact match after").unwrap();
     let root = WorkspaceRoot {
@@ -341,7 +341,7 @@ fn replacement_reports_when_staged_file_cleanup_fails() {
     use super::super::syscalls::{rename_file_at, set_mode, stat_at};
     use super::super::types::OriginalFileState;
 
-    let directory = temp_dir("krypper-replace-cleanup-failure-");
+    let directory = temp_dir("rejentt-replace-cleanup-failure-");
     let path = directory.path();
     fs::write(path.join("note.txt"), "original contents").unwrap();
     let parent = DirHandle::from_file(fs::File::open(path).unwrap());
@@ -400,7 +400,7 @@ fn replacement_reports_commit_when_post_rename_mode_restore_fails() {
     use super::super::syscalls::{rename_file_at, stat_at, unlink_created_file};
     use super::super::types::OriginalFileState;
 
-    let directory = temp_dir("krypper-replace-mode-failure-");
+    let directory = temp_dir("rejentt-replace-mode-failure-");
     let path = directory.path();
     let target = path.join("note.txt");
     fs::write(&target, "original").unwrap();
@@ -445,7 +445,7 @@ fn replacement_reports_commit_when_post_rename_mode_restore_fails() {
 fn replacement_rejects_unsafe_paths_non_regular_files_and_oversize_content() {
     use std::os::unix::fs::symlink;
 
-    let directory = temp_dir("krypper-replace-safety-");
+    let directory = temp_dir("rejentt-replace-safety-");
     let path = directory.path();
     let outside = path.join("outside");
     let workspace = path.join("workspace");

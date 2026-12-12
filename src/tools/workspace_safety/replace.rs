@@ -265,7 +265,7 @@ where
 
     let (temporary_name, temporary_file) = (0..3)
         .find_map(|_| {
-            let name = OsString::from(format!(".krypper-replace-{}", uuid::Uuid::new_v4()));
+            let name = OsString::from(format!(".rejentt-replace-{}", uuid::Uuid::new_v4()));
             match open_at(
                 parent,
                 &name,

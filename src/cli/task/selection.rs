@@ -82,7 +82,7 @@ where
             Ok(Some(configuration)) => configuration,
             Ok(None) => {
                 return Err(TaskOptionError::usage(
-                        "the offline sandbox profile is not configured; run `krypper setup --offline-process --toolchain-root PATH --registry-root PATH`",
+                        "the offline sandbox profile is not configured; run `rejentt setup --offline-process --toolchain-root PATH --registry-root PATH`",
                     ));
             }
             Err(message) => return Err(TaskOptionError::usage(message.to_string())),
@@ -257,7 +257,7 @@ where
         };
         writeln!(
             error,
-            "krypper: selected route {}/{} ({})",
+            "rejentt: selected route {}/{} ({})",
             provider_name,
             resolution.selection.model,
             resolution.selection.reason.as_str()

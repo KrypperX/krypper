@@ -295,7 +295,7 @@ fn cloudflare_chat_profile_uses_compatible_request_and_normalizes_one_action() {
 fn groq_chat_profile_uses_compatible_request_and_normalizes_one_action() {
     let _environment_lock = crate::test_support::lock_environment();
     let _stream_flag =
-        crate::test_support::RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+        crate::test_support::RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let key = "local-groq-test-key";
     let response = compatible_chat_response(vec![compatible_chat_function_call(
         "read_file",
@@ -315,7 +315,7 @@ fn groq_chat_profile_uses_compatible_request_and_normalizes_one_action() {
 fn groq_stream_flag_does_not_enable_a_configured_compatible_profile() {
     let _environment_lock = crate::test_support::lock_environment();
     let _stream_flag =
-        crate::test_support::RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+        crate::test_support::RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "true");
     let key = "local-groq-profile-key";
     let response = compatible_chat_response(vec![compatible_chat_function_call(
         "complete_task",

@@ -5,7 +5,7 @@ use crate::test_support::{lock_environment, RestoreEnvironmentVariable, TempDir}
 use std::fs;
 
 fn settings_paths(directory: &crate::test_support::TempDir) -> UserSettingsPaths {
-    let config = directory.path().join("krypper");
+    let config = directory.path().join("rejentt");
     UserSettingsPaths {
         model: config.join("config.toml"),
         credentials: config.join("credentials.json"),
@@ -313,7 +313,7 @@ fn provider_picker_keeps_the_saved_choice_and_accepts_provider_names() {
         routing_mode: RoutingMode::Manual,
         allow_cross_provider_data_transfer: false,
         fallback_budget_micro_usd: None,
-        path: PathBuf::from("/user/config/krypper/config.toml"),
+        path: PathBuf::from("/user/config/rejentt/config.toml"),
     };
     let mut input = &b"\n"[..];
     let mut output = Vec::new();
@@ -446,13 +446,13 @@ fn setup_status_does_not_render_saved_credential_values() {
         credentials
     };
     let paths = UserSettingsPaths {
-        model: PathBuf::from("/user/config/krypper/config.toml"),
-        credentials: PathBuf::from("/user/config/krypper/credentials.json"),
-        permission_mode: PathBuf::from("/user/config/krypper/permission-mode"),
-        provider_profiles: PathBuf::from("/user/config/krypper/provider-profiles.json"),
-        model_evidence: PathBuf::from("/user/config/krypper/model-evidence.json"),
-        model_evidence_key: PathBuf::from("/user/config/krypper/model-evidence.key"),
-        offline_process: PathBuf::from("/user/config/krypper/offline-process.json"),
+        model: PathBuf::from("/user/config/rejentt/config.toml"),
+        credentials: PathBuf::from("/user/config/rejentt/credentials.json"),
+        permission_mode: PathBuf::from("/user/config/rejentt/permission-mode"),
+        provider_profiles: PathBuf::from("/user/config/rejentt/provider-profiles.json"),
+        model_evidence: PathBuf::from("/user/config/rejentt/model-evidence.json"),
+        model_evidence_key: PathBuf::from("/user/config/rejentt/model-evidence.key"),
+        offline_process: PathBuf::from("/user/config/rejentt/offline-process.json"),
     };
     let defaults = ModelDefaults {
         model: "test-model".to_owned(),
@@ -483,13 +483,13 @@ fn setup_review_hides_credential_values() {
     let mut credentials = CredentialStore::empty();
     credentials.insert("OPENAI_API_KEY", secret.to_owned());
     let paths = UserSettingsPaths {
-        model: PathBuf::from("/user/config/krypper/config.toml"),
-        credentials: PathBuf::from("/user/config/krypper/credentials.json"),
-        permission_mode: PathBuf::from("/user/config/krypper/permission-mode"),
-        provider_profiles: PathBuf::from("/user/config/krypper/provider-profiles.json"),
-        model_evidence: PathBuf::from("/user/config/krypper/model-evidence.json"),
-        model_evidence_key: PathBuf::from("/user/config/krypper/model-evidence.key"),
-        offline_process: PathBuf::from("/user/config/krypper/offline-process.json"),
+        model: PathBuf::from("/user/config/rejentt/config.toml"),
+        credentials: PathBuf::from("/user/config/rejentt/credentials.json"),
+        permission_mode: PathBuf::from("/user/config/rejentt/permission-mode"),
+        provider_profiles: PathBuf::from("/user/config/rejentt/provider-profiles.json"),
+        model_evidence: PathBuf::from("/user/config/rejentt/model-evidence.json"),
+        model_evidence_key: PathBuf::from("/user/config/rejentt/model-evidence.key"),
+        offline_process: PathBuf::from("/user/config/rejentt/offline-process.json"),
     };
     let provider = provider_descriptors()
         .iter()

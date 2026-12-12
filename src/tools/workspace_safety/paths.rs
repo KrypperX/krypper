@@ -112,7 +112,7 @@ pub(crate) fn open_workspace_relative_with_resolved_path(
 }
 
 /// Reject model-controlled mutations beneath repository and Rejentt's legacy
-/// `.krypper` metadata.
+/// `.rejentt` metadata.
 /// Callers still have to use the descriptor walk below: its no-symlink
 /// mutation path rejects aliases instead of following them into protected
 /// directories.
@@ -122,7 +122,7 @@ pub(super) fn validate_workspace_mutation_path(path: &OsStr) -> Result<(), CliEr
     }
 
     if Path::new(path).components().any(|component| {
-        matches!(component, Component::Normal(name) if name == OsStr::new(".git") || name == OsStr::new(".krypper"))
+        matches!(component, Component::Normal(name) if name == OsStr::new(".git") || name == OsStr::new(".rejentt"))
     }) {
         return Err(CliError::WorkspaceMetadataMutationDenied);
     }

@@ -1,7 +1,7 @@
-use krypper::harness::execution::{
+use rejentt::harness::execution::{
     self, GoalTurnError, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::task_lifecycle::{
+use rejentt::task_lifecycle::{
     TaskHistoryTransition, TaskSession, TaskState, TurnActivityAction, TurnActivitySummary,
     TurnOutcome, TurnState,
 };
@@ -11,21 +11,21 @@ use uuid::Uuid;
 
 #[allow(dead_code)]
 fn compatibility_type_paths_are_identical(
-    action: krypper::agent_loop::WorkspaceAction,
-    result: krypper::agent_loop::GoalTurnResult,
-    failure: krypper::agent_loop::DecisionFailureCode,
+    action: rejentt::agent_loop::WorkspaceAction,
+    result: rejentt::agent_loop::GoalTurnResult,
+    failure: rejentt::agent_loop::DecisionFailureCode,
 ) -> (
-    krypper::harness::execution::WorkspaceAction,
-    krypper::harness::execution::GoalTurnResult,
-    krypper::harness::execution::DecisionFailureCode,
+    rejentt::harness::execution::WorkspaceAction,
+    rejentt::harness::execution::GoalTurnResult,
+    rejentt::harness::execution::DecisionFailureCode,
 ) {
     (action, result, failure)
 }
 
 #[allow(dead_code)]
 fn completion_types_keep_the_verification_path(
-    verification: krypper::harness::verification::CompletionVerification,
-) -> krypper::harness::verification::CompletionVerification {
+    verification: rejentt::harness::verification::CompletionVerification,
+) -> rejentt::harness::verification::CompletionVerification {
     verification
 }
 
@@ -39,7 +39,7 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn new() -> Self {
-        let root = test_support::TempDir::with_prefix("krypper-harness-");
+        let root = test_support::TempDir::with_prefix("rejentt-harness-");
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).expect("create task workspace");
         Self {

@@ -1,4 +1,4 @@
-use krypper::harness::context::{
+use rejentt::harness::context::{
     append_repository_context, ContextError, RepositoryContext, RepositoryContextError,
     RepositorySnippet, MAX_REPOSITORY_CONTEXT_BYTES, MAX_REPOSITORY_CONTEXT_JSON_BYTES,
 };
@@ -39,8 +39,8 @@ fn public_harness_context_paths_keep_the_serialized_contract() {
 
 #[test]
 fn advisory_module_map_can_omit_one_large_file_without_relaxing_native_search() {
-    use krypper::harness::repository_map::collect_repository_module_map;
-    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use rejentt::harness::repository_map::collect_repository_module_map;
+    use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
     use std::{fs, path::Path};
 
     let fixture = tempfile::tempdir().unwrap();
@@ -94,8 +94,8 @@ fn advisory_module_map_can_omit_one_large_file_without_relaxing_native_search() 
 
 #[test]
 fn omitted_non_utf8_files_still_charge_the_advisory_scan_budget() {
-    use krypper::harness::repository_map::collect_repository_module_map;
-    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use rejentt::harness::repository_map::collect_repository_module_map;
+    use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
     use std::fs;
 
     let fixture = tempfile::tempdir().unwrap();
@@ -120,8 +120,8 @@ fn omitted_non_utf8_files_still_charge_the_advisory_scan_budget() {
 
 #[test]
 fn advisory_module_map_reports_current_revision_and_line_after_source_edits() {
-    use krypper::harness::repository_map::collect_repository_module_map;
-    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use rejentt::harness::repository_map::collect_repository_module_map;
+    use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
     use std::fs;
 
     let fixture = tempfile::tempdir().unwrap();
@@ -164,8 +164,8 @@ fn advisory_module_map_reports_current_revision_and_line_after_source_edits() {
 
 #[test]
 fn advisory_module_map_counts_candidate_source_bytes_not_search_bytes() {
-    use krypper::harness::repository_map::collect_repository_module_map;
-    use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+    use rejentt::harness::repository_map::collect_repository_module_map;
+    use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
     use std::{fs, path::Path};
 
     let fixture = tempfile::tempdir().unwrap();

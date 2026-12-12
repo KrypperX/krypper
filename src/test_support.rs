@@ -112,7 +112,7 @@ pub(crate) struct TempDir {
 impl TempDir {
     #[allow(dead_code)]
     pub(crate) fn new() -> Self {
-        Self::with_prefix("krypper-test-")
+        Self::with_prefix("rejentt-test-")
     }
 
     pub(crate) fn with_prefix(prefix: &str) -> Self {

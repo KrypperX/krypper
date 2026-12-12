@@ -1,4 +1,4 @@
-use krypper::extensions::{
+use rejentt::extensions::{
     authorize_dispatch, authorized_declarations, BridgeError, CapabilityContext, CapabilityDenial,
     CapabilityGrant, ExtensionApprovalGate, ExtensionApprovalRequest, ExtensionAuthority,
     ExtensionContractError, ExtensionDescriptor, ExtensionEffect, ExtensionTool,

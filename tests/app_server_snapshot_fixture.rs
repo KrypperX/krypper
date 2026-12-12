@@ -1,11 +1,11 @@
 //! A non-installed child process with a synthetic, host-owned TaskSession.
 
 mod app_server_support;
-#[path = "../src/bin/krypper-app-server/wire.rs"]
+#[path = "../src/bin/rejentt-app-server/wire.rs"]
 mod wire;
 
-use krypper::frontend::{FrontendProtocol, TASK_SNAPSHOT_CAPABILITY};
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnState};
+use rejentt::frontend::{FrontendProtocol, TASK_SNAPSHOT_CAPABILITY};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io;

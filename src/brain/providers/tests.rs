@@ -983,7 +983,7 @@ fn groq_opt_in_streaming_builds_one_validated_tool_action_and_propagates_usage()
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "true");
     let frames = [
         format!(
             "data: {}\n\n",
@@ -1067,7 +1067,7 @@ fn groq_stream_preserves_x_groq_usage_on_the_terminal_choice_chunk() {
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let chunks = [
         format!(
             "data: {}\n\n",
@@ -1124,7 +1124,7 @@ fn groq_stream_rejects_a_tool_delta_after_the_terminal_finish_reason() {
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let frames = [
         format!(
             "data: {}\n\n",
@@ -1172,7 +1172,7 @@ fn groq_stream_allows_missing_optional_id_and_usage() {
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let body = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{\\\"result\\\":\\\"done\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -1209,8 +1209,8 @@ fn compatible_stream_pre_cancel_sends_no_http_request() {
     use std::sync::atomic::AtomicBool;
 
     let _environment_lock = lock_environment();
-    let _groq_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
-    let _deepseek_flag = RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "1");
+    let _groq_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
+    let _deepseek_flag = RestoreEnvironmentVariable::set("REJENTT_DEEPSEEK_STREAM", "1");
     for (model, credentials) in [
         (
             "openai/gpt-oss-120b",
@@ -1266,8 +1266,8 @@ fn compatible_stream_cancellation_after_a_complete_looking_call_returns_cancel()
     use std::time::Duration;
 
     let _environment_lock = lock_environment();
-    let _groq_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
-    let _deepseek_flag = RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "1");
+    let _groq_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
+    let _deepseek_flag = RestoreEnvironmentVariable::set("REJENTT_DEEPSEEK_STREAM", "1");
     let tool_delta = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fixture\",\"type\":\"function\",\"function\":{\"name\":\"complete_task\",\"arguments\":\"{\\\"result\\\":\\\"done\\\"}\"}}]},\"finish_reason\":null}]}\n\n";
     let groq_finish =
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n";
@@ -1335,7 +1335,7 @@ fn deepseek_flash_offline_stream_round_trip_requires_terminal_marker() {
     use serde_json::{json, Value};
 
     let _lock = lock_environment();
-    let _flag = RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "1");
+    let _flag = RestoreEnvironmentVariable::set("REJENTT_DEEPSEEK_STREAM", "1");
     assert_eq!(
         OpenAiCompatibleProvider::DeepSeek.endpoint(None).unwrap(),
         "https://api.deepseek.com/chat/completions"
@@ -1426,8 +1426,8 @@ fn deepseek_stream_flag_leaves_defaults_other_models_and_profiles_nonstreaming()
     use serde_json::{json, Value};
 
     let _lock = lock_environment();
-    let _flag = RestoreEnvironmentVariable::remove("KRYPPER_DEEPSEEK_STREAM");
-    let _groq = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _flag = RestoreEnvironmentVariable::remove("REJENTT_DEEPSEEK_STREAM");
+    let _groq = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let response = json!({"choices":[{"finish_reason":"tool_calls","message":{
     "role":"assistant","tool_calls":[{"type":"function","function":{
         "name":"complete_task","arguments":"{\"result\":\"done\"}"
@@ -1440,7 +1440,7 @@ fn deepseek_stream_flag_leaves_defaults_other_models_and_profiles_nonstreaming()
         ("deepseek-flash", true, true),
     ] {
         let _enable =
-            enabled.then(|| RestoreEnvironmentVariable::set("KRYPPER_DEEPSEEK_STREAM", "true"));
+            enabled.then(|| RestoreEnvironmentVariable::set("REJENTT_DEEPSEEK_STREAM", "true"));
         let (endpoint, server) = serve_local_sse(&response);
         let mut source = if profile {
             super::OpenAiCompatibleDecisionSource::with_profile_endpoint(
@@ -1484,7 +1484,7 @@ fn groq_stream_flag_is_opt_in_and_does_not_enable_other_compatible_providers() {
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _original_stream_flag = RestoreEnvironmentVariable::remove("KRYPPER_GROQ_STREAM");
+    let _original_stream_flag = RestoreEnvironmentVariable::remove("REJENTT_GROQ_STREAM");
     let response = serde_json::json!({
         "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{
             "type":"function",
@@ -1512,7 +1512,7 @@ fn groq_stream_flag_is_opt_in_and_does_not_enable_other_compatible_providers() {
     let groq_request = server.join().expect("Groq non-streaming request");
     assert_request_stream_false(&groq_request);
 
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "true");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "true");
     let (endpoint, server) = serve_local_sse(&response);
     let mut mistral = super::OpenAiCompatibleDecisionSource::new(
         "mistral-large-latest",
@@ -1539,7 +1539,7 @@ fn groq_stream_flag_falls_back_to_non_streaming_for_unverified_models() {
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let response = serde_json::json!({
         "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{
             "type":"function",
@@ -1574,7 +1574,7 @@ fn groq_stream_http_status_and_truncated_transport_keep_stable_failure_codes() {
     use crate::test_support::{lock_environment, RestoreEnvironmentVariable};
 
     let _environment_lock = lock_environment();
-    let _stream_flag = RestoreEnvironmentVariable::set("KRYPPER_GROQ_STREAM", "1");
+    let _stream_flag = RestoreEnvironmentVariable::set("REJENTT_GROQ_STREAM", "1");
     let (endpoint, server) = serve_local_response(429, "quota", 5);
     let mut source = super::OpenAiCompatibleDecisionSource::new(
         "openai/gpt-oss-120b",

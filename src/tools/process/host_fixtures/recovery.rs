@@ -13,13 +13,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-const CRASH_WORKSPACE_ENV: &str = "KRYPPER_C4_CRASH_WORKSPACE";
+const CRASH_WORKSPACE_ENV: &str = "REJENTT_C4_CRASH_WORKSPACE";
 const CRASH_TEST_FILTER: &str = "crash_fixture_payload_waiting_for_release";
 const HELPER_TEST_FILTER: &str = "crash_helper_child";
-const RECEIPT_NAME: &str = "krypper-offline-cargo.receipt";
+const RECEIPT_NAME: &str = "rejentt-offline-cargo.receipt";
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on an isolated provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on an isolated provisioned Linux host"]
 fn real_sandbox_captured_workspace_path_swap_uses_pinned_root_or_fails_closed() {
     let Some(host) =
         gate("real_sandbox_captured_workspace_path_swap_uses_pinned_root_or_fails_closed")
@@ -74,7 +74,7 @@ fn captured_root_identity_is_used() {
 }
 
 #[test]
-#[ignore = "opt-in real-sandbox evidence: set KRYPPER_REAL_SANDBOX=1 on an isolated provisioned Linux host"]
+#[ignore = "opt-in real-sandbox evidence: set REJENTT_REAL_SANDBOX=1 on an isolated provisioned Linux host"]
 fn real_sandbox_caller_crash_retains_and_recovers_execution_lease() {
     let Some(host) = gate("real_sandbox_caller_crash_retains_and_recovers_execution_lease") else {
         return;
@@ -170,7 +170,7 @@ struct CapturedPathReplacement {
 
 impl CapturedPathReplacement {
     fn install(visible: &Path, outside: &Path) -> Self {
-        let captured = visible.with_file_name(format!(".krypper-captured-{}", Uuid::new_v4()));
+        let captured = visible.with_file_name(format!(".rejentt-captured-{}", Uuid::new_v4()));
         fs::rename(visible, &captured).unwrap();
         if let Err(error) = symlink(outside, visible) {
             let _ = fs::rename(&captured, visible);
@@ -474,7 +474,7 @@ fn receipt_path() -> PathBuf {
 
 fn validate_unit(unit: &str) {
     let id = unit
-        .strip_prefix("krypper-test-")
+        .strip_prefix("rejentt-test-")
         .and_then(|value| value.strip_suffix(".service"))
         .expect("receipt must identify a Rejentt fixture service");
     let uuid = Uuid::parse_str(id).expect("receipt service must have a UUID");

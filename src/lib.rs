@@ -25,7 +25,7 @@ pub use contracts::process_execution::{
     ProcessExecutionProfile, ProcessOutcome, ProcessResource, ProcessResult,
 };
 pub use contracts::tool_call_id::{ToolCallId, ToolCallIdError};
-pub use krypper_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
+pub use rejentt_sandbox::{ProcessOutputChunk, ProcessOutputObserver};
 pub use tools::process::{
     OfflineBoundedWorkspaceExecRequest, OfflineCargoPolicy, OfflineCargoPolicyError,
     OfflineReadOnlyExecRequest, SandboxExecutable,

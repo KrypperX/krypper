@@ -6,10 +6,10 @@
 
 use crate::contracts::process_execution::{ProcessOutcome, ProcessResult};
 #[cfg(target_os = "linux")]
-use krypper_sandbox::{ProcessOutputDelivery, ProcessOutputStream};
-use krypper_sandbox::{ProcessOutputObserver, SpawnAuthorizationGate};
+use rejentt_sandbox::{ProcessOutputDelivery, ProcessOutputStream};
+use rejentt_sandbox::{ProcessOutputObserver, SpawnAuthorizationGate};
 #[cfg(target_os = "linux")]
-use krypper_sandbox::{SpawnAction, SpawnGateError};
+use rejentt_sandbox::{SpawnAction, SpawnGateError};
 #[cfg(target_os = "linux")]
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -138,7 +138,7 @@ fn drain_pipe(
     output_delivery: &mut ProcessOutputDelivery<'_>,
     retain_output: bool,
 ) -> io::Result<PipeDrainOutcome> {
-    let mut buffer = [0_u8; krypper_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES];
+    let mut buffer = [0_u8; rejentt_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES];
     let mut reads = 0;
     loop {
         if reads >= MAX_PIPE_DRAIN_READS_PER_POLL {
@@ -211,7 +211,7 @@ impl ProcessGroupWatchdog {
         let worker_stop = Arc::clone(&stop);
         let worker_outcome = Arc::clone(&outcome);
         let worker = std::thread::Builder::new()
-            .name("krypper-host-process-watchdog".into())
+            .name("rejentt-host-process-watchdog".into())
             .spawn(move || loop {
                 if worker_stop.load(Ordering::SeqCst) {
                     return;
@@ -813,8 +813,8 @@ mod tests {
     use crate::contracts::process_execution::ProcessOutcome;
 
     #[cfg(target_os = "linux")]
-    fn unrestricted_test_gate() -> krypper_sandbox::SpawnAuthorizationGate {
-        Box::new(|command, spawn| spawn(command).map_err(krypper_sandbox::SpawnGateError::Spawn))
+    fn unrestricted_test_gate() -> rejentt_sandbox::SpawnAuthorizationGate {
+        Box::new(|command, spawn| spawn(command).map_err(rejentt_sandbox::SpawnGateError::Spawn))
     }
 
     #[test]
@@ -851,7 +851,7 @@ mod tests {
     #[test]
     fn pipe_drain_bounds_reads_when_data_remains_available() {
         use super::{drain_pipe, CapturedOutput, PipeDrainOutcome, MAX_PIPE_DRAIN_READS_PER_POLL};
-        use krypper_sandbox::{ProcessOutputDelivery, ProcessOutputStream};
+        use rejentt_sandbox::{ProcessOutputDelivery, ProcessOutputStream};
         use std::io::{self, Read};
         use uuid::Uuid;
 
@@ -953,7 +953,7 @@ mod tests {
     #[test]
     fn cancellation_at_spawn_gate_is_reported_as_cancelled_without_launch() {
         use super::{run_with_limits, HOST_EXEC_OUTPUT_LIMIT};
-        use krypper_sandbox::{SpawnAction, SpawnGateError};
+        use rejentt_sandbox::{SpawnAction, SpawnGateError};
         use std::process::Command;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -989,7 +989,7 @@ mod tests {
     #[test]
     fn cancelled_before_spawn_does_not_invoke_host_process() {
         use super::{run_with_limits, HOST_EXEC_OUTPUT_LIMIT};
-        use krypper_sandbox::{SpawnAction, SpawnGateError};
+        use rejentt_sandbox::{SpawnAction, SpawnGateError};
         use std::process::Command;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1057,7 +1057,7 @@ mod tests {
     #[test]
     fn host_output_observer_receives_bounded_separate_streams() {
         use super::{run_with_limits_and_observer, HOST_EXEC_OUTPUT_LIMIT};
-        use krypper_sandbox::ProcessOutputStream;
+        use rejentt_sandbox::ProcessOutputStream;
         use std::ops::ControlFlow;
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
@@ -1092,7 +1092,7 @@ mod tests {
         assert!(observed.iter().all(|event| event.0 == result.run_id));
         assert!(observed
             .iter()
-            .all(|event| event.3.len() <= krypper_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES));
+            .all(|event| event.3.len() <= rejentt_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES));
         assert!(observed
             .iter()
             .any(|event| { event.2 == ProcessOutputStream::Stdout && event.3 == b"out" }));
@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn host_output_observer_respects_the_combined_output_cap() {
         use super::run_with_limits_and_observer;
-        use krypper_sandbox::ProcessOutputStream;
+        use rejentt_sandbox::ProcessOutputStream;
         use std::ops::ControlFlow;
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
@@ -1419,7 +1419,7 @@ mod tests {
             .as_deref()
             .is_some_and(|message| message.contains("process output observer panicked")));
         assert_eq!(delivered, 1, "panic must stop later observer callbacks");
-        assert!(result.stdout.len() <= krypper_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES);
+        assert!(result.stdout.len() <= rejentt_sandbox::MAX_PROCESS_OUTPUT_CHUNK_BYTES);
         assert!(result.stdout.bytes().all(|byte| byte == b'x'));
     }
 

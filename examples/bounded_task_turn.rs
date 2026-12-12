@@ -1,7 +1,7 @@
-use krypper::agent_loop::{
+use rejentt::agent_loop::{
     run_goal_turn_with_budget, GoalTurnStopReason, WorkspaceAction, WorkspaceObservation,
 };
-use krypper::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
+use rejentt::task_lifecycle::{TaskSession, TaskState, TurnOutcome, TurnState};
 use std::error::Error;
 use std::fs;
 use std::io;
@@ -19,7 +19,7 @@ struct TemporaryWorkspace {
 impl TemporaryWorkspace {
     fn create() -> io::Result<Self> {
         let temp_root = fs::canonicalize(std::env::temp_dir())?;
-        let path = temp_root.join(format!("krypper-task-turn-{}", Uuid::new_v4()));
+        let path = temp_root.join(format!("rejentt-task-turn-{}", Uuid::new_v4()));
         fs::create_dir(&path)?;
         Ok(Self { path, owned: true })
     }

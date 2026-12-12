@@ -1,8 +1,8 @@
 use super::*;
-use krypper::agent_loop::{GoalTurnResult, GoalTurnStopReason};
-use krypper::harness::execution::{run_goal_turn_with_plan, GoalTurnError};
-use krypper::task_lifecycle::TaskSessionCheckpointError;
-use krypper::WorkspacePlan;
+use rejentt::agent_loop::{GoalTurnResult, GoalTurnStopReason};
+use rejentt::harness::execution::{run_goal_turn_with_plan, GoalTurnError};
+use rejentt::task_lifecycle::TaskSessionCheckpointError;
+use rejentt::WorkspacePlan;
 
 fn run_registered_workspace_action(
     session: &mut TaskSession,
