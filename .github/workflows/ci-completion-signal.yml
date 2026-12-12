@@ -117,9 +117,11 @@ jobs:
                   call(path, {"body": body})
 
           def main():
-              repo = os.environ["GITHUB_REPOSITORY"]
-              if repo.lower() != "krypperx/krypper":
+              # Repository IDs survive owner and repository renames; fork IDs differ.
+              repository_id = int(os.environ["GITHUB_REPOSITORY_ID"])
+              if repository_id != 1434466687:
                   return
+              repo = os.environ["GITHUB_REPOSITORY"]
               root = f"https://api.github.com/repos/{repo}"
               headers = {
                   "Authorization": "Bearer " + os.environ["SIGNAL_TOKEN"],
@@ -136,7 +138,7 @@ jobs:
 
               with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as handle:
                   event = json.load(handle)
-              send_signal(call, event, int(os.environ["GITHUB_REPOSITORY_ID"]))
+              send_signal(call, event, repository_id)
 
           if __name__ == "__main__":
               main()
