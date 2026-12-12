@@ -118,7 +118,7 @@ These are observations from the repository at the base SHA, not guarantees about
 
 - [`DEVELOPMENT.md`](../DEVELOPMENT.md) describes Core task/session lifecycle, Brain’s model-backed decision source, and the registered Tools boundary. It says registry metadata describes requests and does not itself grant authorization.
 - [`src/tools/registry.rs`](../src/tools/registry.rs) registers eight workspace operations: file and range reads, directory listing/creation, text and tree search, file creation, and text replacement. The request schemas reject undeclared properties.
-- [`src/brain/tests.rs`](../src/brain/tests.rs) checks that a model request named `run_shell` is rejected and does not write to the workspace. This is evidence about the current model-call path only.
+- [`src/brain/tests/parser.rs`](../src/brain/tests/parser.rs) checks that a model request named `run_shell` is rejected and does not write to the workspace. This is evidence about the current model-call path only.
 - [`src/tools/workspace_safety.rs`](../src/tools/workspace_safety.rs) and the lifecycle/CLI tests cover current workspace-file path, symlink, and resource-safety behavior. Those checks do not sandbox a child process.
 - Brain proposes tool calls; Core/`TaskSession` owns task lifecycle and validation; registered Tools perform the current bounded workspace operations. There is no production child-process launch path in `src/` at this revision. Process launches used by tests are test infrastructure, not a product executor.
 - [`README.md`](../README.md) says model output cannot request shell/process execution and notes that provider credentials may be present in the parent environment. A future child must not inherit that environment by default.
