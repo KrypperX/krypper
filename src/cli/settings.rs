@@ -652,20 +652,38 @@ fn load_credentials_unlocked(
                 .map_err(|cause| map_vault_error(path, cause))?;
             let mut values: BTreeMap<String, String> = serde_json::from_slice(plaintext.as_slice())
                 .map_err(|_| CredentialStoreError::InvalidValue(path.to_owned()))?;
+            let names_migrated = match migrate_legacy_provider_credential_names(&mut values) {
+                Ok(migrated) => migrated,
+                Err(()) => {
+                    zeroize_values(&mut values);
+                    return Err(CredentialStoreError::InvalidValue(path.to_owned()));
+                }
+            };
             if plaintext.as_slice().len() > MAX_CREDENTIAL_PLAINTEXT_BYTES
                 || validate_credential_values(path, &values).is_err()
             {
                 zeroize_values(&mut values);
                 return Err(CredentialStoreError::InvalidValue(path.to_owned()));
             }
-            if envelope.needs_identity_migration() {
+            if envelope.needs_identity_migration() || names_migrated {
                 let nonce = credential_vault::create_nonce()
                     .map_err(|cause| map_vault_error(path, cause))?;
+                let migrated_plaintext = if names_migrated {
+                    match serde_json::to_vec(&values) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            zeroize_values(&mut values);
+                            return Err(CredentialStoreError::InvalidValue(path.to_owned()));
+                        }
+                    }
+                } else {
+                    plaintext.as_slice().to_vec()
+                };
                 let migrated = credential_vault::encrypt(
                     key.as_slice(),
                     &key_reference,
                     nonce.as_slice(),
-                    SecretBytes::new(plaintext.as_slice().to_vec()),
+                    SecretBytes::new(migrated_plaintext),
                 )
                 .map_err(|cause| map_vault_error(path, cause))?;
                 let bytes = credential_vault::serialize_envelope(&migrated)
@@ -996,7 +1014,9 @@ fn remove_credentials(path: &Path) -> Result<(), CredentialStoreError> {
                 .map_err(|cause| map_vault_error(path, cause))?;
             let mut values: BTreeMap<String, String> = serde_json::from_slice(plaintext.as_slice())
                 .map_err(|_| CredentialStoreError::InvalidValue(path.to_owned()))?;
-            if validate_credential_values(path, &values).is_err() {
+            if migrate_legacy_provider_credential_names(&mut values).is_err()
+                || validate_credential_values(path, &values).is_err()
+            {
                 zeroize_values(&mut values);
                 return Err(CredentialStoreError::InvalidValue(path.to_owned()));
             }
@@ -1201,13 +1221,16 @@ fn parse_existing_document(
         }
         Err(VaultError::InvalidEnvelope) => {
             match serde_json::from_slice::<BTreeMap<String, String>>(bytes) {
-                Ok(mut values) => match validate_credential_values(path, &values) {
-                    Ok(()) => Ok(ExistingCredentialDocument::Legacy(values)),
-                    Err(error) => {
+                Ok(mut values) => {
+                    if migrate_legacy_provider_credential_names(&mut values).is_ok()
+                        && validate_credential_values(path, &values).is_ok()
+                    {
+                        Ok(ExistingCredentialDocument::Legacy(values))
+                    } else {
                         zeroize_values(&mut values);
-                        Err(error)
+                        Err(CredentialStoreError::InvalidValue(path.to_owned()))
                     }
-                },
+                }
                 Err(_) => {
                     let looks_encrypted = serde_json::from_slice::<serde_json::Value>(bytes)
                         .ok()
@@ -1237,6 +1260,36 @@ fn validate_credential_values(
     } else {
         Ok(())
     }
+}
+
+pub(super) fn migrate_legacy_provider_credential_names(
+    values: &mut BTreeMap<String, String>,
+) -> Result<bool, ()> {
+    const LEGACY_PREFIX: &str = "KRYPPER_PROVIDER_";
+    const CURRENT_PREFIX: &str = "REJENTT_PROVIDER_";
+
+    let renames = values
+        .keys()
+        .filter_map(|name| {
+            name.strip_prefix(LEGACY_PREFIX)
+                .map(|suffix| (name.clone(), format!("{CURRENT_PREFIX}{suffix}")))
+        })
+        .collect::<Vec<_>>();
+    if renames.is_empty() {
+        return Ok(false);
+    }
+    if renames
+        .iter()
+        .any(|(_, current)| values.contains_key(current))
+    {
+        return Err(());
+    }
+
+    for (legacy, current) in &renames {
+        let value = values.remove(legacy).ok_or(())?;
+        values.insert(current.clone(), value);
+    }
+    Ok(true)
 }
 
 fn zeroize_values(values: &mut BTreeMap<String, String>) {

@@ -2,9 +2,9 @@
 
 use super::super::credential_vault::{self, CredentialsEnvelope, MasterKeyStore};
 use super::{
-    inspect_existing_document, map_vault_error, open_private_file, read_private_bytes,
-    remove_file_if_present, validate_credential_values, zeroize_values, CredentialFileWriter,
-    CredentialStoreError, MAX_CREDENTIAL_PLAINTEXT_BYTES,
+    inspect_existing_document, map_vault_error, migrate_legacy_provider_credential_names,
+    open_private_file, read_private_bytes, remove_file_if_present, validate_credential_values,
+    zeroize_values, CredentialFileWriter, CredentialStoreError, MAX_CREDENTIAL_PLAINTEXT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -156,7 +156,9 @@ pub(super) fn verify_existing_document(
                 .map_err(|cause| map_vault_error(path, cause))?;
             let mut values: BTreeMap<String, String> = serde_json::from_slice(plaintext.as_slice())
                 .map_err(|_| CredentialStoreError::InvalidValue(path.to_owned()))?;
-            let result = if plaintext.as_slice().len() > MAX_CREDENTIAL_PLAINTEXT_BYTES {
+            let result = if plaintext.as_slice().len() > MAX_CREDENTIAL_PLAINTEXT_BYTES
+                || migrate_legacy_provider_credential_names(&mut values).is_err()
+            {
                 Err(CredentialStoreError::InvalidValue(path.to_owned()))
             } else {
                 validate_credential_values(path, &values)

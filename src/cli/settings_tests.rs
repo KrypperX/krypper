@@ -804,9 +804,13 @@ fn encrypted_credentials_from_the_previous_identity_migrate_without_data_loss() 
     let key_reference = uuid::Uuid::new_v4().to_string();
     let key = [47_u8; 32];
     key_store.store(&key_reference, &key).unwrap();
-    let mut values = BTreeMap::new();
-    values.insert("OPENAI_API_KEY".to_owned(), "existing-secret".to_owned());
-    let plaintext = SecretBytes::new(serde_json::to_vec(&values).unwrap());
+    let mut old_values = BTreeMap::new();
+    old_values.insert("OPENAI_API_KEY".to_owned(), "existing-secret".to_owned());
+    old_values.insert(
+        "KRYPPER_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+        "profile-secret".to_owned(),
+    );
+    let plaintext = SecretBytes::new(serde_json::to_vec(&old_values).unwrap());
     let old_envelope = credential_vault::encrypt_with_format(
         "krypper-credential-vault",
         &key,
@@ -838,13 +842,97 @@ fn encrypted_credentials_from_the_previous_identity_migrate_without_data_loss() 
         .unwrap()
         .unwrap();
     assert_eq!(loaded.get("OPENAI_API_KEY"), Some("existing-secret"));
+    assert_eq!(
+        loaded.get("REJENTT_PROVIDER_MY_WORKER_API_KEY"),
+        Some("profile-secret")
+    );
     let migrated = CredentialsEnvelope::parse(&fs::read(&path).unwrap()).unwrap();
     assert!(!migrated.needs_identity_migration());
     let migrated_key = key_store.retrieve(&key_reference).unwrap();
     let decrypted = credential_vault::decrypt(&migrated, migrated_key.as_slice()).unwrap();
     let migrated_values: BTreeMap<String, String> =
         serde_json::from_slice(decrypted.as_slice()).unwrap();
-    assert_eq!(migrated_values, values);
+    assert_eq!(
+        migrated_values,
+        BTreeMap::from([
+            ("OPENAI_API_KEY".to_owned(), "existing-secret".to_owned()),
+            (
+                "REJENTT_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+                "profile-secret".to_owned()
+            ),
+        ])
+    );
+}
+
+#[test]
+fn plaintext_provider_credentials_are_renamed_only_in_the_explicit_migration_view() {
+    let directory = TempDir::new();
+    let path = directory.path().join("credentials.json");
+    let original = br#"{"KRYPPER_PROVIDER_MY_WORKER_API_KEY":"profile-secret","OPENAI_API_KEY":"existing-secret"}"#;
+    write_private_file(&path, original, "credential store").unwrap();
+
+    let credentials = load_legacy_credentials(&path).unwrap();
+
+    assert_eq!(credentials.get("OPENAI_API_KEY"), Some("existing-secret"));
+    assert_eq!(
+        credentials.get("REJENTT_PROVIDER_MY_WORKER_API_KEY"),
+        Some("profile-secret")
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn colliding_legacy_and_current_provider_names_fail_without_replacing_the_document() {
+    let directory = TempDir::new();
+    let path = directory.path().join("credentials.json");
+    let original = br#"{"KRYPPER_PROVIDER_MY_WORKER_API_KEY":"old-secret","REJENTT_PROVIDER_MY_WORKER_API_KEY":"new-secret"}"#;
+    write_private_file(&path, original, "credential store").unwrap();
+
+    let error = credential_error(load_legacy_credentials(&path));
+
+    assert!(matches!(error, CredentialStoreError::InvalidValue(_)));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn encrypted_provider_name_collision_preserves_the_previous_envelope_and_key() {
+    let directory = TempDir::new();
+    let path = directory.path().join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let key_reference = uuid::Uuid::new_v4().to_string();
+    let key = [62_u8; 32];
+    key_store.store(&key_reference, &key).unwrap();
+    let values = BTreeMap::from([
+        (
+            "KRYPPER_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+            "old-secret".to_owned(),
+        ),
+        (
+            "REJENTT_PROVIDER_MY_WORKER_API_KEY".to_owned(),
+            "new-secret".to_owned(),
+        ),
+    ]);
+    let envelope = credential_vault::encrypt_with_format(
+        "krypper-credential-vault",
+        &key,
+        &key_reference,
+        &[27_u8; 12],
+        SecretBytes::new(serde_json::to_vec(&values).unwrap()),
+    )
+    .unwrap();
+    let original = credential_vault::serialize_envelope(&envelope).unwrap();
+    write_private_file(&path, &original, "credential store").unwrap();
+
+    let error = credential_error(load_credentials_using(
+        &path,
+        &key_store,
+        open_private_file,
+        &PrivateCredentialFileWriter,
+    ));
+
+    assert!(matches!(error, CredentialStoreError::InvalidValue(_)));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(key_store.retrieve(&key_reference).unwrap().as_slice(), key);
 }
 
 #[test]
