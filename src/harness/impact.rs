@@ -146,10 +146,36 @@ impl ChangedFile {
     }
 }
 
+struct LineCorrespondence {
+    prefix: usize,
+    old_end: usize,
+    new_end: usize,
+    old_len: usize,
+    new_len: usize,
+}
+
+impl LineCorrespondence {
+    fn after_index(&self, line: usize) -> Option<usize> {
+        let index = line.checked_sub(1)?;
+        if index >= self.old_len {
+            return None;
+        }
+        if index < self.prefix {
+            Some(index)
+        } else if index >= self.old_end {
+            self.new_len.checked_sub(self.old_len - index)
+        } else if self.old_end == self.new_end {
+            Some(index)
+        } else {
+            None
+        }
+    }
+}
+
 fn changed_lines<'a>(
     before: &'a Option<String>,
     after: &'a str,
-) -> (Option<usize>, Option<usize>, Vec<&'a str>, Vec<&'a str>) {
+) -> (LineCorrespondence, Vec<&'a str>, Vec<&'a str>) {
     let old = before.as_deref().unwrap_or("").lines().collect::<Vec<_>>();
     let new = after.lines().collect::<Vec<_>>();
     let prefix = old
@@ -167,10 +193,14 @@ fn changed_lines<'a>(
     let new_end = new.len().saturating_sub(suffix);
     let old_changed = old[prefix..old_end].to_vec();
     let new_changed = new[prefix..new_end].to_vec();
-    let changed_len = old_changed.len().max(new_changed.len());
-    let start = (changed_len > 0).then_some(prefix + 1);
-    let end = (changed_len > 0).then_some(prefix + changed_len);
-    (start, end, old_changed, new_changed)
+    let correspondence = LineCorrespondence {
+        prefix,
+        old_end,
+        new_end,
+        old_len: old.len(),
+        new_len: new.len(),
+    };
+    (correspondence, old_changed, new_changed)
 }
 
 fn changed_identifiers(old_lines: &[&str], new_lines: &[&str]) -> (BTreeSet<String>, bool) {
@@ -414,40 +444,6 @@ fn identifier_ranges(line: &str, symbol: &str) -> Vec<IdentifierRange> {
         }
     }
     ranges
-}
-
-fn corresponding_after_line<'a>(before: &str, after: &'a str, line: usize) -> Option<&'a str> {
-    let before_lines = before.lines().collect::<Vec<_>>();
-    let after_lines = after.lines().collect::<Vec<_>>();
-    let index = line.checked_sub(1)?;
-    if index >= before_lines.len() {
-        return None;
-    }
-    let prefix = before_lines
-        .iter()
-        .zip(&after_lines)
-        .take_while(|(old, new)| old == new)
-        .count();
-    let suffix = before_lines[prefix..]
-        .iter()
-        .rev()
-        .zip(after_lines[prefix..].iter().rev())
-        .take_while(|(old, new)| old == new)
-        .count();
-    let old_changed_end = before_lines.len().saturating_sub(suffix);
-    let new_changed_end = after_lines.len().saturating_sub(suffix);
-    let after_index = if index < prefix {
-        index
-    } else if index >= old_changed_end {
-        after_lines
-            .len()
-            .checked_sub(before_lines.len().saturating_sub(index))?
-    } else if old_changed_end - prefix == new_changed_end - prefix {
-        prefix + (index - prefix)
-    } else {
-        return None;
-    };
-    after_lines.get(after_index).copied()
 }
 
 fn is_identifier_start(byte: u8) -> bool {
@@ -840,6 +836,49 @@ mod tests {
         assert!(report.limitations.iter().any(|limitation| {
             limitation.contains(".gitignore") && limitation.contains("ignored paths")
         }));
+    }
+
+    #[test]
+    fn line_correspondence_rebases_only_the_known_regions() {
+        let old = Some("prefixé\r\nold\r\nsuffixé\r\n".to_owned());
+        let new = "prefixé\nnew\nextra\nsuffixé\n";
+        let (mapping, _, _) = changed_lines(&old, new);
+        let resolved: Vec<_> = (0..=4)
+            .map(|line| mapping.after_index(line).and_then(|i| new.lines().nth(i)))
+            .collect();
+        assert_eq!(
+            resolved,
+            [None, Some("prefixé"), None, Some("suffixé"), None]
+        );
+    }
+
+    #[test]
+    fn analysis_preserves_multiple_references_in_one_changed_file() {
+        let workspace = TempWorkspace::new();
+        fs::write(
+            workspace.path().join("source.rs"),
+            "fn before() { old_name(); }\nfn old_name() {}\nfn after() { old_name(); }\n",
+        )
+        .unwrap();
+        let (session, task_id, turn_id) = running_session(workspace.path());
+        let plan = WorkspacePlan::try_from_actions(
+            vec![WorkspaceAction::ReplaceText {
+                path: PathBuf::from("source.rs"),
+                match_text: "fn old_name() {}".to_owned(),
+                replacement_text: "fn new_name() {}".to_owned(),
+            }],
+            1,
+        )
+        .unwrap();
+        let report = analyze_plan(&session, task_id, turn_id, &plan)
+            .unwrap()
+            .report;
+        let references = report
+            .references
+            .iter()
+            .map(|reference| (reference.line, reference.may_remain_after_plan))
+            .collect::<Vec<_>>();
+        assert_eq!(references, [(1, true), (2, false), (3, true)]);
     }
 
     #[test]
