@@ -2,6 +2,7 @@ use super::*;
 use crate::tools::{encode_workspace_path, FileIdentity};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io;
 use std::sync::Arc;
 
 mod validation;
@@ -497,6 +498,52 @@ impl From<CheckpointActivitySummary> for TurnActivitySummary {
     }
 }
 
+#[derive(Default)]
+struct CheckpointOutput {
+    bytes: Vec<u8>,
+    exceeded_limit: bool,
+}
+
+impl io::Write for CheckpointOutput {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        let remaining = MAX_TASK_SESSION_CHECKPOINT_BYTES - self.bytes.len();
+        if chunk.len() > remaining {
+            self.exceeded_limit = true;
+            return Err(io::Error::other("checkpoint exceeds output limit"));
+        }
+        let needed = self.bytes.len() + chunk.len();
+        if needed > self.bytes.capacity() {
+            let next_capacity = needed.max(
+                self.bytes
+                    .capacity()
+                    .saturating_mul(2)
+                    .min(MAX_TASK_SESSION_CHECKPOINT_BYTES),
+            );
+            self.bytes.reserve_exact(next_capacity - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialize_checkpoint(
+    checkpoint: &CheckpointSession,
+) -> Result<Vec<u8>, TaskSessionCheckpointError> {
+    let mut output = CheckpointOutput::default();
+    serde_json::to_writer(&mut output, checkpoint).map_err(|_| {
+        if output.exceeded_limit {
+            TaskSessionCheckpointError::TooLarge
+        } else {
+            TaskSessionCheckpointError::InvalidCheckpoint
+        }
+    })?;
+    Ok(output.bytes)
+}
+
 impl TaskSession {
     /// Exports a versioned checkpoint at a safe boundary.
     ///
@@ -541,12 +588,7 @@ impl TaskSession {
             session_id: self.id.to_string(),
             tasks,
         };
-        let bytes = serde_json::to_vec(&checkpoint)
-            .map_err(|_| TaskSessionCheckpointError::InvalidCheckpoint)?;
-        if bytes.len() > MAX_TASK_SESSION_CHECKPOINT_BYTES {
-            return Err(TaskSessionCheckpointError::TooLarge);
-        }
-        Ok(bytes)
+        serialize_checkpoint(&checkpoint)
     }
 
     /// Restores a checkpoint only when every task remains bound to the current directory.

@@ -716,3 +716,44 @@ fn restored_activity_history_requires_ordered_sequences() {
         TaskSessionCheckpointError::InvalidCheckpoint,
     );
 }
+
+#[test]
+fn checkpoint_export_keeps_wire_bytes_and_exact_size_boundary() {
+    let workspace = TempWorkspace::new();
+    let _restore = CurrentDirGuard::enter(workspace.0.path());
+    let mut session = TaskSession::new();
+    session.create_task("");
+    let empty_description = session.export_checkpoint().unwrap();
+    let mut checkpoint: CheckpointSession = serde_json::from_slice(&empty_description).unwrap();
+    assert_eq!(serde_json::to_vec(&checkpoint).unwrap(), empty_description);
+
+    let available = MAX_TASK_SESSION_CHECKPOINT_BYTES - empty_description.len();
+    checkpoint.tasks[0].description = "a".repeat(available);
+    let reference = serde_json::to_vec(&checkpoint).unwrap();
+    assert_eq!(reference.len(), MAX_TASK_SESSION_CHECKPOINT_BYTES);
+    let restored =
+        TaskSession::restore_checkpoint_in_workspace(&reference, workspace.0.path()).unwrap();
+    assert_eq!(restored.export_checkpoint().unwrap(), reference);
+
+    checkpoint.tasks[0].description.push('a');
+    assert_eq!(
+        serialize_checkpoint(&checkpoint),
+        Err(TaskSessionCheckpointError::TooLarge)
+    );
+}
+
+#[test]
+fn checkpoint_export_rejects_metadata_dominated_oversize_output() {
+    let workspace = TempWorkspace::new();
+    let _restore = CurrentDirGuard::enter(workspace.0.path());
+    let mut session = TaskSession::new();
+    let task = session.create_task("");
+    for _ in 0..8192 {
+        task.create_turn().unwrap();
+    }
+    assert_eq!(checkpoint_text_size(&session), Some(0));
+    assert_eq!(
+        session.export_checkpoint(),
+        Err(TaskSessionCheckpointError::TooLarge)
+    );
+}
