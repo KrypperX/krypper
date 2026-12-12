@@ -206,7 +206,8 @@ fn denial_schema_failure_and_revocation_during_prompt_never_invoke_handler() {
         "unexpected".to_owned()
     }
 
-    let mut session = TaskSession::new();
+    let workspace = crate::test_support::TempDir::with_prefix("krypper-extension-denial-");
+    let mut session = TaskSession::new_in_workspace(workspace.path()).expect("workspace session");
     let task_id = session.create_task("denied extension").id();
     let turn_id = {
         let task = session.get_task_mut(task_id).expect("task");
@@ -258,19 +259,20 @@ fn denial_schema_failure_and_revocation_during_prompt_never_invoke_handler() {
         Ok(false)
     };
     let mut gate = ExtensionApprovalGate::new(&mut context_source, &mut prompt);
-    assert!(matches!(
-        dispatch_registered_extension_with_approval_for_turn(
-            &session,
-            task_id,
-            turn_id,
-            &registry,
-            context,
-            &mut gate,
-            "external_read",
-            &json!({"path": "notes.txt"}),
-        ),
-        Err(ExtensionDispatchError::ApprovalDenied)
-    ));
+    let denied = dispatch_registered_extension_with_approval_for_turn(
+        &session,
+        task_id,
+        turn_id,
+        &registry,
+        context,
+        &mut gate,
+        "external_read",
+        &json!({"path": "notes.txt"}),
+    );
+    assert!(
+        matches!(denied, Err(ExtensionDispatchError::ApprovalDenied)),
+        "expected the mock prompt's denial, got {denied:?}"
+    );
     assert_eq!(prompt_calls.get(), 1);
     assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 0);
 
