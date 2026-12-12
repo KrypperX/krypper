@@ -529,7 +529,7 @@ where
     if full_access_confirmed {
         writeln!(
             writers.human(),
-            "Full Access: confirmed for this task; direct host processes run without Krypper sandbox, workspace boundary, or egress restriction"
+            "Full Access: confirmed for this task; direct host processes run without Rejentt sandbox, workspace boundary, or egress restriction"
         )?;
     }
     let TaskTurnRun {

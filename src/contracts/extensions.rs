@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The only extension contract format currently understood by Krypper.
+/// The only extension contract format currently understood by Rejentt.
 pub const EXTENSION_CONTRACT_VERSION: u32 = 1;
 
 /// Declared effects; descriptions are never permissions.

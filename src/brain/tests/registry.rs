@@ -87,7 +87,7 @@ fn workspace_registry_contains_only_existing_operations_and_schemas() {
             },
             {
                 "name":"full_access_host_process",
-                "description":"Run one bounded direct-argv host process as the current OS user, from the requested host working directory, with inherited environment, filesystem and network access. This has no Krypper sandbox, workspace fence, or egress restriction; use only in a task explicitly confirmed for Full Access.",
+                "description":"Run one bounded direct-argv host process as the current OS user, from the requested host working directory, with inherited environment, filesystem and network access. This has no Rejentt sandbox, workspace fence, or egress restriction; use only in a task explicitly confirmed for Full Access.",
                 "parameters":{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string","maxLength":1024},"minItems":0,"maxItems":32},"executable":{"type":"string","minLength":1,"maxLength":4096},"working_directory":{"type":"string","minLength":1,"maxLength":4096}},"required":["argv","executable","working_directory"],"additionalProperties":false}
             }
         ])

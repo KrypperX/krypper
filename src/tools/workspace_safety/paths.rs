@@ -111,7 +111,8 @@ pub(crate) fn open_workspace_relative_with_resolved_path(
     open_root_relative_with_resolved_path(descriptor, &root.path, path, directory)
 }
 
-/// Reject model-controlled mutations beneath repository and Krypper metadata.
+/// Reject model-controlled mutations beneath repository and Rejentt's legacy
+/// `.krypper` metadata.
 /// Callers still have to use the descriptor walk below: its no-symlink
 /// mutation path rejects aliases instead of following them into protected
 /// directories.

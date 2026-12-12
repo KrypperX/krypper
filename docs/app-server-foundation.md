@@ -1,6 +1,6 @@
 # Local App Server handshake probe
 
-Krypper's App Server starts as an explicitly built Rust child process, not a
+Rejentt's App Server starts as an explicitly built Rust child process, not a
 service, a required CLI dependency, or an execution engine. This probe performs
 one initialization exchange and exits. It is not included in the CLI/TUI
 packages and has no network listener, task access, provider access, or mutation

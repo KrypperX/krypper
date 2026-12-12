@@ -456,8 +456,8 @@ pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
     })
 }
 
-// Keep newer NVIDIA credentials separate so previous Krypper builds can
-// still decrypt, validate, use and reset their original credential file.
+// Keep newer NVIDIA credentials separate so older builds released under the
+// Krypper name can still decrypt, validate, use and reset their original file.
 pub(super) const NVIDIA_NIM_API_KEY: &str = "NVIDIA_API_KEY";
 
 impl UserSettingsPaths {

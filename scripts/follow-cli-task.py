@@ -118,7 +118,7 @@ def run(args, shutdown):
         ready_write = None
         if not await_viewer(ready_read, shutdown):
             shutdown.check()
-            return 1, "Krypper viewer did not become ready; no CLI task was started."
+            return 1, "Rejentt viewer did not become ready; no CLI task was started."
         os.close(ready_read)
         ready_read = None
         shutdown.check()
@@ -149,10 +149,10 @@ def run(args, shutdown):
                 if args.task_model_usage_events
                 else "use the CLI directly for diagnostics."
             )
-            return status if status > 0 else 128 - status, f"Krypper CLI exited with status {status}; {advice}"
+            return status if status > 0 else 128 - status, f"Rejentt CLI exited with status {status}; {advice}"
 
         if viewer_status not in {0, 130}:
-            return 1, "Krypper CLI completed, but the viewer did not exit normally."
+            return 1, "Rejentt CLI completed, but the viewer did not exit normally."
         return 0, None
     finally:
         for descriptor in (fd, sink, ready_read, ready_write):

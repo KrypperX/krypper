@@ -271,7 +271,7 @@ fn compacted_text(
     let retained_bytes = prefix_end.saturating_add(original.len().saturating_sub(suffix_start));
     let omitted_bytes = original.len().saturating_sub(retained_bytes);
     let marker = format!(
-        "[Krypper context note: text compacted; original_bytes={}; retained_bytes={retained_bytes}; omitted_bytes={omitted_bytes}; sha256={digest}]",
+        "[Rejentt context note: text compacted; original_bytes={}; retained_bytes={retained_bytes}; omitted_bytes={omitted_bytes}; sha256={digest}]",
         original.len()
     );
     if retained_characters == 0 {
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(compacted.report.compacted_fields, 1);
         assert!(compacted.report.omitted_bytes > 0);
         assert!(rendered.contains("src/important.rs"));
-        assert!(rendered.contains("Krypper context note: text compacted"));
+        assert!(rendered.contains("Rejentt context note: text compacted"));
         assert!(rendered.contains("original_bytes="));
         assert!(rendered.contains("sha256="));
         assert!(rendered.contains("keep-this-header"));
@@ -411,7 +411,7 @@ mod tests {
         );
         assert!(result
             .stdout
-            .contains("Krypper context note: text compacted"));
+            .contains("Rejentt context note: text compacted"));
         assert!(matches!(
             &compacted.observations[1],
             WorkspaceObservation::FileRead { contents, .. }
@@ -446,7 +446,7 @@ mod tests {
             panic!("file read remains a file read");
         };
         assert!(contents.is_char_boundary(contents.len()));
-        assert!(contents.contains("Krypper context note: text compacted"));
+        assert!(contents.contains("Rejentt context note: text compacted"));
     }
 
     #[test]

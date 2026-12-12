@@ -1,6 +1,6 @@
 # Safe multi-file plan impact analysis
 
-Krypper exposes an opt-in Harness path that analyzes a workspace plan before applying it. The
+Rejentt exposes an opt-in Harness path that analyzes a workspace plan before applying it. The
 verified task workflow uses this path for its initial and correction plans. Plans that edit
 multiple paths, change a detected public Rust API, have references that remain or may remain after
 the plan (including in another part of a mutation target), or contain actionable unknown or

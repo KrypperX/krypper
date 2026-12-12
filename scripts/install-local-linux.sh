@@ -1,5 +1,5 @@
 #!/bin/sh
-# Verify and install a local test artifact from a trusted Krypper checkout.
+# Verify and install a local test artifact from a trusted Rejentt checkout.
 set -eu
 
 usage() {

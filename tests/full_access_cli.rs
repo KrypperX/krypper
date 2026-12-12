@@ -267,7 +267,7 @@ fn spawn_full_access_cli(
             Ok(())
         });
     }
-    command.spawn().expect("start Krypper in a controlling PTY")
+    command.spawn().expect("start Rejentt in a controlling PTY")
 }
 
 fn spawn_full_access_cli_without_controlling_terminal(
@@ -291,7 +291,7 @@ fn spawn_full_access_cli_without_controlling_terminal(
     }
     command
         .spawn()
-        .expect("start Krypper in a session without a controlling terminal")
+        .expect("start Rejentt in a session without a controlling terminal")
 }
 
 fn configured_full_access_cli(fixture: &FullAccessCliFixture<'_>, goal: &str) -> Command {
@@ -1086,7 +1086,7 @@ fn wait_for_file(
                 output.extend(bytes);
             }
             panic!(
-                "Krypper exited with {status} before host fixture file {path:?}; terminal output: {}",
+                "Rejentt exited with {status} before host fixture file {path:?}; terminal output: {}",
                 String::from_utf8_lossy(output)
             );
         }
@@ -1119,7 +1119,7 @@ fn wait_for_exit(
         let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(
             !remaining.is_zero(),
-            "Krypper did not stop after terminal Ctrl-C"
+            "Rejentt did not stop after terminal Ctrl-C"
         );
         if let Ok(bytes) = receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
             output.extend(bytes);

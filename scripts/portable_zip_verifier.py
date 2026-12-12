@@ -1,4 +1,4 @@
-"""Verify one locally supplied Krypper CI ZIP without installing or running it."""
+"""Verify one locally supplied Rejentt CI ZIP without installing or running it."""
 
 import argparse
 from contextlib import contextmanager

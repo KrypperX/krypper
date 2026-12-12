@@ -30,7 +30,7 @@ mode does not authorize extensions or bypass their exact approval.
   digest. Denials, unavailable
   authority and callback errors fail closed.
 - The final workspace identity/revision comparison and synchronous handler call
-  hold TaskSession's existing read lease, so managed Krypper workspace
+  hold TaskSession's existing read lease, so managed Rejentt workspace
   mutations cannot interleave with that effect. Direct writes by trusted host
   handlers or unrelated processes are outside this managed revision fence.
 - Raw argument values are never persisted in observations or logs. Successful
@@ -96,7 +96,7 @@ mode does not authorize extensions or bypass their exact approval.
   group are outside this guarantee.
 - The child starts with a cleared, minimal environment, but the transport does
   not create a filesystem or network sandbox. The configured server runs with
-  the Krypper process's OS-user permissions, subject to external OS policy.
+  the Rejentt process's OS-user permissions, subject to external OS policy.
   Process grouping limits cleanup scope; it does not reduce the server's
   authority. Windows currently returns `PlatformUnavailable` before spawning.
 - Config validation is not execution authorization. The only exported connect

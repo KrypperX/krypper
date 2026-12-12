@@ -160,7 +160,7 @@ pub(crate) struct ProviderEvidenceRecord {
     /// HTTP 429 only; no response text or headers are retained.
     pub(crate) rate_limit_status: Option<u16>,
     pub(crate) retry_after_secs: Option<u64>,
-    /// Stable, secret-free classification from Krypper's existing typed error vocabulary.
+    /// Stable, secret-free classification from Rejentt's existing typed error vocabulary.
     pub(crate) failure_code: Option<String>,
     pub(crate) usage: Option<TokenUsageEvidence>,
     #[serde(default)]

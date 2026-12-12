@@ -49,14 +49,14 @@ fn run_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start Krypper");
+        .expect("start Rejentt");
     child
         .stdin
         .take()
         .expect("piped stdin")
         .write_all(input)
         .expect("write test input");
-    child.wait_with_output().expect("wait for Krypper")
+    child.wait_with_output().expect("wait for Rejentt")
 }
 
 fn stdout(output: &Output) -> &str {
@@ -93,7 +93,7 @@ fn task_json_checkpoint_survives_disconnected_event_consumer_and_resume_does_not
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start Krypper with a disconnected event consumer");
+        .expect("start Rejentt with a disconnected event consumer");
     drop(child.stdout.take());
     child
         .stdin
@@ -108,7 +108,7 @@ fn task_json_checkpoint_survives_disconnected_event_consumer_and_resume_does_not
         .expect("piped stderr")
         .read_to_string(&mut disconnected_error)
         .expect("read bounded diagnostic");
-    let disconnected_status = child.wait().expect("wait for Krypper");
+    let disconnected_status = child.wait().expect("wait for Rejentt");
 
     assert_eq!(disconnected_status.code(), Some(1));
     assert!(
@@ -190,7 +190,7 @@ fn task_event_failure_does_not_panic_when_stderr_is_disconnected() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start Krypper with a disconnected event consumer");
+        .expect("start Rejentt with a disconnected event consumer");
     let mut diagnostic = std::io::BufReader::new(child.stderr.take().expect("piped stderr"));
     let mut stdin = child.stdin.take().expect("piped stdin");
     let mut read_prompt = |expected: &str| {
@@ -199,7 +199,7 @@ fn task_event_failure_does_not_panic_when_stderr_is_disconnected() {
             let bytes = diagnostic
                 .read_until(b'>', &mut output)
                 .expect("read prompt before disconnect");
-            assert_ne!(bytes, 0, "Krypper exited before {expected}");
+            assert_ne!(bytes, 0, "Rejentt exited before {expected}");
             if String::from_utf8_lossy(&output).contains(expected) {
                 break;
             }
@@ -223,7 +223,7 @@ fn task_event_failure_does_not_panic_when_stderr_is_disconnected() {
         .expect("piped stdout")
         .read_to_string(&mut stdout)
         .expect("read human output");
-    let status = child.wait().expect("wait for Krypper");
+    let status = child.wait().expect("wait for Rejentt");
     assert_eq!(status.code(), Some(1), "{status}");
     assert!(stdout.contains("Permission mode:"));
     assert!(

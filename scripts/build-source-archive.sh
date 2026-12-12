@@ -24,7 +24,7 @@ for name in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERN
     fi
 done
 if ! checkout="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || [[ "$checkout" != "$root" ]]; then
-    printf 'Run the source archive helper from a Git checkout of Krypper.\n' >&2
+    printf 'Run the source archive helper from a Git checkout of Rejentt.\n' >&2
     exit 2
 fi
 

@@ -4,7 +4,7 @@
 //! are kept in a separate per-user credential store; environment variables
 //! override the stored values.
 //!
-//! Krypper reads the file only from the user's own configuration location, never
+//! Rejentt reads the file only from the user's own configuration location, never
 //! from a task workspace, so repository contents cannot change which service
 //! receives task data.
 

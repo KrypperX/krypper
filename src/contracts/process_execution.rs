@@ -187,7 +187,7 @@ impl ProcessResult {
         let mut result = Self::empty(outcome);
         result.profile = ProcessExecutionProfile::FullAccessHostProcessV1;
         result.diagnostic = Some(
-            "direct host execution has no Krypper sandbox, workspace fence, or egress restriction; process-group cleanup covers only the original group and captured pipes, so escaped descendants may remain undetected; outer OS policy still applies".into(),
+            "direct host execution has no Rejentt sandbox, workspace fence, or egress restriction; process-group cleanup covers only the original group and captured pipes, so escaped descendants may remain undetected; outer OS policy still applies".into(),
         );
         result
     }

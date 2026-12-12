@@ -1,4 +1,4 @@
-//! Fixed, offline Cargo sandbox enforcement used by Krypper's process Tool.
+//! Fixed, offline Cargo sandbox enforcement used by Rejentt's process Tool.
 //!
 //! The Product Tools layer owns authorization and passes a validated version 2 requirements
 //! contract, captured directory handles, bounded effective limits, a test filter, and cancellation

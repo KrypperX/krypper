@@ -63,7 +63,7 @@ fn command(cwd: Option<&Path>, args: &[&str]) -> TestCommand {
 }
 
 fn run(cwd: Option<&Path>, args: &[&str]) -> Output {
-    command(cwd, args).output().expect("run Krypper")
+    command(cwd, args).output().expect("run Rejentt")
 }
 
 fn run_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
@@ -86,14 +86,14 @@ fn run_with_input_inner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start Krypper");
+        .expect("start Rejentt");
     let write = child.stdin.take().expect("piped stdin").write_all(input);
     match write {
         Ok(()) => {}
         Err(error) if allow_broken_pipe && error.kind() == std::io::ErrorKind::BrokenPipe => {}
         Err(error) => panic!("write test input to {args:?}: {error}"),
     }
-    child.wait_with_output().expect("wait for Krypper")
+    child.wait_with_output().expect("wait for Rejentt")
 }
 
 fn run_with_input_before_deadline(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
@@ -103,7 +103,7 @@ fn run_with_input_before_deadline(cwd: &Path, args: &[&str], input: &[u8]) -> Ou
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start bounded Krypper process");
+        .expect("start bounded Rejentt process");
     child
         .stdin
         .take()
@@ -113,15 +113,15 @@ fn run_with_input_before_deadline(cwd: &Path, args: &[&str], input: &[u8]) -> Ou
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if child.try_wait().expect("poll Krypper process").is_some() {
+        if child.try_wait().expect("poll Rejentt process").is_some() {
             return child
                 .wait_with_output()
-                .expect("collect bounded Krypper output");
+                .expect("collect bounded Rejentt output");
         }
         if Instant::now() >= deadline {
-            child.kill().expect("terminate timed-out Krypper process");
-            let status = child.wait().expect("reap timed-out Krypper process");
-            panic!("Krypper process exceeded its 10-second limit: {status}");
+            child.kill().expect("terminate timed-out Rejentt process");
+            let status = child.wait().expect("reap timed-out Rejentt process");
+            panic!("Rejentt process exceeded its 10-second limit: {status}");
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -393,7 +393,7 @@ fn setup_help_describes_local_configuration_and_masked_credentials() {
     let help = stdout(&output);
     assert!(help.contains("offline model catalog"), "{help}");
     assert!(
-        help.contains("encrypted in the user's Krypper config directory"),
+        help.contains("encrypted in the user's legacy `krypper` config directory"),
         "{help}"
     );
     assert!(help.contains("may incur provider charges"), "{help}");
@@ -1201,7 +1201,7 @@ fn task_composes_actions_from_the_observed_search_location_interactively() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start interactive Krypper task"),
+        .expect("start interactive Rejentt task"),
     );
     let mut stdin = child.0.stdin.take().expect("piped stdin");
     let (receiver, reader_threads) = spawn_task_cli_output_readers(&mut child.0);
@@ -4021,7 +4021,7 @@ fn task_json_history_events_advance_through_a_live_invocations_turns() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start live Krypper task"),
+        .expect("start live Rejentt task"),
     );
     let mut input = child.0.stdin.take().expect("piped task input");
     let (receiver, readers) = spawn_task_cli_output_readers(&mut child.0);
@@ -4043,7 +4043,7 @@ fn task_json_history_events_advance_through_a_live_invocations_turns() {
     input.write_all(b"read first.txt\ncomplete done\n").unwrap();
     drop(input);
     read_task_cli_until_stdout_contains(&receiver, &mut output, &mut error, "task_outcome");
-    let status = child.0.wait().expect("reap completed Krypper task");
+    let status = child.0.wait().expect("reap completed Rejentt task");
     for message in receiver {
         match message {
             TaskCliOutput::Stdout(bytes) => output.extend(bytes),

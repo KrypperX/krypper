@@ -21,7 +21,7 @@ pub(crate) struct CompatibleRequestContext<'a> {
     pub repository_context: Option<&'a Value>,
 }
 
-/// A provider that uses Krypper's OpenAI-compatible chat protocol.
+/// A provider that uses Rejentt's OpenAI-compatible chat protocol.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenAiCompatibleProvider {
     /// Cloudflare Workers AI.

@@ -23,12 +23,12 @@ pub enum AuthorizedConnectError {
 /// does not grant access to discovered MCP tools: each tool invocation must
 /// still pass its own host-side policy checks.
 ///
-/// On supported Unix hosts, the grant authorizes Krypper to spawn the configured
+/// On supported Unix hosts, the grant authorizes Rejentt to spawn the configured
 /// process. The stdio transport clears the inherited environment except for a
 /// minimal `PATH` and `LANG`, and groups the child for bounded cleanup, but it
-/// adds no filesystem or network confinement. The server runs as the Krypper
+/// adds no filesystem or network confinement. The server runs as the Rejentt
 /// process's OS user, subject to external OS policy. Host grants and discovered
-/// tool effects gate Krypper's calls; they do not constrain other behavior of
+/// tool effects gate Rejentt's calls; they do not constrain other behavior of
 /// the server process. Windows currently returns `PlatformUnavailable` before
 /// spawning a child.
 ///

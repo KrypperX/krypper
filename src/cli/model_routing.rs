@@ -456,7 +456,7 @@ fn format_no_candidate(
             .join(", ")
     };
     format!(
-        "automatic routing found no eligible model: {details}; catalog {}{}; run `krypper setup` and accept its connection-test prompt for the model you want Krypper to verify",
+        "automatic routing found no eligible model: {details}; catalog {}{}; run `krypper setup` and accept its connection-test prompt for the model you want Rejentt to verify",
         match origin {
             super::model_catalog::CatalogOrigin::Embedded => "embedded",
             super::model_catalog::CatalogOrigin::RefreshedCache => "refreshed",

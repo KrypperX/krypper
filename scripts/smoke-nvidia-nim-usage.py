@@ -55,7 +55,7 @@ def verify_events(raw, model):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="trusted, already built Krypper binary")
+    parser.add_argument("binary", type=Path, help="trusted, already built Rejentt binary")
     parser.add_argument("model", help="explicit model ID available on the test account")
     parser.add_argument("--live", action="store_true", help="allow one real provider decision")
     args = parser.parse_args(argv)

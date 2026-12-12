@@ -1,6 +1,6 @@
 # Contributing
 
-Krypper is a local-first Rust CLI and in-process agent runtime. Keep changes
+Rejentt is a local-first Rust CLI and in-process agent runtime. Keep changes
 focused on a user-visible problem and preserve the existing workspace, task,
 provider, and permission boundaries.
 
@@ -78,7 +78,7 @@ any `.partial` file from the failed run without checksumming or installing it.
 
 The archive uses the committed Git tree, not staged, modified or untracked
 files. It ignores local Git replacement refs, omits checkout metadata and
-preserves tracked license files. Run the helper from a Krypper Git checkout
+preserves tracked license files. Run the helper from a Rejentt Git checkout
 without repository overrides such as `GIT_DIR` or `GIT_WORK_TREE`.
 The helper fixes the gzip compression level, ignores ambient `GZIP` options,
 and omits the filename and timestamp from the gzip header. Compare repeated

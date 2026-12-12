@@ -2106,7 +2106,7 @@ def smoke_follow_launcher(binary, cli, *, hangup=False, provider_error=False):
                 model.step(1)
                 if provider_error:
                     _, diagnostics = process.communicate(timeout=5)
-                    expected = b"Krypper CLI exited with status 1; use the CLI directly for diagnostics."
+                    expected = b"Rejentt CLI exited with status 1; use the CLI directly for diagnostics."
                     end = b"<detached-failure-output-end>"
                     if os.write(slave, end) != len(end):
                         raise RuntimeError("could not mark the detached launcher output")

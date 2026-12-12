@@ -102,11 +102,11 @@ if [[ "${KRYPPER_SMOKE_INSTALL_LOCAL_PREFIX:-0}" == 1 ]]; then
   mkdir "$work/quickstart-home" "$work/quickstart-workspace"
   (
     cd "$work/quickstart-workspace"
-    printf '%s\n' 'complete Hello from Krypper' |
+    printf '%s\n' 'complete Hello from Rejentt' |
       env -i HOME="$work/quickstart-home" PATH="$extracted/bin" \
-        krypper task --no-config --goal "Try Krypper" --max-actions 1
+        krypper task --no-config --goal "Try Rejentt" --max-actions 1
   ) > "$work/local-install-quickstart"
-  grep -Fx 'Turn outcome: success: Hello from Krypper' "$work/local-install-quickstart"
+  grep -Fx 'Turn outcome: success: Hello from Rejentt' "$work/local-install-quickstart"
   grep -Fx 'Task outcome: succeeded' "$work/local-install-quickstart"
   (
     shopt -s nullglob dotglob

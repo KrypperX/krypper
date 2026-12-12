@@ -17,7 +17,7 @@ use uuid::Uuid;
 const CHUNKS: &[&str] = &[
     "This scripted sample ",
     "is streaming ",
-    "through Krypper's ",
+    "through Rejentt's ",
     "typed event sink. ",
     "No model or tool was called.",
 ];

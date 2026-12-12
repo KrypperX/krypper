@@ -9,7 +9,7 @@
 pub use krypper_sandbox::ProfileLimits;
 use krypper_sandbox::ValidatedExecutionRequirements;
 
-/// The only profile contract format currently understood by Krypper.
+/// The only profile contract format currently understood by Rejentt.
 pub const PROFILE_CONTRACT_VERSION: u32 = 1;
 /// Version for the requirements-bearing host profile format.
 pub const PROFILE_REQUIREMENTS_VERSION: u32 = 2;

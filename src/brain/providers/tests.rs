@@ -262,7 +262,7 @@ fn model_decision_source_forwards_text_chunks_through_compacted_observations() {
         .borrow()
         .as_ref()
         .expect("provider receives observations")
-        .contains("Krypper context note: text compacted"));
+        .contains("Rejentt context note: text compacted"));
     assert_eq!(observations, original);
     assert!(source.last_observation_compaction.is_some());
 
@@ -453,7 +453,7 @@ fn observation_context_compaction_changes_only_the_model_facing_observation_view
     );
     assert!(captured
         .contents
-        .contains("Krypper context note: text compacted"));
+        .contains("Rejentt context note: text compacted"));
     assert_eq!(
         observations, original,
         "Harness-owned source evidence stays unchanged"

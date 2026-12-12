@@ -36,9 +36,9 @@ def main():
         if name in required or name.startswith(("ratatui-", "crossterm_"))
     }
     if "krypper" not in default or "krypper" not in opt_in:
-        raise SystemExit("Cargo did not report Krypper in both dependency graphs")
+        raise SystemExit("Cargo did not report Rejentt in both dependency graphs")
     if leaked:
-        raise SystemExit(f"Default Krypper graph includes TUI dependencies: {', '.join(sorted(leaked))}")
+        raise SystemExit(f"Default Rejentt graph includes TUI dependencies: {', '.join(sorted(leaked))}")
     if missing:
         raise SystemExit(f"Opt-in TUI graph is missing: {', '.join(sorted(missing))}")
     print("Default graph excludes TUI dependencies; the opt-in graph includes both.")

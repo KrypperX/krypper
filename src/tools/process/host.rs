@@ -40,7 +40,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CLEANUP_WAIT: Duration = Duration::from_millis(500);
 
 /// One bounded direct-argv request. Its working directory may be anywhere the current OS user
-/// can access; it is not resolved through a Krypper workspace root.
+/// can access; it is not resolved through a Rejentt workspace root.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostProcessRequest {
     executable: String,
@@ -911,7 +911,7 @@ mod tests {
         assert!(result
             .diagnostic
             .as_deref()
-            .is_some_and(|message| message.contains("no Krypper sandbox")
+            .is_some_and(|message| message.contains("no Rejentt sandbox")
                 && message.contains("cleanup could not be confirmed")));
     }
 

@@ -442,7 +442,7 @@ const WORKSPACE_OPERATIONS: [OperationDefinition; 14] = [
     },
     OperationDefinition {
         operation: WorkspaceOperation::FullAccessHostProcess,
-        description: "Run one bounded direct-argv host process as the current OS user, from the requested host working directory, with inherited environment, filesystem and network access. This has no Krypper sandbox, workspace fence, or egress restriction; use only in a task explicitly confirmed for Full Access.",
+        description: "Run one bounded direct-argv host process as the current OS user, from the requested host working directory, with inherited environment, filesystem and network access. This has no Rejentt sandbox, workspace fence, or egress restriction; use only in a task explicitly confirmed for Full Access.",
         effect_class: EffectClass::FullAccessHostProcess,
         authorization_prerequisite: AuthorizationPrerequisite::ExistingTaskAuthorization,
         arguments: &[
