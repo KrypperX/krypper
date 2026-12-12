@@ -4,7 +4,7 @@
 
 ## Offline preflight
 
-Build Krypper and inspect retrieval without contacting a model provider:
+Build Rejentt and inspect retrieval without contacting a model provider:
 
 ```sh
 cargo build --locked --bins

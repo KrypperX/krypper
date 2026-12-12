@@ -152,7 +152,7 @@ does not run payload-controlled code or prove host namespace, seccomp, descripto
 enforcement. No C4 umbrella completion is claimed by these C3 fixtures.
 
 The caller-crash fixture requires an isolated run with no pre-existing cleanup receipt and no
-concurrent Krypper sandbox execution. The retained cleanup state is the durable receipt plus the
+concurrent Rejentt sandbox execution. The retained cleanup state is the durable receipt plus the
 active transient systemd unit and cgroup; that state lets a later caller detect uncertain cleanup
 after the original caller dies. The fixture validates the receipt's UUID, systemd unit and cgroup
 against systemd before stopping only that fixture-owned unit. It leaves the receipt for Product's

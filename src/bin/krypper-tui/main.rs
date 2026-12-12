@@ -814,7 +814,7 @@ fn interact(
                     );
                     let conversation = if task.is_model() && prompt.is_empty() {
                         let mut lines = vec![
-                            "Krypper local model fixture",
+                            "Rejentt local model fixture",
                             "Read-only task using synthetic Ollama.",
                             "Commands: Ctrl+P or /help",
                         ];

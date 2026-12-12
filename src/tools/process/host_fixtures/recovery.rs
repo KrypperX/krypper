@@ -476,7 +476,7 @@ fn validate_unit(unit: &str) {
     let id = unit
         .strip_prefix("krypper-test-")
         .and_then(|value| value.strip_suffix(".service"))
-        .expect("receipt must identify a Krypper fixture service");
+        .expect("receipt must identify a Rejentt fixture service");
     let uuid = Uuid::parse_str(id).expect("receipt service must have a UUID");
     assert_eq!(
         uuid.simple().to_string(),

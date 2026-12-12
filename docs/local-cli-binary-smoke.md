@@ -11,7 +11,7 @@ MIT notices for the embedded models.dev catalog and Crossterm, along with
 recorded provenance for the catalog. This is not an installer, a signed artifact, or proof the
 binaries run on another Linux distribution.
 
-From a trusted Krypper checkout, run this block as a unit. Set
+From a trusted Rejentt checkout, run this block as a unit. Set
 `CARGO_NET_OFFLINE=true` before running it if the locked dependencies are
 already cached.
 

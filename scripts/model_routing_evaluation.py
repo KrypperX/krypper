@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline-first evaluation of manual and automatic Krypper model routing."""
+"""Offline-first evaluation of manual and automatic Rejentt model routing."""
 
 from __future__ import annotations
 
@@ -249,15 +249,15 @@ def run_json_command(
             timeout=timeout_seconds,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError("local Krypper preflight command failed") from error
+        raise RuntimeError("local Rejentt preflight command failed") from error
     if result.returncode != 0:
-        raise RuntimeError("local Krypper preflight command failed")
+        raise RuntimeError("local Rejentt preflight command failed")
     try:
         value = json.loads(result.stdout)
     except json.JSONDecodeError as error:
-        raise RuntimeError("local Krypper preflight returned invalid JSON") from error
+        raise RuntimeError("local Rejentt preflight returned invalid JSON") from error
     if not isinstance(value, dict):
-        raise RuntimeError("local Krypper preflight returned an unexpected JSON shape")
+        raise RuntimeError("local Rejentt preflight returned an unexpected JSON shape")
     return value
 
 
@@ -726,7 +726,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if not args.binary.is_file():
-        parser.error(f"Krypper binary not found: {args.binary}; build the packaged binaries with cargo build --bins")
+        parser.error(f"Rejentt binary not found: {args.binary}; build the packaged binaries with cargo build --bins")
     if min(args.repeats, args.action_budget, args.context_budget_bytes, args.timeout_seconds) < 1:
         parser.error("repeats, action budget, context budget and timeout must be positive")
     if args.output is not None and args.output.exists():

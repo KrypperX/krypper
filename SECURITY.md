@@ -15,7 +15,7 @@ before publishing details.
 
 ## Supported versions
 
-Krypper has no tagged stable release line yet. Security fixes are made on the
+Rejentt has no tagged stable release line yet. Security fixes are made on the
 `main` branch only.
 
 ## Security-sensitive areas

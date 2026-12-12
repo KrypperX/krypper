@@ -139,7 +139,7 @@ pub trait FallbackRuntime {
 
     /// Request one decision from exactly the selected route.
     ///
-    /// The host must dispatch through Krypper's trusted provider adapter and
+    /// The host must dispatch through Rejentt's trusted provider adapter and
     /// enforce its normal decision budget. This trait is an execution seam; the
     /// fallback source cannot enforce the host's transport implementation.
     fn decide(

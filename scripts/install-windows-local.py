@@ -1,4 +1,4 @@
-"""Install a verified, local Windows x64 Krypper test ZIP into a new folder."""
+"""Install a verified, local Windows x64 Rejentt test ZIP into a new folder."""
 
 import argparse
 import os

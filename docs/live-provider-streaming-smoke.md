@@ -82,7 +82,7 @@ workspace and captured stdout are removed when the shell exits.
 
 ## NVIDIA NIM: separate non-streaming CLI check
 
-For an explicitly approved NVIDIA NIM test, use a trusted Krypper binary on the
+For an explicitly approved NVIDIA NIM test, use a trusted Rejentt binary on the
 Linux test host, an explicit model enabled on your test account, and an
 `NVIDIA_API_KEY` supplied by the host's secret store. Do not enter the key into
 the command or run this in PR CI.

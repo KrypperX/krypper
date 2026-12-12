@@ -1,6 +1,11 @@
-# Krypper CLI and Runtime Reference
+# Rejentt CLI and Runtime Reference
 
-Krypper is a local Rust command-line tool and in-process task runtime. Workspace operations run locally; explicitly selected hosted model providers require network access.
+Rejentt is a local Rust command-line tool and in-process task runtime. Workspace operations run locally; explicitly selected hosted model providers require network access.
+
+Rejentt was previously named Krypper. Existing binary names (`krypper`,
+`krypper-tui`, `krypper-app-server`, and `krypper-sandbox-runner`), the
+`KRYPPER_*` environment variables, the per-user `krypper` configuration
+directory, and `.krypper` workspace metadata locations remain unchanged.
 
 See [DEVELOPMENT.md](../DEVELOPMENT.md) for the current code layout, proposed
 module boundaries, observability contract, and migration rules.
@@ -51,7 +56,7 @@ prerequisites. Use the same install root to remove the installed binaries:
 cargo uninstall --root "$HOME/.local/krypper" krypper
 ```
 
-This removes the binaries installed by Cargo, not workspace files or Krypper
+This removes the binaries installed by Cargo, not workspace files or Rejentt
 settings. It does not require a registry release.
 
 `show` writes a regular UTF-8 file to stdout without adding output. Its relative
@@ -77,7 +82,7 @@ files, or contacts a network service.
 runs one task across bounded turns in-process. The action limit applies to
 that invocation and is shared across its continued turns. Without
 `--workspace`, the current directory is its workspace. With `--workspace PATH`,
-Krypper validates and captures that existing directory before task history
+Rejentt validates and captures that existing directory before task history
 starts; it does not change the process current directory. The same captured
 workspace is used for caller-directed and model-selected actions. It reads one
 caller decision per line from standard input when `--model` is omitted. Enter `read <path>`,
@@ -131,7 +136,7 @@ workspace rooted at the user's home directory is therefore rejected when it
 contains that settings file. `krypper setup --status` reports whether the
 profile is configured and describes the settings-directory and per-task
 workspace checks. This process profile is Linux-only.
-Here, `offline` applies only to Krypper process actions; model/provider
+Here, `offline` applies only to Rejentt process actions; model/provider
 requests still use the selected provider and may send task data.
 
 With the offline profile selected, each `offline_read_only_exec` request is
@@ -153,7 +158,7 @@ the user to type `yes` in the controlling terminal for that task. A saved
 preference or `--permission-mode full-access` alone is not authorization. If
 the terminal is unavailable or the user declines, the task stops before the
 provider starts. The action runs as the current OS user with inherited
-environment, filesystem and network access; Krypper provides no process
+environment, filesystem and network access; Rejentt provides no process
 sandbox, workspace boundary, or egress restriction for it. Outer OS/container
 policy still applies, and Full Access does not grant root. Checkpoint restore
 does not restore this confirmation; resume prompts again.
@@ -218,12 +223,12 @@ Harness and TaskSession lifecycle.
 `--max-actions` caps Harness actions (planned workspace operations and caller
 task-control actions) across all turns in this invocation; Ollama requests are
 not included in the displayed action count. If a normally completed turn has
-failed or unknown checks and at least five action slots remain, Krypper may
+failed or unknown checks and at least five action slots remain, Rejentt may
 request one reflection-informed correction plan per CLI invocation. A confirmed
 offline test failure requires at least six slots so the correction can also rerun
 tests after its edits. These thresholds reserve the reflection and plan requests,
 room for impact review, and the required workspace operations; model requests do
-not add to the displayed Harness action count. Krypper does not retry a denied or
+not add to the displayed Harness action count. Rejentt does not retry a denied or
 failed workspace action or a turn ended by cancellation,
 continuation, or insufficient budget. The correction uses the same local model
 source and only the remaining `--max-actions` slots. Output reports each check
@@ -427,7 +432,7 @@ input ceiling before making a model-facing copy. The value is invocation-scoped
 and is not stored in checkpoints; pass it again when resuming if you want the
 same limit on the new turn.
 
-When the observation JSON exceeds the selected value, Krypper shortens older
+When the observation JSON exceeds the selected value, Rejentt shortens older
 text fields first so newer evidence has priority. It keeps structured event
 types, paths, ranges, and process outcomes. Each shortened field includes an
 explicit note with the original byte count and SHA-256 digest; if all eligible
@@ -459,10 +464,10 @@ existing syntax; only the path is decoded as a token.
 ### Pause and resume a task
 
 `--checkpoint-out PATH` opts into one bounded turn for this invocation. If that
-turn completes with `continue`, Krypper writes a checkpoint at the safe turn
+turn completes with `continue`, Rejentt writes a checkpoint at the safe turn
 boundary and reports `Task state: running` and `Task outcome: paused (still running)`.
 It does not report task success. The output path must name a new
-file; Krypper refuses to overwrite an existing file. A failed checkpoint write
+file; Rejentt refuses to overwrite an existing file. A failed checkpoint write
 does not publish a partial file at that path. Once a requested pause reaches its
 save boundary, output delivery can fail without removing the saved checkpoint.
 If the turn completes the task or fails before that boundary, no checkpoint is
@@ -474,7 +479,7 @@ most recent checkpoint unchanged or the requested new checkpoint absent.
 Inspect and reconcile the current workspace before resuming from an older
 checkpoint after such a turn.
 
-Resume one running task with `--resume PATH --max-actions N`. Krypper restores
+Resume one running task with `--resume PATH --max-actions N`. Rejentt restores
 the stored task description and starts a fresh turn. Supply `--workspace PATH`
 to restore from another process current directory; it must identify the same
 captured workspace. Without it, the process current directory must match the
@@ -524,7 +529,7 @@ replacements that would exceed 1 MiB.
 Replace and patch stage new contents in a hidden file in the target directory,
 then atomically rename it over the target. The staged file is created with
 requested mode `0600` and is never more permissive than that before the rename;
-Krypper then applies the original file's ordinary `rwx` permission bits and
+Rejentt then applies the original file's ordinary `rwx` permission bits and
 syncs that metadata. If this post-rename step fails, the
 operation is reported as committed but unverified; the target may remain mode
 `0600` if permission restoration was not reached. The new file gets owner and
@@ -533,22 +538,22 @@ special permission bits, ACLs, and extended attributes are not copied; directory
 creation policies may still add metadata to the new file. Other names that were
 hard links to the original continue to refer to its old contents.
 
-Krypper serializes replacements of the same inode within one process and takes
+Rejentt serializes replacements of the same inode within one process and takes
 a nonblocking advisory lock on the existing file before staging across
-processes. This prevents two cooperating Krypper replacements from silently
+processes. This prevents two cooperating Rejentt replacements from silently
 overwriting each other's changes on filesystems that honor the lock. A held lock
 rejects the operation without changing the target; a filesystem that cannot
 provide the lock also rejects replacement before staging. Other programs can
-ignore advisory locks, so Krypper also rechecks the original file identity and
+ignore advisory locks, so Rejentt also rechecks the original file identity and
 contents immediately before rename; an external writer can still race that
 final check.
 
-Before commit, Krypper rechecks a staged file's inode before removing it and
+Before commit, Rejentt rechecks a staged file's inode before removing it and
 reports when cleanup fails. An external process with write access to the target
 directory may still race the check and unlink. Abrupt termination may leave a
-hidden `.krypper-replace-<UUID>` file in the target directory. Krypper does not
+hidden `.krypper-replace-<UUID>` file in the target directory. Rejentt does not
 sweep matching names automatically because a name alone cannot prove that a file
-is stale or owned by Krypper; inspect such files before removing them.
+is stale or owned by Rejentt; inspect such files before removing them.
 
 Replacement output and retained activity history contain only path and byte
 count metadata. Read and list actions use the same workspace policy as the
@@ -675,7 +680,7 @@ MISTRAL_API_KEY=... cargo run -- task --goal "Read the brief" \
   --max-actions 6 --provider mistral --model mistral-small-latest
 ```
 
-Use `--provider cloudflare` for direct Workers AI calls with `@cf/...` model IDs. Use `--provider cloudflare-ai-gateway` to route third-party `author/model` IDs or Workers AI `@cf/...` IDs through a gateway. AI Gateway routing adds the `cf-aig-gateway-id` header; when `CLOUDFLARE_AI_GATEWAY_ID` is unset, Krypper uses `default`. Choose a model that supports function calling; availability depends on the model.
+Use `--provider cloudflare` for direct Workers AI calls with `@cf/...` model IDs. Use `--provider cloudflare-ai-gateway` to route third-party `author/model` IDs or Workers AI `@cf/...` IDs through a gateway. AI Gateway routing adds the `cf-aig-gateway-id` header; when `CLOUDFLARE_AI_GATEWAY_ID` is unset, Rejentt uses `default`. Choose a model that supports function calling; availability depends on the model.
 
 To enter Cloudflare values without putting the token in shell history or writing it to a file, run `source scripts/cloudflare-workers-ai-env.sh` from the repository root. The helper exports credentials and the optional gateway ID in the current Bash session; run `unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_AI_GATEWAY_ID` when finished. The inference endpoint requires an Account API token with `Workers AI - Read`. AI Gateway management permissions apply to gateway configuration and logs, not model inference. See Cloudflare's [Workers AI REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) and [AI Gateway REST API guide](https://developers.cloudflare.com/ai-gateway/usage/rest-api/) for setup and model ID formats.
 
@@ -712,7 +717,7 @@ recorded viewer (`krypper-tui`) can inspect the validated prefix of a truncated
 capture with `--recover-incomplete-tail`, without inferring an outcome. See
 `docs/tui-spike.md` in the product repository for build and usage instructions.
 
-For controlled evaluations, pass `--repository-context-json PATH` with a JSON file written by `krypper context`. Krypper adds it as a separate, untrusted advisory block without changing the task goal. It accepts context objects containing a `snippets` or `modules` array, caps the declared context at 4 KiB and the encoded JSON at 8 KiB, and supports OpenAI-compatible providers. The file's context is sent with the task request. This option cannot be combined with checkpoint or resume options.
+For controlled evaluations, pass `--repository-context-json PATH` with a JSON file written by `krypper context`. Rejentt adds it as a separate, untrusted advisory block without changing the task goal. It accepts context objects containing a `snippets` or `modules` array, caps the declared context at 4 KiB and the encoded JSON at 8 KiB, and supports OpenAI-compatible providers. The file's context is sent with the task request. This option cannot be combined with checkpoint or resume options.
 
 To compare saved manual routing with automatic routing on isolated fixture
 tasks, see the [model routing evaluation guide](model-routing-evaluation.md).
@@ -739,12 +744,12 @@ Built-in providers use fixed HTTPS endpoints and do not accept custom API URLs:
 | NVIDIA NIM | `NVIDIA_API_KEY` | `https://integrate.api.nvidia.com/v1/chat/completions` |
 
 Built-in hosted model requests connect directly to the fixed endpoints above;
-provider profiles connect directly to their configured endpoints. Krypper
+provider profiles connect directly to their configured endpoints. Rejentt
 disables environment-configured proxies, so `HTTP_PROXY`, `HTTPS_PROXY`,
 `ALL_PROXY`, and `NO_PROXY` do not change model traffic. Networks that require
 an HTTP proxy cannot use hosted providers with this version. Connection setup is
 limited to 10 seconds for hosted endpoints and 2 seconds for local Ollama; each
-request has a 120-second total limit. Krypper retries at most once for a known
+request has a 120-second total limit. Rejentt retries at most once for a known
 DNS or connection-setup failure before sending request bytes. It does not replay
 requests after transmission begins, since a provider may already have processed
 or billed an ambiguous request. Automatic route fallback is a separate,
@@ -752,14 +757,14 @@ explicitly configured routing policy.
 
 Anthropic requires the `anthropic-workspace-id` request header for API keys that
 are not scoped to a workspace; it is optional for workspace-scoped keys. When
-`ANTHROPIC_WORKSPACE_ID` is set, Krypper sends it as that header on both
+`ANTHROPIC_WORKSPACE_ID` is set, Rejentt sends it as that header on both
 streaming and non-streaming requests (for example `wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ`).
 The value is validated before a task starts (1-128 ASCII letters, digits, `-`,
 `_` or `.`); an invalid or empty value is an error rather than being ignored.
 When the variable is unset, no such header is sent. See Anthropic's
 [API overview](https://platform.claude.com/docs/en/api/overview).
 
-The account ID is validated as one path component before a task starts. Krypper
+The account ID is validated as one path component before a task starts. Rejentt
 reads credentials only for the selected provider and does not write keys to
 output, errors, logs, lifecycle data, or checkpoints. Gemini uses its native
 GenerateContent API and the `x-goog-api-key` header; its model name must be one
@@ -770,14 +775,14 @@ and [API key guide](https://ai.google.dev/gemini-api/docs/api-key). OpenAI and x
 use the Responses API; xAI is selected explicitly, reads `XAI_API_KEY` only for
 that selection, and sends bearer-authenticated requests only to the fixed endpoint
 shown above. `XAI_API_KEY` must be an Inference API key; Management API keys and
-endpoints are not used. It uses Krypper's supported function tools with one
+endpoints are not used. It uses Rejentt's supported function tools with one
 required call, parallel calls disabled, and response storage disabled. See the [xAI Responses API](https://docs.x.ai/developers/rest-api-reference/inference/responses),
 [function calling guide](https://docs.x.ai/developers/tools/function-calling), and
 [API authentication](https://docs.x.ai/developers/rest-api-reference/inference).
 Anthropic uses the Messages API, and Cloudflare Workers AI, Cloudflare AI Gateway,
 Groq, OpenRouter, DeepSeek, Z.AI, and Mistral share the OpenAI Chat Completions-compatible task adapter.
 DeepSeek, Z.AI, and Mistral use `tool_choice: auto`; Mistral also disables parallel tool calls.
-Krypper still requires exactly one supported call and validates its arguments locally. DeepSeek
+Rejentt still requires exactly one supported call and validates its arguments locally. DeepSeek
 and Z.AI accept function arguments as either JSON text or a JSON object; Mistral uses JSON text.
 Z.AI uses the Standard API endpoint shown above; Coding Plan endpoints are not supported. See the
 [Cloudflare Workers AI compatibility guide](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/),
@@ -792,7 +797,7 @@ Z.AI uses the Standard API endpoint shown above; Coding Plan endpoints are not s
 [Mistral API keys](https://docs.mistral.ai/admin/identity-access/api-keys) for provider request details.
 
 OpenRouter requests disable provider fallback where supported. OpenRouter can
-still select an upstream service that serves the requested model; Krypper does
+still select an upstream service that serves the requested model; Rejentt does
 not choose or reroute that upstream service.
 
 Hosted requests include the task goal, supported action schemas, remaining
@@ -811,7 +816,7 @@ described below. `--model NAME` without `--provider` continues to select local
 Ollama. `--provider` requires `--model`. All providers use the same task action
 budget and expose only the existing bounded actions. Missing credentials,
 failed requests, invalid responses, unsupported tool calls, or an exhausted
-budget fail visibly; Krypper does not fall back to caller input or another
+budget fail visibly; Rejentt does not fall back to caller input or another
 provider. Ollama model names ending in `:cloud` or `-cloud` are rejected so
 workspace observations stay with local inference.
 
@@ -822,7 +827,7 @@ excerpt. Directory listings, search locations, and action outcomes are also
 sent to the selected service when model mode is enabled. Requests and
 accumulated observations have size limits.
 
-For model-backed edits, Krypper first receives a non-mutating proposal, then
+For model-backed edits, Rejentt first receives a non-mutating proposal, then
 reads `AGENTS.md` files from the captured workspace root through the directories
 that contain the proposed targets. It sends applicable guidance in deterministic
 root-to-target order before the final edit decision. Sibling and unrelated
@@ -896,7 +901,7 @@ cargo run -- context --goal "Locate parser tokens" --repository-map --workspace 
 The adapter exposes the existing task workspace actions and task completion.
 When an embedding host registers extension tools, the adapter can also advertise
 those host-authorized declarations; the CLI itself registers none, so its default
-behaviour is unchanged. Built-in actions pass through Krypper's existing workspace
+behaviour is unchanged. Built-in actions pass through Rejentt's existing workspace
 containment, symlink, UTF-8, size, lifecycle, and action-budget checks; model output
 cannot request arbitrary shell or process execution. Host-registered extensions are
 trusted host handlers rechecked against their grant, schema and active turn at
@@ -983,16 +988,16 @@ task at a time; another invocation will report that the task is active.
 `setup --reset` removes idle task routing records and the model catalog cache;
 it does not remove an active task's routing record.
 
-Credential prompts do not echo the value. Krypper stores credentials separately
+Credential prompts do not echo the value. Rejentt stores credentials separately
 from `config.toml`, in an authenticated encrypted envelope in `credentials.json`
-in the user's Krypper configuration directory. The encryption key is held in
+in the user's legacy `krypper` config directory. The encryption key is held in
 the current user's system credential vault: Secret Service on Linux, Keychain
 on macOS, or Windows Credential Manager. The file and its parent directory keep
 their private-permission checks. If the system vault is locked, missing, or
 unavailable, saved credentials fail closed without a plaintext fallback. A
 legacy plaintext file is migrated only after the user explicitly approves the
 prompt in `krypper setup`; replacement is atomic, while old backups and
-filesystem snapshots are outside Krypper's control. Credentials are never
+filesystem snapshots are outside Rejentt's control. Credentials are never
 written to the project workspace, printed, or logged.
 
 Environment variables override each matching saved credential. A set but
@@ -1026,20 +1031,21 @@ Browse the bundled NVIDIA records with `krypper providers --provider nvidia`.
 The underscore in the built-in selector keeps any existing custom profile
 called `nvidia` distinct; its credentials and destination are unchanged.
 When saved by setup, the built-in key uses a separate encrypted credential
-file so older Krypper builds can still read their original credentials. Use
-the current build's `krypper setup --reset` to remove both stores; an older
-build does not know about the NVIDIA NIM credential file. Reset attempts key
-removal in both stores before deleting unrelated settings. If Krypper cannot
+file so older builds released under the Krypper name can still read their
+original credentials. Use the current build's `krypper setup --reset` to
+remove both stores; an older build does not know about the NVIDIA NIM
+credential file. Reset attempts key
+removal in both stores before deleting unrelated settings. If Rejentt cannot
 establish its private setup/reset lock, reset stops without deleting settings
 or credentials. Resolve the reported lock error before retrying; do not remove
-or replace a lock while another Krypper setup or reset is running.
+or replace a lock while another Rejentt setup or reset is running.
 This route uses non-streaming compatible chat decisions. Directory entries
 are not evidence of account entitlement, tool support, or live streaming.
 See the [NVIDIA hosted API reference](https://docs.api.nvidia.com/nim/reference/llm-apis).
 
 ### Trusted provider profiles
 
-To connect an endpoint that uses one of Krypper's existing protocols, create
+To connect an endpoint that uses one of Rejentt's existing protocols, create
 `provider-profiles.json` in the ordinary per-user configuration directory
 (`$XDG_CONFIG_HOME/krypper/` or `$HOME/.config/krypper/`). This file is never
 read from `KRYPPER_CONFIG` or the task workspace. On Unix, keep it private with
@@ -1104,7 +1110,7 @@ by filesystem snapshots or backups.
 
 Setup offers a connection test only after saving the settings. If accepted, it
 sends one short request using an empty temporary workspace. Hosted requests may
-incur provider charges. Krypper records bounded local health, latency, typed
+incur provider charges. Rejentt records bounded local health, latency, typed
 failure, rate-limit, and available token-usage evidence for that provider,
 model, and configuration revision. A keyed fingerprint distinguishes account
 or credential changes without writing credential values into the evidence.
@@ -1133,12 +1139,12 @@ model = "qwen3"       # required when the file sets anything
 
 - **Location:** `$KRYPPER_CONFIG` (absolute path), else
   `$XDG_CONFIG_HOME/krypper/config.toml`, else `$HOME/.config/krypper/config.toml`.
-  Krypper never reads a configuration file from a task workspace, so repository
+  Rejentt never reads a configuration file from a task workspace, so repository
   contents cannot choose where your task data is sent.
 - **Precedence:** passing `--model` or `--provider` (alone or together) ignores
   the file entirely; the file's provider is never combined with a flag.
   `--no-config` ignores model defaults and saved credentials for one run.
-- **Visibility:** when the file applies, Krypper prints
+- **Visibility:** when the file applies, Rejentt prints
   `krypper: using model '...' (provider: ...) from <path>` to standard error
   before the task starts.
 - **Format:** a small TOML subset: single-line, quoted `key = "value"`

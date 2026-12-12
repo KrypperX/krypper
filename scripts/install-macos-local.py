@@ -1,4 +1,4 @@
-"""Install a verified local macOS Krypper test ZIP into a new directory."""
+"""Install a verified local macOS Rejentt test ZIP into a new directory."""
 
 import argparse
 import ctypes

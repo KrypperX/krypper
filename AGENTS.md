@@ -1,4 +1,4 @@
-# Krypper — Repository and code review guidance
+# Rejentt — Repository and code review guidance
 
 Consult [DEVELOPMENT.md](DEVELOPMENT.md), [CONTRIBUTING.md](CONTRIBUTING.md), and relevant technical contracts. Review current behavior rather than assuming proposed features are implemented.
 

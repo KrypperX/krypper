@@ -225,7 +225,7 @@ class SourceArchiveTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertFalse(result.stdout)
-        self.assertIn(b"Git checkout of Krypper", result.stderr)
+        self.assertIn(b"Git checkout of Rejentt", result.stderr)
 
     def test_extra_arguments_do_not_emit_archive_bytes(self):
         result = self.archive(self.commit, "unexpected")

@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let workspace = TemporaryWorkspace::create()?;
     fs::write(
         workspace.path().join("brief.txt"),
-        "Krypper tasks use bounded workspace actions and preserve caller-owned lifecycle state.\n",
+        "Rejentt tasks use bounded workspace actions and preserve caller-owned lifecycle state.\n",
     )?;
 
     let original_directory = std::env::current_dir()?;

@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Read};
 use std::num::NonZeroUsize;
 use std::task::Poll;
 
-/// Incremental reader of a single, existing Krypper JSONL invocation stream.
+/// Incremental reader of a single, existing Rejentt JSONL invocation stream.
 ///
 /// The host chooses the source and record budget. Framing and sequence checks
 /// are presentation safeguards, not authentication or task authority. No data

@@ -43,7 +43,7 @@ fn confirm_full_access_with_terminal(terminal: Option<&mut dyn ReadWrite>) -> io
     };
     writeln!(
         terminal,
-        "Full Access can run direct-argv programs as your current OS user, read and change files you can access, inherit your environment, and use your network. Process output may be sent to the selected AI provider as part of the next request. Krypper applies no process sandbox, workspace boundary, or network egress restriction. Your outer OS/container rules still apply; this does not grant root."
+        "Full Access can run direct-argv programs as your current OS user, read and change files you can access, inherit your environment, and use your network. Process output may be sent to the selected AI provider as part of the next request. Rejentt applies no process sandbox, workspace boundary, or network egress restriction. Your outer OS/container rules still apply; this does not grant root."
     )?;
     write!(
         terminal,

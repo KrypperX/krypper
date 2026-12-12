@@ -82,7 +82,7 @@ pub fn inspect_local_saved_task(
     }
 }
 
-/// Runs Krypper using the process arguments and standard streams.
+/// Runs Rejentt using the process arguments and standard streams.
 pub fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let stdin = io::stdin();

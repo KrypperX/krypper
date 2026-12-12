@@ -2,7 +2,7 @@
 //!
 //! The child starts with a cleared, minimal environment and its own process
 //! group. Those controls support predictable launch and cleanup; they do not
-//! sandbox the child. It runs with the Krypper process's OS-user permissions
+//! sandbox the child. It runs with the Rejentt process's OS-user permissions
 //! and has no filesystem or network confinement from this transport.
 
 use super::config::McpStdioConfig;

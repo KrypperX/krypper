@@ -333,7 +333,7 @@ fn task_observation_context_compaction_is_opt_in_and_emits_safe_accounting() {
     assert_eq!(requests.len(), 2);
     let second_request = String::from_utf8_lossy(&requests[1]);
     assert!(second_request.contains("large.txt"));
-    assert!(second_request.contains("Krypper context note: text compacted"));
+    assert!(second_request.contains("Rejentt context note: text compacted"));
     assert!(second_request.contains("sha256="));
     assert!(error.contains("KRYPPER_CONTEXT_COMPACTION"));
     assert!(error.contains("\"original_bytes\":"));

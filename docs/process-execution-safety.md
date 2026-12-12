@@ -163,7 +163,7 @@ flowchart LR
 
 The profile constraints in this section apply to sandboxed process profiles. The
 explicit Linux Full Access exception is documented later: it permits a
-user-confirmed direct-argv host process without Krypper sandboxing.
+user-confirmed direct-argv host process without Rejentt sandboxing.
 
 Do not add an unrestricted `shell(command: string)` interface. A future registered Tool should accept a closed, versioned schema with a policy-owned **profile ID**, a bounded list of validated argument values, and a workspace-relative cwd. For example, a profile may define a fixed executable and permitted argument grammar while the request supplies only a test selection. Unknown fields, arbitrary executable paths, shell fragments, environment edits, sandbox flags, resource-limit increases, host paths, and user-selected output destinations are rejected.
 
@@ -280,7 +280,7 @@ confirmation stop before the provider request.
 The action accepts one executable, a bounded argv array, and a host working
 directory. It does not parse shell text or accept model-selected environment,
 sandbox, or resource settings. It executes with the current OS user's inherited
-environment, filesystem, and network access. It has no Krypper process sandbox,
+environment, filesystem, and network access. It has no Rejentt process sandbox,
 workspace fence, or egress restriction; outer OS/container policy still applies.
 This mode does not grant root or authorize unknown actions, extension tools, the
 fixed offline Cargo profile, or the bounded offline read-only profile.

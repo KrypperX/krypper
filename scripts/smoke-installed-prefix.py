@@ -102,16 +102,16 @@ def verify(cli, tui, version_file, sandbox_runner=None):
             command = "krypper"
         task = run(
             command,
-            ["task", "--no-config", "--goal", "Try Krypper", "--max-actions", "1"],
+            ["task", "--no-config", "--goal", "Try Rejentt", "--max-actions", "1"],
             cwd,
             env,
-            input_text="complete Hello from Krypper\n",
+            input_text="complete Hello from Rejentt\n",
         )
         if task.returncode or "Task outcome: succeeded" not in task.stdout.splitlines():
             raise RuntimeError("installed CLI did not complete the no-effect task")
         if (
             sys.platform == "linux"
-            and "Turn outcome: success: Hello from Krypper" not in task.stdout.splitlines()
+            and "Turn outcome: success: Hello from Rejentt" not in task.stdout.splitlines()
         ):
             raise RuntimeError("installed CLI did not return the documented Quickstart result")
         if list(cwd.iterdir()) or list(home.iterdir()):
