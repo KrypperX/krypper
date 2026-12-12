@@ -178,6 +178,10 @@ mode does not authorize extensions or bypass their exact approval.
   commands, grants or policy; loading never activates a skill, injects context,
   downloads content or changes authority. Bounded selection and injection are a
   separate later subtask.
+- Existing repository-local manifests can be converted with
+  `python3 scripts/migrate-workspace-skills.py --workspace PATH --apply`. The
+  script defaults to a dry run, verifies the replacement before removing the
+  source directory, and refuses destination collisions.
 - Backward compatibility: additive crate-private module with no new dependency,
   grant, registry entry, provider schema or CLI change.
 
