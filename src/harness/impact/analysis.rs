@@ -1,9 +1,9 @@
 use super::{
-    changed_identifiers, changed_lines, corresponding_after_line, identifier_ranges,
-    public_api_changes, reference_kind, unique_mutation_targets, workspace_path_comparison_key,
-    ChangedFile, ImpactAnalysis, ImpactAnalysisError, ImpactCoverage, ImpactEvidenceConfidence,
-    ImpactFile, ImpactReference, ImpactReport, OmittedReference, PublicApiStatus, MAX_IMPACT_FILES,
-    MAX_IMPACT_REFERENCES, MAX_SYMBOL_QUERIES,
+    changed_identifiers, changed_lines, identifier_ranges, public_api_changes, reference_kind,
+    unique_mutation_targets, workspace_path_comparison_key, ChangedFile, ImpactAnalysis,
+    ImpactAnalysisError, ImpactCoverage, ImpactEvidenceConfidence, ImpactFile, ImpactReference,
+    ImpactReport, OmittedReference, PublicApiStatus, MAX_IMPACT_FILES, MAX_IMPACT_REFERENCES,
+    MAX_SYMBOL_QUERIES,
 };
 use crate::brain::WorkspacePlan;
 use crate::contracts::goal_turn::{workspace_mutation_target, WorkspaceAction};
@@ -72,8 +72,13 @@ pub(crate) fn analyze_plan(
         ..ImpactReport::default()
     };
     let mut symbols = BTreeSet::new();
+    let mut correspondences = Vec::with_capacity(changed.len());
     for file in &changed {
-        let (start_line, end_line, old_lines, new_lines) = changed_lines(&file.before, &file.after);
+        let (correspondence, old_lines, new_lines) = changed_lines(&file.before, &file.after);
+        let changed_len = old_lines.len().max(new_lines.len());
+        let start_line = (changed_len > 0).then_some(correspondence.prefix + 1);
+        let end_line = (changed_len > 0).then_some(correspondence.prefix + changed_len);
+        correspondences.push(correspondence);
         let changed_text = old_lines.iter().chain(new_lines.iter()).copied();
         if changed_text.clone().any(|line| !line.is_ascii()) {
             report.coverage = Some(ImpactCoverage::Partial);
@@ -208,11 +213,13 @@ pub(crate) fn analyze_plan(
             let location_key = workspace_path_comparison_key(&location.path, cfg!(windows));
             let changed_file = changed
                 .iter()
-                .find(|file| file.comparison_key == location_key);
-            let after_line = changed_file.and_then(|file| {
-                file.before
-                    .as_deref()
-                    .and_then(|before| corresponding_after_line(before, &file.after, location.line))
+                .zip(&correspondences)
+                .find(|(file, _)| file.comparison_key == location_key);
+            let after_line = changed_file.and_then(|(file, correspondence)| {
+                // Reuse the range geometry from the planned edit. The current
+                // workspace line above is still authorized and read per location.
+                let index = correspondence.after_index(location.line)?;
+                file.after.lines().nth(index)
             });
             let kind = reference_kind(&location.path, line);
             let may_remain_after_plan = match changed_file {
