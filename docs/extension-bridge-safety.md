@@ -180,8 +180,12 @@ mode does not authorize extensions or bypass their exact approval.
   separate later subtask.
 - Existing repository-local manifests can be converted with
   `python3 scripts/migrate-workspace-skills.py --workspace PATH --apply`. The
-  script defaults to a dry run, verifies the replacement before removing the
-  source directory, and refuses destination collisions.
+  script defaults to a dry run and atomically renames the entire skill directory,
+  preserving its files, permissions, links and other directory metadata. It
+  updates only a parsed top-level `schema` value in JSON manifests, including
+  manifests under nested host-supplied paths. Each file update is atomic, so an
+  interrupted conversion can be rerun against the canonical directory. The
+  script refuses destination collisions and never overwrites an existing path.
 - Backward compatibility: additive crate-private module with no new dependency,
   grant, registry entry, provider schema or CLI change.
 
