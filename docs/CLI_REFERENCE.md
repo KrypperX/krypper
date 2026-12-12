@@ -1340,7 +1340,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The existing [verify workflow](.github/workflows/verify.yml) runs these Rust
+The existing [verify workflow](../.github/workflows/verify.yml) runs these Rust
 checks for pull requests and pushes to `main`.
 
 Contributions should go through reviewed pull requests and the existing required checks.
