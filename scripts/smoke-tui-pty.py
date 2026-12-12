@@ -2146,6 +2146,11 @@ def smoke_command_palette(binary):
         screen.wait_for(master, b" Commands: Ctrl+P or /help", row=4)
         hints = b" Enter: run | Esc: exit | /help: menu | Ctrl+O: newline | PgUp/PgDn: reply"
         screen.wait_for(master, hints, row=23)
+        # CSI-u Alt+Enter must not submit. A following character proves the
+        # original draft survives without relying on a redraw of unchanged text.
+        os.write(master, b"draft\x1b[13;3uX")
+        screen.wait_for(master, b" > draftX", row=22, cursor=(22, 10))
+        os.write(master, b"\x1b[H" + b"\x1b[3~" * 6)
         # Move the caret into the draft, then type a query entirely in the menu.
         os.write(master, b"draft\x1b[D\x1b[D")
         screen.wait_for(master, b" > draft", row=22, cursor=(22, 7))
@@ -2164,6 +2169,11 @@ def smoke_command_palette(binary):
         screen.wait_for(master, b" /help | Tab: complete | Esc: exit", row=23)
         os.write(master, b"\t")
         screen.wait_for(master, b" > /help", row=22, cursor=(22, 9))
+        screen.wait_for(master, b" /help | Enter: menu | Esc: exit", row=23)
+        # CSI-u Ctrl+Enter must not consume the slash draft or open the menu.
+        os.write(master, b"\x1b[13;5ux")
+        screen.wait_for(master, b" > /helpx", row=22, cursor=(22, 10))
+        os.write(master, b"\x7f")
         screen.wait_for(master, b" /help | Enter: menu | Esc: exit", row=23)
         os.write(master, b"\r")
         screen.feed(wait_for(master, b"Ctrl+End"))

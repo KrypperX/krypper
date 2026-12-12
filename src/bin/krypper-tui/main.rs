@@ -630,6 +630,10 @@ fn requests_line_break(key: KeyEvent) -> bool {
         )
 }
 
+fn requests_composer_submit(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press && key.code == KeyCode::Enter && key.modifiers.is_empty()
+}
+
 fn view_events(
     terminal: &mut Terminal<CrosstermBackend<terminal_output::TerminalOutput>>,
     shutdown: &Shutdown,
@@ -967,19 +971,17 @@ fn interact(
                             redraw |= input.insert('\n');
                         }
                     }
-                    KeyCode::Enter
-                        if accepts_input
-                            && key.kind == KeyEventKind::Press
-                            && input.text() == palette::HELP_COMMAND =>
+                    _ if accepts_input
+                        && requests_composer_submit(key)
+                        && input.text() == palette::HELP_COMMAND =>
                     {
                         input.take();
                         palette = Some(palette::Palette::default());
                         redraw = true;
                     }
-                    KeyCode::Enter
-                        if key.kind == KeyEventKind::Press
-                            && accepts_input
-                            && !input.text().trim().is_empty() =>
+                    _ if accepts_input
+                        && requests_composer_submit(key)
+                        && !input.text().trim().is_empty() =>
                     {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if let Some(task) = local_task {
@@ -1127,6 +1129,23 @@ mod tests {
             KeyCode::Enter,
             KeyModifiers::ALT
         )));
+    }
+
+    #[test]
+    fn composer_submission_only_accepts_an_unmodified_enter_press() {
+        let enter = |modifiers| KeyEvent::new(KeyCode::Enter, modifiers);
+        assert!(requests_composer_submit(enter(KeyModifiers::NONE)));
+        for modifiers in [
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL,
+            KeyModifiers::SHIFT,
+            KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+        ] {
+            assert!(!requests_composer_submit(enter(modifiers)));
+        }
+        let mut repeat = enter(KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(!requests_composer_submit(repeat));
     }
 
     #[test]
