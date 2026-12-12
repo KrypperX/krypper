@@ -12,9 +12,12 @@ use zeroize::Zeroize;
 const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
 const VAULT_FORMAT: &str = "rejentt-credential-vault";
+const LEGACY_VAULT_FORMAT: &str = "krypper-credential-vault";
 const VAULT_VERSION: u8 = 1;
 #[cfg(not(test))]
 const KEYRING_SERVICE: &str = "com.rejentt.credential-vault";
+#[cfg(not(test))]
+const LEGACY_KEYRING_SERVICE: &str = "com.krypper.credential-vault";
 
 #[derive(Debug)]
 pub(super) enum VaultError {
@@ -60,7 +63,7 @@ impl CredentialsEnvelope {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, VaultError> {
         let envelope: Self =
             serde_json::from_slice(bytes).map_err(|_| VaultError::InvalidEnvelope)?;
-        if envelope.format != VAULT_FORMAT {
+        if envelope.format != VAULT_FORMAT && envelope.format != LEGACY_VAULT_FORMAT {
             return Err(VaultError::InvalidEnvelope);
         }
         if envelope.version != VAULT_VERSION {
@@ -76,6 +79,10 @@ impl CredentialsEnvelope {
 
     pub(super) fn key_reference(&self) -> &str {
         &self.key_reference
+    }
+
+    pub(super) fn needs_identity_migration(&self) -> bool {
+        self.format != VAULT_FORMAT
     }
 
     pub(super) fn nonce_and_ciphertext(&self) -> Result<(Vec<u8>, Vec<u8>), VaultError> {
@@ -112,6 +119,16 @@ pub(super) fn encrypt(
     key: &[u8],
     key_reference: &str,
     nonce: &[u8],
+    plaintext: SecretBytes,
+) -> Result<CredentialsEnvelope, VaultError> {
+    encrypt_with_format(VAULT_FORMAT, key, key_reference, nonce, plaintext)
+}
+
+pub(super) fn encrypt_with_format(
+    format: &str,
+    key: &[u8],
+    key_reference: &str,
+    nonce: &[u8],
     mut plaintext: SecretBytes,
 ) -> Result<CredentialsEnvelope, VaultError> {
     if key.len() != KEY_BYTES || nonce.len() != NONCE_BYTES {
@@ -121,7 +138,7 @@ pub(super) fn encrypt(
     let key = LessSafeKey::new(unbound);
     let nonce_encoded = BASE64.encode(nonce);
     let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| VaultError::InvalidEnvelope)?;
-    let associated_data = associated_data(VAULT_FORMAT, key_reference);
+    let associated_data = associated_data(format, key_reference);
     key.seal_in_place_append_tag(
         nonce,
         Aad::from(associated_data.as_slice()),
@@ -129,7 +146,7 @@ pub(super) fn encrypt(
     )
     .map_err(|_| VaultError::InvalidEnvelope)?;
     Ok(CredentialsEnvelope {
-        format: VAULT_FORMAT.to_owned(),
+        format: format.to_owned(),
         version: VAULT_VERSION,
         key_reference: key_reference.to_owned(),
         nonce: nonce_encoded,
@@ -177,20 +194,78 @@ pub(super) trait MasterKeyStore: Send + Sync {
     fn store(&self, key_reference: &str, key: &[u8]) -> Result<(), VaultError>;
     fn retrieve(&self, key_reference: &str) -> Result<SecretBytes, VaultError>;
     fn delete(&self, key_reference: &str) -> Result<(), VaultError>;
+
+    fn complete_identity_migration(&self, _key_reference: &str) -> Result<(), VaultError> {
+        Ok(())
+    }
+}
+
+fn retrieve_with_legacy(
+    current: &dyn MasterKeyStore,
+    legacy: &dyn MasterKeyStore,
+    key_reference: &str,
+) -> Result<SecretBytes, VaultError> {
+    match current.retrieve(key_reference) {
+        Ok(key) => Ok(key),
+        Err(VaultError::MissingKey) => {
+            let key = legacy.retrieve(key_reference)?;
+            current.store(key_reference, key.as_slice())?;
+            Ok(key)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn delete_from_both(
+    current: &dyn MasterKeyStore,
+    legacy: &dyn MasterKeyStore,
+    key_reference: &str,
+) -> Result<(), VaultError> {
+    let current_result = current.delete(key_reference);
+    let legacy_result = legacy.delete(key_reference);
+    current_result?;
+    legacy_result
 }
 
 #[cfg(not(test))]
-pub(super) struct NativeMasterKeyStore;
+pub(super) struct NativeMasterKeyStore {
+    current: ServiceMasterKeyStore,
+    legacy: ServiceMasterKeyStore,
+}
+
+#[cfg(not(test))]
+struct ServiceMasterKeyStore {
+    service: &'static str,
+}
 
 #[cfg(not(test))]
 impl MasterKeyStore for NativeMasterKeyStore {
     fn store(&self, key_reference: &str, key: &[u8]) -> Result<(), VaultError> {
-        let entry = platform_entry(key_reference)?;
+        self.current.store(key_reference, key)
+    }
+
+    fn retrieve(&self, key_reference: &str) -> Result<SecretBytes, VaultError> {
+        retrieve_with_legacy(&self.current, &self.legacy, key_reference)
+    }
+
+    fn delete(&self, key_reference: &str) -> Result<(), VaultError> {
+        delete_from_both(&self.current, &self.legacy, key_reference)
+    }
+
+    fn complete_identity_migration(&self, key_reference: &str) -> Result<(), VaultError> {
+        self.legacy.delete(key_reference)
+    }
+}
+
+#[cfg(not(test))]
+impl MasterKeyStore for ServiceMasterKeyStore {
+    fn store(&self, key_reference: &str, key: &[u8]) -> Result<(), VaultError> {
+        let entry = platform_entry(self.service, key_reference)?;
         entry.set_secret(key).map_err(|_| VaultError::Unavailable)
     }
 
     fn retrieve(&self, key_reference: &str) -> Result<SecretBytes, VaultError> {
-        let entry = platform_entry(key_reference)?;
+        let entry = platform_entry(self.service, key_reference)?;
         match entry.get_secret() {
             Ok(key) => Ok(SecretBytes::new(key)),
             Err(keyring_core::Error::NoEntry) => Err(VaultError::MissingKey),
@@ -199,7 +274,7 @@ impl MasterKeyStore for NativeMasterKeyStore {
     }
 
     fn delete(&self, key_reference: &str) -> Result<(), VaultError> {
-        let entry = platform_entry(key_reference)?;
+        let entry = platform_entry(self.service, key_reference)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(_) => Err(VaultError::Unavailable),
@@ -209,71 +284,78 @@ impl MasterKeyStore for NativeMasterKeyStore {
 
 #[cfg(target_os = "linux")]
 #[cfg(all(not(test), target_os = "linux"))]
-fn platform_entry(key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
+fn platform_entry(service: &str, key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
     let store: Arc<keyring_core::CredentialStore> =
         zbus_secret_service_keyring_store::Store::new().map_err(|_| VaultError::Unavailable)?;
-    keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, key_reference)
+    keyring_core::Entry::new_in_store(&store, service, key_reference)
         .map_err(|_| VaultError::Unavailable)
 }
 
 #[cfg(target_os = "macos")]
 #[cfg(all(not(test), target_os = "macos"))]
-fn platform_entry(key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
+fn platform_entry(service: &str, key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
     let store: Arc<keyring_core::CredentialStore> =
         apple_native_keyring_store::keychain::Store::new().map_err(|_| VaultError::Unavailable)?;
-    keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, key_reference)
+    keyring_core::Entry::new_in_store(&store, service, key_reference)
         .map_err(|_| VaultError::Unavailable)
 }
 
 #[cfg(target_os = "windows")]
 #[cfg(all(not(test), target_os = "windows"))]
-fn platform_entry(key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
+fn platform_entry(service: &str, key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
     let store: Arc<keyring_core::CredentialStore> =
         windows_native_keyring_store::Store::new().map_err(|_| VaultError::Unavailable)?;
     let modifiers = std::collections::HashMap::from([("persistence", "Local")]);
-    keyring_core::Entry::new_in_store_with_modifiers(
-        &store,
-        KEYRING_SERVICE,
-        key_reference,
-        &modifiers,
-    )
-    .map_err(|_| VaultError::Unavailable)
+    keyring_core::Entry::new_in_store_with_modifiers(&store, service, key_reference, &modifiers)
+        .map_err(|_| VaultError::Unavailable)
 }
 
 #[cfg(all(
     not(test),
     not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
 ))]
-fn platform_entry(_key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
+fn platform_entry(_service: &str, _key_reference: &str) -> Result<keyring_core::Entry, VaultError> {
     Err(VaultError::Unavailable)
 }
 
 #[cfg(not(test))]
 pub(super) fn default_master_key_store() -> Box<dyn MasterKeyStore> {
-    Box::new(NativeMasterKeyStore)
+    Box::new(NativeMasterKeyStore {
+        current: ServiceMasterKeyStore {
+            service: KEYRING_SERVICE,
+        },
+        legacy: ServiceMasterKeyStore {
+            service: LEGACY_KEYRING_SERVICE,
+        },
+    })
 }
 
 #[cfg(test)]
 pub(super) fn default_master_key_store() -> Box<dyn MasterKeyStore> {
-    Box::new(TestMasterKeyStore)
+    Box::new(TestMasterKeyStore { service: "current" })
 }
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
-struct TestMasterKeyStore;
+struct TestMasterKeyStore {
+    service: &'static str,
+}
 
 #[cfg(test)]
-static TEST_MASTER_KEYS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
-> = std::sync::OnceLock::new();
+type TestMasterKeyMap = std::collections::HashMap<(String, String), Vec<u8>>;
+
+#[cfg(test)]
+static TEST_MASTER_KEYS: std::sync::OnceLock<std::sync::Mutex<TestMasterKeyMap>> =
+    std::sync::OnceLock::new();
 
 #[cfg(test)]
 impl MasterKeyStore for TestMasterKeyStore {
     fn store(&self, key_reference: &str, key: &[u8]) -> Result<(), VaultError> {
         let keys = TEST_MASTER_KEYS.get_or_init(Default::default);
-        keys.lock()
-            .map_err(|_| VaultError::Unavailable)?
-            .insert(key_reference.to_owned(), key.to_vec());
+        keys.lock().map_err(|_| VaultError::Unavailable)?.insert(
+            (self.service.to_owned(), key_reference.to_owned()),
+            key.to_vec(),
+        );
         Ok(())
     }
 
@@ -281,7 +363,7 @@ impl MasterKeyStore for TestMasterKeyStore {
         let keys = TEST_MASTER_KEYS.get_or_init(Default::default);
         keys.lock()
             .map_err(|_| VaultError::Unavailable)?
-            .get(key_reference)
+            .get(&(self.service.to_owned(), key_reference.to_owned()))
             .cloned()
             .map(SecretBytes::new)
             .ok_or(VaultError::MissingKey)
@@ -292,10 +374,52 @@ impl MasterKeyStore for TestMasterKeyStore {
         if let Some(mut key) = keys
             .lock()
             .map_err(|_| VaultError::Unavailable)?
-            .remove(key_reference)
+            .remove(&(self.service.to_owned(), key_reference.to_owned()))
         {
             key.zeroize();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_key_is_copied_before_its_namespace_is_cleaned() {
+        let current = TestMasterKeyStore { service: "current" };
+        let legacy = TestMasterKeyStore { service: "legacy" };
+        let reference = uuid::Uuid::new_v4().to_string();
+        let expected = vec![37; KEY_BYTES];
+        legacy.store(&reference, &expected).unwrap();
+
+        let migrated = retrieve_with_legacy(&current, &legacy, &reference).unwrap();
+        assert_eq!(migrated.as_slice(), expected);
+        assert_eq!(current.retrieve(&reference).unwrap().as_slice(), expected);
+        assert_eq!(legacy.retrieve(&reference).unwrap().as_slice(), expected);
+
+        legacy.delete(&reference).unwrap();
+        assert_eq!(current.retrieve(&reference).unwrap().as_slice(), expected);
+        current.delete(&reference).unwrap();
+    }
+
+    #[test]
+    fn credential_key_deletion_cleans_both_namespaces() {
+        let current = TestMasterKeyStore { service: "current" };
+        let legacy = TestMasterKeyStore { service: "legacy" };
+        let reference = uuid::Uuid::new_v4().to_string();
+        current.store(&reference, &[1; KEY_BYTES]).unwrap();
+        legacy.store(&reference, &[2; KEY_BYTES]).unwrap();
+
+        delete_from_both(&current, &legacy, &reference).unwrap();
+        assert!(matches!(
+            current.retrieve(&reference),
+            Err(VaultError::MissingKey)
+        ));
+        assert!(matches!(
+            legacy.retrieve(&reference),
+            Err(VaultError::MissingKey)
+        ));
     }
 }

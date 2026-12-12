@@ -2,7 +2,7 @@ use super::permission_mode::{PermissionModeSettingsError, MAX_PERMISSION_MODE_BY
 use super::*;
 use crate::test_support::TempDir;
 use crate::tools::permission_policy::PermissionMode;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -689,6 +689,83 @@ fn permission_mode_parent_inspection_errors_preserve_the_source() {
 }
 
 #[test]
+fn previous_user_settings_are_moved_to_the_canonical_directory_intact() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous = xdg.join("krypper");
+    fs::create_dir_all(previous.join("nvidia-nim")).unwrap();
+    let files = [
+        ("config.toml", b"provider = \"openai\"\n".as_slice()),
+        ("credentials.json", b"encrypted credentials".as_slice()),
+        ("permission-mode", b"risk-based".as_slice()),
+        ("provider-profiles.json", b"provider profiles".as_slice()),
+        (
+            "nvidia-nim/credentials.json",
+            b"separate credentials".as_slice(),
+        ),
+    ];
+    for (name, bytes) in files {
+        fs::write(previous.join(name), bytes).unwrap();
+    }
+
+    migrate_previous_user_settings_from(Some(xdg.clone().into_os_string()), None, None, None)
+        .unwrap();
+
+    let canonical = xdg.join("rejentt");
+    for (name, bytes) in files {
+        assert_eq!(fs::read(canonical.join(name)).unwrap(), bytes);
+    }
+    assert!(!previous.exists());
+}
+
+#[test]
+fn settings_directory_collision_preserves_both_copies_and_stops_migration() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    let previous = xdg.join("krypper");
+    let canonical = xdg.join("rejentt");
+    fs::create_dir_all(&previous).unwrap();
+    fs::create_dir_all(&canonical).unwrap();
+    fs::write(previous.join("config.toml"), b"previous settings").unwrap();
+    fs::write(canonical.join("config.toml"), b"canonical settings").unwrap();
+
+    let error = migrate_previous_user_settings_from(Some(xdg.into_os_string()), None, None, None)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        fs::read(previous.join("config.toml")).unwrap(),
+        b"previous settings"
+    );
+    assert_eq!(
+        fs::read(canonical.join("config.toml")).unwrap(),
+        b"canonical settings"
+    );
+}
+
+#[test]
+fn previous_explicit_config_override_moves_into_the_canonical_settings_directory() {
+    let directory = TempDir::new();
+    let xdg = directory.path().join("xdg");
+    fs::create_dir_all(&xdg).unwrap();
+    let previous = directory.path().join("project-config.toml");
+    fs::write(&previous, b"provider = \"anthropic\"\nmodel = \"claude\"\n").unwrap();
+
+    migrate_previous_user_settings_from(
+        Some(xdg.clone().into_os_string()),
+        None,
+        Some(previous.clone().into_os_string()),
+        None,
+    )
+    .unwrap();
+
+    assert!(!previous.exists());
+    assert_eq!(
+        fs::read(xdg.join("rejentt/config.toml")).unwrap(),
+        b"provider = \"anthropic\"\nmodel = \"claude\"\n"
+    );
+}
+
+#[test]
 fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
     let directory = TempDir::new();
     let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
@@ -716,6 +793,58 @@ fn saved_credentials_round_trip_and_error_without_secret_disclosure() {
             path.display()
         )
     );
+}
+
+#[test]
+fn encrypted_credentials_from_the_previous_identity_migrate_without_data_loss() {
+    let directory = TempDir::new();
+    let path = directory.path().join("rejentt").join(CREDENTIALS_FILE);
+    let key_store = TestKeyStore::default();
+    let writer = PrivateCredentialFileWriter;
+    let key_reference = uuid::Uuid::new_v4().to_string();
+    let key = [47_u8; 32];
+    key_store.store(&key_reference, &key).unwrap();
+    let mut values = BTreeMap::new();
+    values.insert("OPENAI_API_KEY".to_owned(), "existing-secret".to_owned());
+    let plaintext = SecretBytes::new(serde_json::to_vec(&values).unwrap());
+    let old_envelope = credential_vault::encrypt_with_format(
+        "krypper-credential-vault",
+        &key,
+        &key_reference,
+        &[91_u8; 12],
+        plaintext,
+    )
+    .unwrap();
+    let old_bytes = credential_vault::serialize_envelope(&old_envelope).unwrap();
+    write_private_file(&path, &old_bytes, "credential store").unwrap();
+
+    let interrupted = match load_credentials_using(
+        &path,
+        &key_store,
+        open_private_file,
+        &FailBeforeCredentialReplace,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("a failed migration write must stop credential loading"),
+    };
+    assert!(matches!(
+        interrupted,
+        CredentialStoreError::TransactionInterrupted(_)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), old_bytes);
+    assert_eq!(key_store.retrieve(&key_reference).unwrap().as_slice(), key);
+
+    let loaded = load_credentials_using(&path, &key_store, open_private_file, &writer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.get("OPENAI_API_KEY"), Some("existing-secret"));
+    let migrated = CredentialsEnvelope::parse(&fs::read(&path).unwrap()).unwrap();
+    assert!(!migrated.needs_identity_migration());
+    let migrated_key = key_store.retrieve(&key_reference).unwrap();
+    let decrypted = credential_vault::decrypt(&migrated, migrated_key.as_slice()).unwrap();
+    let migrated_values: BTreeMap<String, String> =
+        serde_json::from_slice(decrypted.as_slice()).unwrap();
+    assert_eq!(migrated_values, values);
 }
 
 #[test]

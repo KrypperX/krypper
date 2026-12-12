@@ -39,6 +39,8 @@ use zeroize::Zeroize;
 
 const CREDENTIALS_FILE: &str = "credentials.json";
 const CREDENTIAL_LOCK_FILE: &str = "credentials.json.lock";
+const LEGACY_CONFIG_DIRECTORY: &str = "krypper";
+const LEGACY_CONFIG_ENVIRONMENT: &str = "KRYPPER_CONFIG";
 const PROVIDER_PROFILES_FILE: &str = "provider-profiles.json";
 const MODEL_EVIDENCE_FILE: &str = "model-evidence.json";
 const MODEL_EVIDENCE_KEY_FILE: &str = "model-evidence.key";
@@ -439,6 +441,130 @@ pub(super) struct UserSettingsPaths {
     pub(super) offline_process: PathBuf,
 }
 
+/// Moves existing per-user settings into the canonical identity location.
+///
+/// The previous directory and explicit config override are read only as
+/// migration sources. A conflict is reported without replacing either copy.
+pub(super) fn migrate_previous_user_settings() -> io::Result<()> {
+    migrate_previous_user_settings_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+        std::env::var_os(LEGACY_CONFIG_ENVIRONMENT),
+        std::env::var_os("REJENTT_CONFIG"),
+    )
+}
+
+fn migrate_previous_user_settings_from(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    previous_config_override: Option<std::ffi::OsString>,
+    current_config_override: Option<std::ffi::OsString>,
+) -> io::Result<()> {
+    let canonical = ordinary_config_path(xdg_config_home.clone(), home.clone());
+    if let Some(config_path) = canonical.as_deref() {
+        let canonical_directory = config_path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent")
+        })?;
+        let parent = canonical_directory.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "config directory has no parent",
+            )
+        })?;
+        let previous_directory = parent.join(LEGACY_CONFIG_DIRECTORY);
+        migrate_directory(&previous_directory, canonical_directory)?;
+    }
+
+    if current_config_override
+        .as_ref()
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Ok(());
+    }
+    let Some(previous_config_override) = previous_config_override.filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    let previous_config = PathBuf::from(previous_config_override);
+    if !previous_config.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the previous explicit config path is relative; set REJENTT_CONFIG to its new location",
+        ));
+    }
+    let Some(canonical) = canonical else {
+        if path_metadata(&previous_config)?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "set HOME or XDG_CONFIG_HOME to migrate the previous explicit config file",
+            ));
+        }
+        return Ok(());
+    };
+    if previous_config == canonical || path_metadata(&previous_config)?.is_none() {
+        return Ok(());
+    }
+    let metadata = fs::symlink_metadata(&previous_config)?;
+    if !metadata.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the previous explicit config path is not a regular file; no settings were moved",
+        ));
+    }
+    if path_metadata(&canonical)?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "both previous and canonical config files exist; neither file was replaced",
+        ));
+    }
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent"))?;
+    create_private_directory(parent)
+        .map_err(|cause| io::Error::other(format!("cannot prepare config directory: {cause}")))?;
+    set_private_directory_permissions(parent)
+        .map_err(|cause| io::Error::other(format!("cannot secure config directory: {cause}")))?;
+    fs::rename(previous_config, canonical)
+}
+
+fn migrate_directory(previous: &Path, canonical: &Path) -> io::Result<()> {
+    if path_metadata(previous)?.is_none() {
+        return Ok(());
+    }
+    let metadata = fs::symlink_metadata(previous)?;
+    if !metadata.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the previous settings location is not a regular directory; no settings were moved",
+        ));
+    }
+    if path_metadata(canonical)?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "both previous and canonical settings directories exist; neither directory was replaced",
+        ));
+    }
+    match fs::rename(previous, canonical) {
+        Ok(()) => Ok(()),
+        Err(cause)
+            if cause.kind() == io::ErrorKind::NotFound
+                && path_metadata(previous)?.is_none()
+                && path_metadata(canonical)?.is_some() =>
+        {
+            Ok(())
+        }
+        Err(cause) => Err(cause),
+    }
+}
+
+fn path_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(cause) => Err(cause),
+    }
+}
+
 /// Returns the ordinary per-user paths. This deliberately ignores
 /// `REJENTT_CONFIG`, which can point inside a project and is only a read override for task defaults.
 pub(super) fn user_settings_paths() -> Option<UserSettingsPaths> {
@@ -498,13 +624,14 @@ fn load_credentials_using(
     }
     let _lock = CredentialFileLock::acquire(path)?;
     recover_credential_transaction(path, key_store, open_private_file, writer)?;
-    load_credentials_unlocked(path, key_store, open_file)
+    load_credentials_unlocked(path, key_store, open_file, writer)
 }
 
 fn load_credentials_unlocked(
     path: &Path,
     key_store: &dyn MasterKeyStore,
     open_file: impl FnOnce(&Path) -> io::Result<File>,
+    writer: &dyn CredentialFileWriter,
 ) -> Result<Option<CredentialStore>, CredentialStoreError> {
     let Some(bytes) = read_private_bytes(path, MAX_CREDENTIAL_BYTES, open_file)? else {
         return Ok(None);
@@ -531,6 +658,25 @@ fn load_credentials_unlocked(
                 zeroize_values(&mut values);
                 return Err(CredentialStoreError::InvalidValue(path.to_owned()));
             }
+            if envelope.needs_identity_migration() {
+                let nonce = credential_vault::create_nonce()
+                    .map_err(|cause| map_vault_error(path, cause))?;
+                let migrated = credential_vault::encrypt(
+                    key.as_slice(),
+                    &key_reference,
+                    nonce.as_slice(),
+                    SecretBytes::new(plaintext.as_slice().to_vec()),
+                )
+                .map_err(|cause| map_vault_error(path, cause))?;
+                let bytes = credential_vault::serialize_envelope(&migrated)
+                    .map_err(|cause| map_vault_error(path, cause))?;
+                writer
+                    .write_document(path, &bytes)
+                    .map_err(|_| CredentialStoreError::TransactionInterrupted(path.to_owned()))?;
+            }
+            key_store
+                .complete_identity_migration(&key_reference)
+                .map_err(|cause| map_vault_error(path, cause))?;
             Ok(Some(CredentialStore {
                 values,
                 key_reference: Some(key_reference),
