@@ -84,9 +84,10 @@ explicit path, replacing `/absolute/path/to/archive` with your archive directory
 
 ```sh
 target_dir="$PWD/target"
-cargo build --locked --offline --bin rejentt --target-dir "$target_dir"
-"$target_dir/debug/rejentt" context --workspace "/absolute/path/to/archive/src" --goal "Locate frontend snapshot capabilities"
-"$target_dir/debug/rejentt" context --workspace "/absolute/path/to/archive/src" --goal "Locate frontend snapshot capabilities" --repository-map
+cli_bin="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; m=json.load(sys.stdin); p=next(p for p in m["packages"] if p["manifest_path"] == m["workspace_root"] + "/Cargo.toml"); print(p.get("default_run") or p["name"])')"
+cargo build --locked --offline --bin "$cli_bin" --target-dir "$target_dir"
+"$target_dir/debug/$cli_bin" context --workspace "/absolute/path/to/archive/src" --goal "Locate frontend snapshot capabilities"
+"$target_dir/debug/$cli_bin" context --workspace "/absolute/path/to/archive/src" --goal "Locate frontend snapshot capabilities" --repository-map
 ```
 
 Use the other literal goals from the table to repeat the remaining cases.
@@ -108,10 +109,13 @@ mkdir "$work/archive"
 git archive 3d35b803b5c81271ed0347ef43599e10e7d1a733 | tar -x -C "$work/archive"
 (
   cd "$work/followup"
-  cargo build --locked --offline --bin rejentt --target-dir "$work/target"
+  cli_bin="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; m=json.load(sys.stdin); p=next(p for p in m["packages"] if p["manifest_path"] == m["workspace_root"] + "/Cargo.toml"); print(p.get("default_run") or p["name"])')"
+  cargo build --locked --offline --bin "$cli_bin" --target-dir "$work/target"
+  printf '%s\n' "$cli_bin" > "$work/cli-bin-name"
 )
-"$work/target/debug/rejentt" context --workspace "$work/archive" --goal "Locate frontend snapshot capabilities"
-"$work/target/debug/rejentt" context --workspace "$work/archive" --goal "Locate frontend snapshot capabilities" --repository-map
+cli_bin="$(cat "$work/cli-bin-name")"
+"$work/target/debug/$cli_bin" context --workspace "$work/archive" --goal "Locate frontend snapshot capabilities"
+"$work/target/debug/$cli_bin" context --workspace "$work/archive" --goal "Locate frontend snapshot capabilities" --repository-map
 ```
 
 Repeat the two runs with the other literal goals in the earlier table.
@@ -148,9 +152,15 @@ work="$(mktemp -d)"
 git worktree add --detach "$work/baseline" 04443f02a1354594463441d17cc490416b75d47b
 mkdir "$work/archive"
 git archive 3d35b803b5c81271ed0347ef43599e10e7d1a733 | tar -x -C "$work/archive"
-(cd "$work/baseline" && cargo build --locked --offline --bin rejentt --target-dir "$work/base-target")
-cargo build --locked --offline --bin rejentt --target-dir "$work/candidate-target"
-for binary in "$work/base-target/debug/rejentt" "$work/candidate-target/debug/rejentt"; do
+default_cli() {
+  (cd "$1" && cargo metadata --no-deps --format-version 1) |
+    python3 -c 'import json,sys; m=json.load(sys.stdin); p=next(p for p in m["packages"] if p["manifest_path"] == m["workspace_root"] + "/Cargo.toml"); print(p.get("default_run") or p["name"])'
+}
+baseline_cli="$(default_cli "$work/baseline")"
+candidate_cli="$(default_cli "$PWD")"
+(cd "$work/baseline" && cargo build --locked --offline --bin "$baseline_cli" --target-dir "$work/base-target")
+cargo build --locked --offline --bin "$candidate_cli" --target-dir "$work/candidate-target"
+for binary in "$work/base-target/debug/$baseline_cli" "$work/candidate-target/debug/$candidate_cli"; do
   "$binary" context --workspace "$work/archive" --goal "Locate history_cursor and event replay" --repository-map
 done
 ```

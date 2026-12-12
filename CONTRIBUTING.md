@@ -192,19 +192,22 @@ CLI invocation, and removal of both binaries from the temporary root. The
 normal Cargo install directory, PATH, and user configuration are not changed
 by the installed binaries. The temporary directory is left for inspection.
 
-### Rehearse replacing both installed binaries without losing a saved task
+### Rehearse the renamed binaries without losing a saved task
 
-This Linux dry run replaces an older trusted source build with a newer one
-in a disposable install root. Set `OLD_REV` and `NEW_REV` to two different
+This Linux dry run installs two trusted source revisions in a disposable
+install root. Set `OLD_REV` and `NEW_REV` to two different
 commits already present in the trusted checkout. Use revisions with the
 opt-in TUI and checkpoint support: the older CLI must save a task using
 `--checkpoint-out`, and the newer TUI and CLI must support
 `--inspect-checkpoint` and `--resume`, respectively. A tested pair is
 `407c268d71ba906bb04933c2243b1246751b1685` (old) and
-`790cff0c3e146102b287f9b5976194d903846ac7` (new). Both report version
-`0.1.0`. Run from the repository root. This does not test a published
-upgrade, an automatic update, signature verification or compatibility across
-releases.
+`ae7411efc627c5d90dee9d4e1adf21e850caca27` (new). Both report version
+`0.1.0`. The commands read each revision's CLI and TUI target names from its
+own manifest. Since the package identities differ, Cargo leaves both sets of
+binary names in this disposable install root; the rehearsal checks that the
+saved task remains usable through the identity change. Run from the repository
+root. This does not test a published upgrade, an automatic update, signature
+verification or compatibility across releases.
 
 ```sh
 (
@@ -227,35 +230,47 @@ releases.
     tar -xzf "$pilot/rejentt-$rev.tar.gz" -C "$pilot"
   done
 
+  binary_targets() {
+    (cd "$1" && cargo metadata --no-deps --format-version 1) |
+      python3 -c 'import json,sys; m=json.load(sys.stdin); p=next(p for p in m["packages"] if p["manifest_path"] == m["workspace_root"] + "/Cargo.toml"); cli=p.get("default_run") or p["name"]; tui=next(t["name"] for t in p["targets"] if "bin" in t["kind"] and "tui" in t.get("required-features", [])); print(cli, tui)'
+  }
+  old_targets="$(binary_targets "$pilot/rejentt-$old")"
+  old_cli="${old_targets%% *}"
+  old_tui="${old_targets#* }"
+  new_targets="$(binary_targets "$pilot/rejentt-$new")"
+  new_cli="${new_targets%% *}"
+  new_tui="${new_targets#* }"
   install_pair() {
     source_dir="$1"
-    shift
+    cli="$2"
+    tui="$3"
+    shift 3
     cargo install --path "$source_dir" --root "$pilot/install" --locked \
-      --debug --features tui --bin rejentt --bin rejentt-tui "$@"
+      --debug --features tui --bin "$cli" --bin "$tui" "$@"
   }
   run_installed() {
     binary="$1"
     shift
     env -i HOME="$pilot/home" PATH=/usr/bin:/bin "$pilot/install/bin/$binary" "$@"
   }
-  install_pair "$pilot/rejentt-$old"
+  install_pair "$pilot/rejentt-$old" "$old_cli" "$old_tui"
   cd "$pilot/workspace"
   printf '%s\n' 'create first.txt before pause' 'continue' |
-    run_installed rejentt task --no-config --goal "Rehearse replacement" \
+    run_installed "$old_cli" task --no-config --goal "Rehearse replacement" \
       --max-actions 3 --checkpoint-out "$pilot/checkpoint.json" > "$pilot/pause.log"
   grep -Fx 'Task outcome: paused (still running)' "$pilot/pause.log"
   test "$(cat first.txt)" = 'before pause'
   printf '%s' 'edited between builds' > first.txt
   cp "$pilot/checkpoint.json" "$pilot/original.json"
 
-  install_pair "$pilot/rejentt-$new" --force
-  run_installed rejentt-tui --inspect-checkpoint "$pilot/checkpoint.json" > "$pilot/inspect.log"
+  install_pair "$pilot/rejentt-$new" "$new_cli" "$new_tui" --force
+  run_installed "$new_tui" --inspect-checkpoint "$pilot/checkpoint.json" > "$pilot/inspect.log"
   grep -Fx 'Recorded state: running (saved; not resumed)' "$pilot/inspect.log"
   cmp "$pilot/original.json" "$pilot/checkpoint.json"
   test "$(cat first.txt)" = 'edited between builds'
   test ! -e second.txt
   printf '%s\n' 'create second.txt after resume' 'complete replacement check' |
-    run_installed rejentt task --no-config --resume "$pilot/checkpoint.json" \
+    run_installed "$new_cli" task --no-config --resume "$pilot/checkpoint.json" \
       --max-actions 2 > "$pilot/resume.log"
   grep -Fx 'Task outcome: succeeded' "$pilot/resume.log"
   test "$(cat first.txt)" = 'edited between builds'
