@@ -1,4 +1,4 @@
-# Krypper TUI preview and read-only viewers
+# Rejentt TUI preview and read-only viewers
 
 Use `krypper-tui --help` (or `-h`) to see the modes available on your platform
 without taking over the terminal.
@@ -87,7 +87,7 @@ not a product offline mode: the preview does not use a provider, model,
 credentials, workspace tools, or a service. The normal `krypper` binary
 does not enable the TUI feature.
 
-The Krypper TUI layout is inspired by the OpenAI Codex CLI TUI: an open
+The Rejentt TUI layout is inspired by the OpenAI Codex CLI TUI: an open
 transcript, a composer at the bottom, and live status near the composer.
 Layout references: pinned Codex
 [session header](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__catalog_model_session_header_startup.snap),
@@ -96,7 +96,7 @@ and [composer](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c
 The references are from the upstream
 [Apache-2.0 project](https://github.com/openai/codex/blob/fad661242b21a739d24407d9053c4a2b91d2768b/LICENSE).
 This is design attribution; no Codex source, runtime, or branding is included
-in the Krypper TUI. Ratatui and Crossterm are separate
+in the Rejentt TUI. Ratatui and Crossterm are separate
 MIT-licensed dependencies; a distributed TUI must retain applicable
 third-party notices.
 

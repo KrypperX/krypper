@@ -383,7 +383,7 @@ pub(super) fn conversation<'a>(
 ) -> Text<'a> {
     let mut text = if prompt.is_empty() {
         Text::from(vec![
-            Line::raw("Krypper local read"),
+            Line::raw("Rejentt local read"),
             Line::raw("Enter a workspace-relative file path. No model connected."),
         ])
     } else {

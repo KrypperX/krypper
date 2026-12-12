@@ -239,7 +239,7 @@ impl PreviewHistory {
         }
         let mut turn = format!("You: {prompt}\n");
         if !reply.is_empty() {
-            turn.push_str(&format!("Krypper: {reply}\n"));
+            turn.push_str(&format!("Rejentt: {reply}\n"));
         }
         turn.push_str(&format!("[{outcome}]"));
         self.turns.push_back(turn);
@@ -248,7 +248,7 @@ impl PreviewHistory {
     pub(super) fn conversation<'a>(&'a self, prompt: &str, reply: &str) -> Text<'a> {
         if prompt.is_empty() {
             return Text::from(vec![
-                Line::styled("Krypper preview", Style::default().fg(Color::Cyan)),
+                Line::styled("Rejentt preview", Style::default().fg(Color::Cyan)),
                 Line::raw("Scripted replies. No model connected."),
                 Line::raw("Commands: Ctrl+P or /help"),
             ]);
@@ -269,7 +269,7 @@ impl PreviewHistory {
         if !reply.is_empty() {
             conversation
                 .lines
-                .extend(Text::from(format!("Krypper: {reply}")).lines);
+                .extend(Text::from(format!("Rejentt: {reply}")).lines);
         }
         conversation
     }
@@ -483,7 +483,7 @@ mod tests {
             [
                 "[Earlier turns omitted]",
                 "You: earlier 1",
-                "Krypper: first retained reply",
+                "Rejentt: first retained reply",
                 "[Cancelled]",
             ]
         );
@@ -492,7 +492,7 @@ mod tests {
             .any(|line| line == "You: earlier 0" || line == "You: not terminal"));
         assert_eq!(
             &lines[lines.len() - 2..],
-            ["You: current", "Krypper: latest reply"]
+            ["You: current", "Rejentt: latest reply"]
         );
     }
 
@@ -646,7 +646,7 @@ mod tests {
         let prompt = "wide ".repeat(120);
         let screen = screen(64, 12, "", &prompt, "This scripted sample");
         assert!(!screen.contains("You: wide"));
-        assert!(screen.contains("Krypper: This scripted sample"));
+        assert!(screen.contains("Rejentt: This scripted sample"));
     }
 
     #[test]
@@ -659,7 +659,7 @@ mod tests {
         assert!(rendered.contains(&first));
         assert!(rendered.contains(&second));
         assert!(rendered.contains(&third));
-        assert!(rendered.contains("Krypper: This scripted sample"));
+        assert!(rendered.contains("Rejentt: This scripted sample"));
     }
 
     #[test]
@@ -714,7 +714,7 @@ mod tests {
         );
         assert!(rendered.contains("You: first line"));
         assert!(rendered.contains("second line"));
-        assert!(rendered.contains("Krypper: This scripted sample"));
+        assert!(rendered.contains("Rejentt: This scripted sample"));
     }
 
     #[test]
@@ -741,7 +741,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let startup = draw("", "", &mut reply);
-        assert_eq!(startup[0], "Krypper preview");
+        assert_eq!(startup[0], "Rejentt preview");
         assert!(startup[6].is_empty());
         assert!(startup[7].contains(draft));
 
@@ -751,13 +751,13 @@ mod tests {
             &mut reply,
         );
         assert_eq!(fit[0], "You: short prompt");
-        assert_eq!(fit[1], "Krypper: one");
+        assert_eq!(fit[1], "Rejentt: one");
         assert_eq!(fit[6], "six");
         assert_eq!(fit[7], startup[7]);
 
         let overflow = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
         let latest = draw("short prompt", overflow, &mut reply);
-        assert_eq!(latest[0], "Krypper: one");
+        assert_eq!(latest[0], "Rejentt: one");
         assert_eq!(latest[6], "seven");
         assert_eq!(latest[7], startup[7]);
         assert!(reply.page_up());
@@ -1281,7 +1281,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let welcome = render_rows("", "", None);
-        assert_eq!(welcome[0].trim(), "Krypper preview");
+        assert_eq!(welcome[0].trim(), "Rejentt preview");
         assert!(welcome[1].contains("Scripted replies"));
         assert_eq!(welcome[7].trim(), "›");
 
@@ -1343,7 +1343,7 @@ mod tests {
         let running = run.snapshot().unwrap();
         let cases: &[(&str, Option<FrontendTaskSnapshot>, &[&str], u16)] = &[
             ("draft", None, &["› draft"], 0),
-            ("draft", None, &["Krypper preview", "› draft"], 1),
+            ("draft", None, &["Rejentt preview", "› draft"], 1),
             ("first\ndraft", None, &["draft (2 lines)", "› draft"], 1),
             ("draft", Some(running), &["› draft"], 0),
             ("draft", Some(running), &["running", "› draft"], 1),
