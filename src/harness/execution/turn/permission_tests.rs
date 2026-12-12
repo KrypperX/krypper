@@ -15,8 +15,14 @@ use crate::tools::permission_policy::PermissionMode;
 use serde_json::{json, Value};
 use std::cell::Cell;
 
-fn running_turn() -> (TaskSession, Uuid, Uuid) {
-    let mut session = TaskSession::new();
+fn running_turn() -> (TaskSession, crate::test_support::TempDir, Uuid, Uuid) {
+    let workspace = crate::test_support::TempDir::with_prefix("rejentt-permission-gate-");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+        workspace.path().join("Cargo.toml"),
+    )
+    .expect("workspace manifest fixture");
+    let mut session = TaskSession::new_in_workspace(workspace.path()).expect("workspace session");
     let task_id = session.create_task("permission gate").id();
     let turn_id = {
         let task = session.get_task_mut(task_id).expect("task");
@@ -26,7 +32,7 @@ fn running_turn() -> (TaskSession, Uuid, Uuid) {
             .expect("running turn");
         turn_id
     };
-    (session, task_id, turn_id)
+    (session, workspace, task_id, turn_id)
 }
 
 fn extension_result(_: &Value) -> String {
@@ -96,7 +102,7 @@ fn action_permission_gate_remains_available_through_execution_facade() {
 
 #[test]
 fn risk_based_allows_task_control_without_a_prompt() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let action = super::super::WorkspaceAction::Complete {
         result: "done".to_owned(),
     };
@@ -119,7 +125,7 @@ fn risk_based_allows_task_control_without_a_prompt() {
 
 #[test]
 fn unsupported_actions_keep_the_existing_failure_reporting_path() {
-    let (_session, task_id, turn_id) = running_turn();
+    let (_session, _workspace, task_id, turn_id) = running_turn();
     let action = super::super::WorkspaceAction::Unsupported {
         action: "invalid task action".to_owned(),
     };
@@ -130,7 +136,7 @@ fn unsupported_actions_keep_the_existing_failure_reporting_path() {
 
 #[test]
 fn ask_and_risk_based_allow_existing_bounded_workspace_actions_without_prompting() {
-    let (_session, task_id, turn_id) = running_turn();
+    let (_session, _workspace, task_id, turn_id) = running_turn();
     let action = super::super::WorkspaceAction::ReadFile {
         path: "bounded.txt".into(),
     };
@@ -143,7 +149,7 @@ fn ask_and_risk_based_allow_existing_bounded_workspace_actions_without_prompting
 
 #[test]
 fn risk_based_can_request_only_the_fixed_process_profile_when_the_host_provisions_it() {
-    let (_session, task_id, turn_id) = running_turn();
+    let (_session, _workspace, task_id, turn_id) = running_turn();
     let action = super::super::WorkspaceAction::OfflineCargoTest { test_filter: None };
     let mut gate = ActionPermissionGate::new(PermissionMode::RiskBased, true, None);
 
@@ -152,7 +158,7 @@ fn risk_based_can_request_only_the_fixed_process_profile_when_the_host_provision
 
 #[test]
 fn extension_approval_is_synchronous_action_bound_and_consumed_per_dispatch() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let grant = CapabilityGrant {
         task_id,
         namespace: "external".to_owned(),
@@ -221,7 +227,7 @@ fn extension_approval_is_synchronous_action_bound_and_consumed_per_dispatch() {
 
 #[test]
 fn generic_action_prompt_cannot_approve_a_registered_extension() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let grant = CapabilityGrant {
         task_id,
         namespace: "external".to_owned(),
@@ -269,7 +275,7 @@ fn generic_action_prompt_cannot_approve_a_registered_extension() {
 
 #[test]
 fn unregistered_extension_is_denied_without_prompting_or_dispatching() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let extensions = TurnExtensions {
         registry: &[],
         context: extension_context(task_id),
@@ -308,7 +314,7 @@ fn unregistered_extension_is_denied_without_prompting_or_dispatching() {
 
 #[test]
 fn unconfigured_fixed_process_is_unavailable_before_prompt_or_b4_dispatch() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let action = super::super::WorkspaceAction::OfflineCargoTest { test_filter: None };
     let mut decide = |_: &str, _: &[WorkspaceObservation]| action.clone();
     let prompt_calls = Cell::new(0);
@@ -339,7 +345,7 @@ fn unconfigured_fixed_process_is_unavailable_before_prompt_or_b4_dispatch() {
 
 #[test]
 fn unconfirmed_full_access_action_is_unavailable() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let request = crate::tools::process::HostProcessRequest::new(
         "/bin/true".into(),
         Vec::new(),
@@ -385,7 +391,7 @@ fn full_access_cancellation_stops_the_turn_after_reaping_the_host_process() {
         directory.path().to_string_lossy().into_owned(),
     )
     .expect("direct host request");
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     session
         .set_task_permission_mode(task_id, PermissionMode::FullAccess, true)
         .expect("confirmed Full Access mode");
@@ -447,7 +453,7 @@ fn full_access_cancellation_stops_the_turn_after_reaping_the_host_process() {
 
 #[test]
 fn impact_checked_correction_cannot_skip_the_permission_gate() {
-    let (mut session, task_id, turn_id) = running_turn();
+    let (mut session, _workspace, task_id, turn_id) = running_turn();
     let plan = WorkspacePlan::try_from_actions(
         vec![super::super::WorkspaceAction::ReadFile {
             path: "Cargo.toml".into(),
@@ -505,13 +511,16 @@ fn impact_checked_correction_cannot_skip_the_permission_gate() {
         &mut gate,
     );
 
-    assert!(matches!(
-        result,
-        Err(CompletionCorrectionError::Execution(
-            GoalTurnError::PermissionDenied {
-                action: "offline_cargo_test"
-            }
-        ))
-    ));
+    assert!(
+        matches!(
+            &result,
+            Err(CompletionCorrectionError::Execution(
+                GoalTurnError::PermissionDenied {
+                    action: "offline_cargo_test"
+                }
+            ))
+        ),
+        "expected the permission gate to deny offline cargo test, got {result:?}"
+    );
     assert_eq!(prompt_calls.get(), 1);
 }
