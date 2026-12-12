@@ -197,8 +197,14 @@ impl Palette {
         let found = self.matches();
         let available = usize::from(inner.height.saturating_sub(1));
         if available > 0 && found.is_empty() {
+            let label = "No matching commands";
+            let label = if usize::from(inner.width) >= label.len() {
+                label
+            } else {
+                "No matches"
+            };
             frame.render_widget(
-                Paragraph::new("No matching commands"),
+                Paragraph::new(label),
                 Rect::new(inner.x, inner.y + 1, inner.width, 1),
             );
         }
@@ -261,6 +267,29 @@ mod tests {
         assert!(!Palette::entries_fit(80, 1));
         assert!(!Palette::entries_fit(15, 5));
         assert!(Palette::entries_fit(16, 2));
+    }
+
+    #[test]
+    fn empty_results_status_fits_at_the_visible_palette_minimum() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut palette = Palette::default();
+        palette.key(key(KeyCode::Char('z')));
+        assert_eq!(palette.key(key(KeyCode::Enter)), Effect::Stay);
+
+        for (width, height, row, label) in [
+            (16, 2, 1, "No matches"),
+            (16, 4, 2, "No matches"),
+            (22, 4, 2, "No matching commands"),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| palette.render(frame)).unwrap();
+            let row = (0..width)
+                .map(|column| terminal.backend().buffer()[(column, row)].symbol())
+                .collect::<String>();
+            assert!(row.contains(label), "{row:?} does not contain {label:?}");
+        }
     }
 
     #[test]
